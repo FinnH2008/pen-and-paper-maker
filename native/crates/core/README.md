@@ -1,0 +1,41 @@
+# pnp-core
+
+Kern der nativen App: Zustand, Aktionen, Spielersicht, Würfel, Karten, Daten. Ohne GUI und Netz.
+Verhalten wie `js/core` und `js/data` der Web-Version.
+
+```
+cargo test -p pnp-core
+cargo clippy -p pnp-core --all-targets
+node crates/core/tools/export-data.mjs   # (in native/) data/*.json und Referenzwerte neu aus der Web-Version
+```
+
+## API
+
+Am Paket-Wurzelpfad (`pnp_core::…`):
+
+- Alle Zustandstypen aus `state`: `Campaign` (serde, JSON wie im Web), `Scene`, `Token`, `Char`, `Player`, `LogEntry`, `Story`, `System`, `Field` …; Sammlungen sind `IndexMap` (`Coll<T>`). Dazu `new_campaign(name, Option<System>)`, `add_log`, `voice_effect_for`, `Scene::new(w, h, fill)`, `Token::new()`, `Char::new()`, `Node::new()`, `MAX_MAP`, `LOG_MAX`, `TEXT_MAX`, `TINTS`, `WEATHER`.
+- `migrate(&Value) -> Result<Campaign, String>`: Kampagnendatei laden und aufräumen (setzt `online` und `vc` zurück).
+- `apply_action(&mut Campaign, &Action, &Actor, &mut Env) -> Result<Applied, String>`: bei Fehler bleibt der Zustand unverändert.
+- `apply_json(&mut Campaign, &Value, &Actor, &mut Env)`: dasselbe für Nachrichten aus dem Netz (`{"type": …}`).
+  - `Actor::Gm` | `Actor::player(pid)`. Die Identität bestimmt immer der Server, nie die Nachricht.
+  - `Env::new()` (echte Zeit und Zufall) oder `Env::with(now_ms, rng)`.
+  - `Applied { events: Vec<Event{to, kind}>, result: Option<Value>, changed }`; `to` = `"all"` | `"gm"` | pid.
+- `view_for(&Campaign, pid) -> Campaign`: Sicht eines Spielers ohne Geheimnisse. Nur diese an Spieler schicken.
+- `resolver(&Campaign, cid).get(name)`, `field_value(&Campaign, cid, feld)`, `turn_order(&Combat)`, `can_control(&Campaign, &Actor, cid)`.
+
+Module:
+
+- `patch`: `diff(&Value, &Value) -> Vec<Value>`, `apply(&mut Value, &[Value])`, `get_in`, `set_in`, `del_in`, `safe_path`.
+- `dice`: `roll(formel, resolve, rng) -> Result<RollResult, DiceError>`, `check`, `has_dice`, `pretty`.
+- `tables`: `parse_entries`, `find_table`, `roll_table`, `expand`.
+- `story`: `test_cond`, `fill_vars`, `available_choices`, `apply_fx`.
+- `vision`: `visible_cells`, `reveal`, `can_walk`, `SIGHT`.
+- `mapgen`: `generators()`, `generate_map(&Options{kind, theme, w, h, seed, fill}) -> GeneratedMap`, `seed_of(wort)`, `is_passable`. Gleicher Seed = gleiche Karte wie im Web. Die Token haben keine id.
+- `data`: `terrain()`, `is_walkable`, `is_blocking`, `systems()`, `system(id)`, `tables()`, `demo_campaign()`.
+- `util`: `uid`, `room_code`, `seeded`, `random`, `now_ms`, `COLORS`, `valid_id`, `is_art`, `is_color`.
+
+## Unterschiede zur Web-Version
+
+- Der Zustand ist typisiert: `set`/`merge` der Spielleitung laufen durch dieselbe Bereinigung wie `migrate`. Unbekannte Felder bleiben in `extra` erhalten.
+- Leere Vorgabewerte fehlen teils im JSON; Kommazahlen erscheinen als `1.0`.
+- Textlängen zählen Zeichen (Web: UTF-16-Einheiten).

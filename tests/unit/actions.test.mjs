@@ -268,7 +268,7 @@ test('Spieler dürfen keine GM-Aktionen', () => {
   const s = fixture();
   for (const type of ['set', 'del', 'merge', 'batch', 'scene.activate', 'story.goto', 'story.choose', 'story.show', 'combat.start', 'combat.next',
     'combat.prev', 'combat.end', 'combat.add', 'combat.del', 'combat.set', 'sfx', 'focus', 'player.kick', 'table.roll', 'terrain.paint', 'fog.paint',
-    'fog.all', 'tokens.move', 'tokens.del', 'handout.show', 'log.clear', 'npc.reply', 'voice.fx']) {
+    'fog.all', 'tokens.move', 'tokens.del', 'handout.show', 'log.clear', 'npc.reply', 'npc.memory', 'voice.fx']) {
     assert.match(no(s, { type, path: ['chars'], value: {}, id: 's1', scene: 's1', actions: [] }, p1).error, /Spielleitung/, type);
   }
   no(s, { type: 'toString' }, p1);
@@ -400,6 +400,10 @@ test('KI-Figuren und Sprach-Chat', () => {
   no(s, { type: 'npc.say', char: 'wirt', text: 'hi' }, p1);
   const reply = ok(s, { type: 'npc.reply', char: 'wirt', text: 'Kommt sofort.', to: { p1: true } }, gm).state;
   assert.deepEqual([last(reply).as, last(reply).name, last(reply).from], ['wirt', 'Wirt', 'gm']);
+  const merkt = ok(s, { type: 'npc.memory', char: 'wirt', memory: 'Die Fremden zahlen bar.' }, gm).state;
+  assert.deepEqual([merkt.chars.wirt.ai.memory, merkt.chars.wirt.ai.persona], ['Die Fremden zahlen bar.', 'mürrisch']);
+  no(s, { type: 'npc.memory', char: 'wirt', memory: 7 }, gm);
+  no(s, { type: 'npc.memory', char: 'ork', memory: 'x' }, gm);
 
   s = ok(s, { type: 'voice.set', peer: 'abc-1', muted: false, id: 'p2' }, p1).state;
   s = ok(s, { type: 'voice.set', peer: 'gm-peer', muted: true }, gm).state;

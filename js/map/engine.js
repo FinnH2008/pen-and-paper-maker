@@ -136,12 +136,14 @@ export class MapEngine {
     this.request();
   }
 
-  fit() {
+  /** Ganze Szene zeigen, oder den Ausschnitt box = {x,y,w,h} in Zellen. */
+  fit(box) {
     if (!this.scene || !this.cw || !this.ch) { this.needFit = true; return; }
     this.needFit = false;
     this.camAnim = null;
-    const s = Math.min((this.cw - 24) / this.scene.w, (this.ch - 24) / this.scene.h);
-    this.cam = { x: this.scene.w / 2, y: this.scene.h / 2, s: clamp(s, 3, 140) };
+    const { x = 0, y = 0, w, h } = box || this.scene;
+    const s = Math.min((this.cw - 24) / w, (this.ch - 24) / h);
+    this.cam = { x: (box ? x : 0) + w / 2, y: (box ? y : 0) + h / 2, s: clamp(s, 3, 140) };
     this.invalidate();
   }
 
@@ -873,10 +875,12 @@ export class MapEngine {
   hit(w) {
     const min = 11 / this.cam.s;
     const list = this.tokens().reverse();
-    return list.find((t) => {
+    const hits = list.filter((t) => {
       const p = this.posOf(t, performance.now()), r = Math.max((t.size || 1) / 2, min);
       return t.layer === 'prop' ? Math.abs(w.x - p.x) <= r * 0.95 && Math.abs(w.y - p.y) <= r * 0.95 : Math.hypot(w.x - p.x, w.y - p.y) <= r;
-    }) || null;
+    });
+    // Stehen Figuren übereinander, greift ein Spieler immer zuerst die eigene.
+    return (!this.viewer.gm && hits.find((t) => this.owns(t))) || hits[0] || null;
   }
   canDrag(t) {
     if (this.viewer.preview) return false;

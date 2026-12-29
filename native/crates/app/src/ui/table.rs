@@ -1,0 +1,734 @@
+//! Der Spieltisch: Kopfzeile, Karte mit Werkzeugen und Seitenleiste.
+use super::chat::{self, Chat};
+use super::figures::Figures;
+use super::generator::Generator;
+use super::tabletop::Tabletop;
+use super::Shell;
+use crate::map::{health, MapView, MeasureShape, Shape, Tool, View};
+use crate::session::{Note, Session, Side};
+use crate::terrain::{swatch_job, Worker};
+use crate::theme::{self, body, bold, head};
+use crate::design::{self as widgets, btn, dice3d::Die, math, roll::{Caption, Cast, Mood, RollShow}};
+use egui::{vec2, Align, Align2, Color32, Key, Layout, Pos2, Rect, TextureHandle, Ui};
+use pnp_core::data::{terrain, TERRAIN_GROUPS};
+use pnp_core::util::fmt_num;
+use pnp_core::{EventKind, LogEntry, Scene};
+use pnp_net::Status;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::time::Duration;
+
+/// Reiter der Seitenleiste; spätere Etappen (Kampf, Story, KI) kommen hier dazu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Tab {
+    Chat,
+    Figures,
+    Table,
+}
+
+const TABS: [(Tab, &str, &str); 3] = [(Tab::Chat, "Chat", "conversation"), (Tab::Figures, "Figuren", "meeple"), (Tab::Table, "Tisch", "two-shadows")];
+
+struct Swatches {
+    worker: Worker,
+    tex: HashMap<char, TextureHandle>,
+    asked: std::collections::HashSet<char>,
+}
+
+pub struct Table {
+    session: Session,
+    map: MapView,
+    /// angeschaute Szene (nur Spielleitung kann abweichen)
+    view: String,
+    follow: bool,
+    tab: Tab,
+    chat: Chat,
+    figures: Figures,
+    tabletop: Tabletop,
+    generator: Option<Generator>,
+    swatches: Swatches,
+    roll: Option<RollShow>,
+    /// verlassen: nur noch zeichnen, bis das Tor zu ist
+    closed: bool,
+    unread: usize,
+    leave: bool,
+    /// Kartenfläche des letzten Bildes
+    area: Rect,
+    ticket_saved: bool,
+}
+
+/// Aus dem Protokolleintrag wird ein Wurf auf dem Tisch.
+fn show_of(e: &LogEntry) -> Option<RollShow> {
+    let r = e.roll.as_ref()?;
+    let mood = chat::mood(r);
+    let mut cast = Vec::new();
+    for (sides, d) in chat::dice(r) {
+        let star = matches!((mood, d.v), (Mood::Triumph, 20) | (Mood::Doom, 1)) && !d.drop && matches!(sides, pnp_core::dice::Sides::N(20));
+        let one = |die| Cast { die, drop: d.drop, star };
+        match sides {
+            pnp_core::dice::Sides::N(100) => cast.extend(Die::percent(d.v).map(one)),
+            pnp_core::dice::Sides::N(n) => cast.push(one(Die::new(*n, d.v))),
+            pnp_core::dice::Sides::F(_) => cast.push(one(Die::fate(d.v))),
+        }
+    }
+    if !cast.iter().any(|c| c.star) {
+        if let Some(c) = cast.iter_mut().find(|c| !c.drop) {
+            c.star = true;
+        }
+    }
+    let label = if !e.text.is_empty() { e.text.clone() } else { r.label.clone().unwrap_or_else(|| pnp_core::dice::pretty(&r.formula)) };
+    let color = if e.color.is_empty() { theme::BRASS } else { theme::hex(&e.color) };
+    let caption = Caption { id: e.id.clone(), title: format!("{}: {label}", e.name), total: chat::num(r.total), verdict: chat::verdict(r).into(), mood, color };
+    Some(RollShow::new(caption, cast))
+}
+
+impl Table {
+    pub fn new(ctx: &egui::Context, session: Session) -> Table {
+        Table {
+            session,
+            map: MapView::new(ctx),
+            view: String::new(),
+            follow: true,
+            tab: Tab::Chat,
+            chat: Chat::new(),
+            figures: Figures::default(),
+            tabletop: Tabletop::default(),
+            generator: None,
+            swatches: Swatches { worker: Worker::new(ctx.clone()), tex: HashMap::new(), asked: Default::default() },
+            roll: None,
+            closed: false,
+            unread: 0,
+            leave: false,
+            area: Rect::ZERO,
+            ticket_saved: false,
+        }
+    }
+
+    pub fn close(&mut self, shell: &mut Shell) {
+        if self.closed {
+            return;
+        }
+        self.session.autosave(true, |c| shell.store.save(c));
+        self.session.stop();
+        self.closed = true;
+    }
+
+    fn poll(&mut self, ctx: &egui::Context, shell: &mut Shell) -> Option<String> {
+        let mut ended = None;
+        if self.closed {
+            return None;
+        }
+        for note in self.session.poll() {
+            match note {
+                Note::Error(e) => shell.toasts.error(e),
+                Note::Ended(t) => ended = Some(t),
+                Note::Event(kind) => self.event(kind),
+            }
+        }
+        // Im lokalen Modus (Tests) liegt die Einladung zusätzlich als Datei bereit.
+        if let Side::Host(h) = &self.session.side {
+            if shell.mode == pnp_net::Mode::Loopback && !self.ticket_saved && !h.ticket.is_empty() {
+                self.ticket_saved = std::fs::write(shell.store.dir.join("einladung.txt"), &h.ticket).is_ok();
+            }
+        }
+        if let Some(wait) = self.session.autosave(false, |c| shell.store.save(c)) {
+            ctx.request_repaint_after(wait);
+        }
+        ended
+    }
+
+    fn event(&mut self, kind: EventKind) {
+        match kind {
+            EventKind::Ping { x, y, name, color, .. } => self.map.ping(x, y, &color, &name),
+            EventKind::Focus { x, y } => {
+                self.follow = true;
+                self.map.focus(x, y);
+            }
+            EventKind::Roll { id, .. } => {
+                if let Some(e) = self.session.state.log.get(&id) {
+                    self.roll = show_of(e);
+                }
+                if self.tab != Tab::Chat {
+                    self.unread += 1;
+                }
+            }
+            // Handouts, Geräusche und KI-Figuren kommen in späteren Etappen.
+            _ => {}
+        }
+    }
+
+    fn dispatch(&mut self, ctx: &egui::Context, shell: &mut Shell, actions: Vec<Value>) {
+        if actions.is_empty() || self.closed {
+            return;
+        }
+        for a in actions {
+            self.session.dispatch(a);
+        }
+        // Ereignisse (Würfel, Ping) gleich anzeigen
+        self.poll(ctx, shell);
+        ctx.request_repaint();
+    }
+
+    /// Ganzes Bild; Some = zurück zur Startseite, mit Meldung.
+    pub fn ui(&mut self, ui: &mut Ui, shell: &mut Shell) -> Option<Option<String>> {
+        let ctx = ui.ctx().clone();
+        if let Some(reason) = self.poll(&ctx, shell) {
+            self.close(shell);
+            return Some(Some(reason));
+        }
+        if !self.session.ready {
+            return self.waiting(ui, shell).then(|| {
+                self.close(shell);
+                None
+            });
+        }
+        if self.follow || !self.session.state.scenes.contains_key(&self.view) {
+            self.view = self.session.state.scene.clone();
+            self.follow = true;
+        }
+        let mut out = Vec::new();
+        self.side(ui, shell, &mut out);
+        self.header(ui, shell, &mut out);
+        self.board(ui, shell, &mut out);
+        if let Some(mut g) = self.generator.take() {
+            let mut view = self.view.clone();
+            let open = g.show(&ctx, shell, &self.session, &mut view, &mut out);
+            if view != self.view {
+                self.view = view;
+                self.follow = false;
+            }
+            if open {
+                self.generator = Some(g);
+            } else {
+                self.map.fit();
+            }
+        }
+        let leave = self.confirm_leave(&ctx, shell);
+        if !leave && !self.closed && self.generator.is_none() {
+            self.keys(&ctx, &mut out);
+        }
+        self.dispatch(&ctx, shell, out);
+        if leave {
+            self.close(shell);
+            return Some(None);
+        }
+        None
+    }
+
+    fn waiting(&mut self, ui: &mut Ui, shell: &mut Shell) -> bool {
+        let mut cancel = false;
+        egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
+            let r = ui.max_rect();
+            let kit = widgets::kit(ui.ctx());
+            let t = if kit.reduced() { 0.0 } else { widgets::now(ui.ctx()) };
+            let p = ui.painter();
+            if let Some(tex) = &kit.pictures.tavern {
+                widgets::cover(p, tex, r, vec2(0.5, 0.5), 1.04, Color32::from_gray(120));
+            }
+            p.add(widgets::inner_shadow(r, 260.0, Color32::from_black_alpha(210)));
+            kit.embers(p, r, t, 30);
+            let c = r.center() - vec2(0.0, r.height() * 0.1);
+            kit.shade(p, c, vec2(420.0, 380.0), 0.9);
+            widgets::sprite(p, &kit.circle, c, egui::Vec2::splat(330.0), t as f32 * 0.25, widgets::light(theme::BRASS_HI, 0.5));
+            let die = Die::new(20, 20);
+            let rot = math::matmul(&math::rotation([0.3, 1.0, 0.2], t as f32 * 1.3), &die.facing(&widgets::rest(die.kind, 0.0, 0.0)));
+            let look = widgets::dice3d::Look { glow: 0.12, ..widgets::dice3d::Look::of(theme::hex(&shell.prefs.color)) };
+            let tex = ui.ctx().load_texture("warten", widgets::dice3d::render(&die, &rot, &look, &kit.marble, 190), egui::TextureOptions::LINEAR);
+            widgets::sprite(p, &tex, c, egui::Vec2::splat(170.0), 0.0, Color32::WHITE);
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("warten"), tex));
+            ui.vertical_centered(|ui| {
+                ui.add_space(r.height() * 0.4 + 175.0);
+                let (title, text) = match &self.session.side {
+                    Side::Client(c) => match &c.status {
+                        Status::Reconnecting { reason } => ("Noch keine Verbindung", reason.clone()),
+                        _ => ("Du klopfst an die Tür …", "Die Verbindung zur Spielleitung wird aufgebaut.".to_string()),
+                    },
+                    Side::Host(_) => ("Einen Moment …", String::new()),
+                };
+                ui.label(egui::RichText::new(title).font(head(30.0)).color(theme::INK));
+                ui.label(egui::RichText::new(text).font(body(16.0)).color(theme::INK_2));
+                ui.add_space(12.0);
+                if btn("Abbrechen").show(ui, &mut shell.art).clicked() {
+                    cancel = true;
+                }
+            });
+        });
+        let calm = widgets::kit(ui.ctx()).reduced();
+        ui.ctx().request_repaint_after(Duration::from_millis(if calm { 500 } else { 33 }));
+        cancel
+    }
+
+    fn header(&mut self, ui: &mut Ui, shell: &mut Shell, out: &mut Vec<Value>) {
+        let gm = self.session.is_gm();
+        let frame = egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 12, top: 0, bottom: 5 });
+        egui::Panel::top("kopf").resizable(false).show_separator_line(false).exact_size(58.0).frame(frame).show(ui, |ui| {
+            let kit = widgets::kit(ui.ctx());
+            let r = ui.max_rect().expand2(vec2(12.0, 0.0)).with_max_y(ui.max_rect().bottom() + 5.0);
+            let p = ui.painter().with_clip_rect(r);
+            p.add(widgets::tile(&kit.table, r, r.min, 420.0, Color32::from_rgb(140, 128, 120)));
+            p.add(widgets::gradient(r, Color32::from_black_alpha(40), Color32::from_black_alpha(170)));
+            // Messingleiste: nur die Unterkante des Fensterrahmens
+            p.add(kit.window.shape(Rect::from_min_max(r.min - vec2(80.0, 200.0), r.max + vec2(80.0, 0.0)), 50.0, Color32::WHITE));
+            ui.horizontal_centered(|ui| {
+                match &kit.pictures.logo {
+                    Some(tex) => {
+                        let (r, _) = ui.allocate_exact_size(vec2(38.0, 38.0), egui::Sense::hover());
+                        widgets::sprite(ui.painter(), tex, r.center(), r.size(), 0.0, Color32::WHITE);
+                    }
+                    None => shell.art.show(ui, "dice-twenty-faces-twenty", 28.0, theme::BRASS),
+                }
+                let room = (ui.available_width() - if gm { 520.0 } else { 260.0 }).clamp(80.0, 300.0);
+                let name = ui.fonts_mut(|f| f.layout_no_wrap(self.session.state.name.clone(), head(22.0), theme::INK)).size().x;
+                let title = egui::Label::new(egui::RichText::new(&self.session.state.name).font(head(22.0)).color(theme::BRASS_HI)).truncate();
+                ui.add_sized(vec2(name.min(room) + 2.0, 30.0), title);
+                ui.add_space(4.0);
+                let state = &self.session.state;
+                if gm {
+                    let current = state.scenes.get(&self.view).map_or(String::new(), |s| s.name.clone());
+                    let mut pick = self.view.clone();
+                    widgets::combo(ui, "szene", 190.0, &current, |ui| {
+                        for (id, sc) in &state.scenes {
+                            let mark = if *id == state.scene { "  · Gruppe" } else { "" };
+                            ui.selectable_value(&mut pick, id.clone(), format!("{}{mark}", sc.name));
+                        }
+                    });
+                    if pick != self.view {
+                        self.follow = pick == state.scene;
+                        self.view = pick;
+                    }
+                    if btn("Neue Karte").icon("treasure-map").small().show(ui, &mut shell.art).clicked() {
+                        self.generator = Some(Generator::new(ui.ctx()));
+                    }
+                    if self.view != state.scene && btn("Für alle zeigen").icon("eyeball").small().primary().show(ui, &mut shell.art).clicked() {
+                        out.push(json!({ "type": "scene.activate", "id": self.view }));
+                        self.follow = true;
+                    }
+                } else if let Some(sc) = state.scenes.get(&self.view) {
+                    ui.label(egui::RichText::new(&sc.name).font(body(16.0)).color(theme::INK_2));
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let (color, text) = match &self.session.side {
+                        Side::Host(h) => {
+                            let n = self.session.state.players.values().filter(|p| p.online).count();
+                            let text = if h.ticket.is_empty() {
+                                "Tisch wird geöffnet …".to_string()
+                            } else if n == 1 {
+                                "1 Mitspieler".to_string()
+                            } else {
+                                format!("{n} Mitspieler")
+                            };
+                            (if h.ticket.is_empty() { theme::BRASS } else { theme::MOSS }, text)
+                        }
+                        Side::Client(c) => match &c.status {
+                            Status::Online { .. } => (theme::MOSS, "Verbunden".to_string()),
+                            Status::Reconnecting { .. } => (theme::EMBER, "Verbindung weg, neuer Versuch …".to_string()),
+                            _ => (theme::BRASS, "Verbinde …".to_string()),
+                        },
+                    };
+                    if let Side::Host(h) = &self.session.side {
+                        let (icon, tip, tint) = if h.save_failed {
+                            ("hazard-sign", "Speichern ist fehlgeschlagen", theme::EMBER)
+                        } else if self.session.unsaved() {
+                            ("scroll-unfurled", "Speichert …", theme::INK_2)
+                        } else {
+                            ("check-mark", "Gespeichert", theme::MOSS)
+                        };
+                        let (r, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::hover());
+                        shell.art.paint(ui.painter(), icon, r.shrink(2.0), tint);
+                        resp.on_hover_text(tip);
+                    }
+                    ui.label(egui::RichText::new(text).font(body(14.0)).color(theme::INK_2));
+                    let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
+                    widgets::gem(ui, r.center(), 5.0, color, 0.9);
+                });
+            });
+        });
+    }
+
+    fn side(&mut self, ui: &mut Ui, shell: &mut Shell, out: &mut Vec<Value>) {
+        egui::Panel::right("seite").resizable(false).show_separator_line(false).exact_size(396.0).frame(egui::Frame::new()).show(ui, |ui| {
+            let r = ui.max_rect();
+            let inner = widgets::rail(ui, r);
+            // Neben dem Giebel: links die Einladung, rechts der Ausgang
+            let spot = |x: f32| Rect::from_center_size(egui::pos2(x, r.top() + widgets::RAIL_TOP * 0.5), vec2(38.0, 38.0));
+            if let Side::Host(h) = &self.session.side {
+                let ticket = h.ticket.clone();
+                let mut c = ui.new_child(egui::UiBuilder::new().max_rect(spot(r.left() + 60.0)));
+                if btn("").icon("share").primary().enabled(!ticket.is_empty()).tip("Einladung kopieren").show(&mut c, &mut shell.art).clicked() {
+                    ui.ctx().copy_text(ticket);
+                    shell.toasts.info("Einladung kopiert.");
+                }
+            }
+            let mut c = ui.new_child(egui::UiBuilder::new().id_salt("ausgang").max_rect(spot(r.right() - 60.0)));
+            if btn("").icon("exit-door").tip("Tisch verlassen").show(&mut c, &mut shell.art).clicked() {
+                self.leave = true;
+            }
+            let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("inhalt").max_rect(inner));
+            let ui = &mut ui;
+            ui.set_clip_rect(inner);
+            ui.spacing_mut().item_spacing.y = 5.0;
+            let items = TABS.map(|(tab, name, icon)| (tab, name, icon, if tab == Tab::Chat { self.unread } else { 0 }));
+            widgets::tabs(ui, &mut shell.art, &mut self.tab, &items);
+            let tab = self.tab;
+            widgets::slide_in(ui, tab, vec2(34.0, 0.0), |ui| match tab {
+                Tab::Chat => {
+                    self.unread = 0;
+                    let rolling = self.roll.as_ref().filter(|r| r.rolling(ui.ctx())).map(|r| r.caption.id.as_str());
+                    self.chat.ui(ui, shell, &self.session, rolling, out);
+                }
+                Tab::Figures => self.figures.ui(ui, shell, &self.session, out),
+                Tab::Table => self.tabletop.ui(ui, shell, &self.session, out),
+            });
+        });
+    }
+
+    fn board(&mut self, ui: &mut Ui, shell: &mut Shell, out: &mut Vec<Value>) {
+        let ctx = ui.ctx().clone();
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::VOID)).show(ui, |ui| {
+            let gm = self.session.is_gm();
+            let Some(sc) = self.session.state.scenes.get(&self.view) else {
+                ui.centered_and_justified(|ui| widgets::hint(ui, "Die Spielleitung hat noch keine Szene gezeigt."));
+                return;
+            };
+            if !gm && matches!(self.map.opts.tool, Tool::Paint | Tool::Fog) {
+                self.map.opts.tool = Tool::Select;
+            }
+            let view = View { state: &self.session.state, scene: sc, me: self.session.me(), gm };
+            let resp = self.map.show(ui, &mut shell.art, &view, out);
+            self.area = resp.rect;
+        });
+        let area = self.area;
+        if area.width() < 50.0 {
+            return;
+        }
+        self.toolbar(&ctx, shell, area);
+        self.tool_options(&ctx, shell, area, out);
+        self.view_controls(&ctx, shell, area);
+        self.players_and_banner(&ctx, shell, area, out);
+        self.selection_card(&ctx, shell, area, out);
+        if self.roll.as_mut().is_some_and(|r| !r.show(&ctx, area)) {
+            self.roll = None;
+        }
+    }
+
+    fn overlay(ctx: &egui::Context, id: &str, pivot: Align2, pos: Pos2, add: impl FnOnce(&mut Ui)) {
+        egui::Area::new(egui::Id::unique(id)).order(egui::Order::Middle).pivot(pivot).fixed_pos(pos).show(ctx, add);
+    }
+
+    fn toolbar(&mut self, ctx: &egui::Context, shell: &mut Shell, area: Rect) {
+        let gm = self.session.is_gm();
+        Self::overlay(ctx, "werkzeuge", Align2::LEFT_TOP, area.left_top() + vec2(10.0, 10.0), |ui| {
+            widgets::frame(ui, 11, |ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                for (tool, name, icon, _, gm_only) in Tool::ALL {
+                    if gm_only && !gm {
+                        continue;
+                    }
+                    if btn("").icon(icon).ghost().on(self.map.opts.tool == tool).tip(name).show(ui, &mut shell.art).clicked() {
+                        self.map.opts.tool = tool;
+                    }
+                }
+            });
+        });
+    }
+
+    fn tool_options(&mut self, ctx: &egui::Context, shell: &mut Shell, area: Rect, out: &mut Vec<Value>) {
+        let tool = self.map.opts.tool;
+        if !matches!(tool, Tool::Paint | Tool::Fog | Tool::Measure) {
+            return;
+        }
+        let Some(sc) = self.session.state.scenes.get(&self.view) else { return };
+        let done: Vec<_> = self.swatches.worker.poll().collect();
+        for (k, img) in done {
+            if let Some(ch) = char::from_u32(k as u32) {
+                self.swatches.tex.insert(ch, ctx.load_texture("muster", img, egui::TextureOptions::LINEAR));
+            }
+        }
+        let shapes = [(Shape::Brush, "Pinsel"), (Shape::Rect, "Rechteck"), (Shape::Fill, "Füllen")];
+        Self::overlay(ctx, "werkzeugoptionen", Align2::LEFT_TOP, area.left_top() + vec2(82.0, 10.0), |ui| {
+            widgets::frame(ui, 17, |ui| {
+                ui.set_width(236.0);
+                let o = &mut self.map.opts;
+                match tool {
+                    Tool::Paint => {
+                        widgets::segmented(ui, &mut o.paint_shape, &shapes);
+                        if o.paint_shape == Shape::Brush {
+                            widgets::slider(ui, &mut o.paint_size, 1..=12, "Breite");
+                        }
+                        egui::ScrollArea::vertical().max_height((area.height() - 220.0).max(120.0)).show(ui, |ui| {
+                            for group in TERRAIN_GROUPS {
+                                widgets::label(ui, group);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                                    for (&ch, t) in terrain().iter().filter(|(_, t)| t.group == group) {
+                                        let (r, resp) = ui.allocate_exact_size(vec2(34.0, 34.0), egui::Sense::click());
+                                        if ui.is_rect_visible(r) {
+                                            if self.swatches.asked.insert(ch) {
+                                                self.swatches.worker.request(swatch_job(u64::from(u32::from(ch)), ch, 32));
+                                            }
+                                            match self.swatches.tex.get(&ch) {
+                                                Some(tex) => {
+                                                    ui.painter().image(tex.id(), r, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                                                }
+                                                None => {
+                                                    ui.painter().rect_filled(r, 0, theme::hex(&t.c[0]));
+                                                }
+                                            }
+                                            let line = if o.terrain == ch { egui::Stroke::new(2.5, theme::BRASS_HI) } else { egui::Stroke::new(1.0, theme::LINE) };
+                                            ui.painter().rect_stroke(r, 2, line, egui::StrokeKind::Outside);
+                                        }
+                                        if resp.on_hover_text(&t.name).clicked() {
+                                            o.terrain = ch;
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                        let name = terrain().get(&o.terrain).map_or("", |t| t.name.as_str());
+                        widgets::hint(ui, format!("{name} · Alt-Klick nimmt Gelände auf"));
+                    }
+                    Tool::Fog => {
+                        widgets::label(ui, "Nebel in dieser Szene");
+                        let modes = [("off", "Aus"), ("manual", "Von Hand aufdecken"), ("auto", "Automatisch nach Sicht")];
+                        let current = modes.iter().find(|m| m.0 == sc.fog.mode).map_or("Aus", |m| m.1);
+                        widgets::combo(ui, "nebelart", ui.available_width(), current, |ui| {
+                            for (id, name) in modes {
+                                if ui.selectable_label(sc.fog.mode == id, name).clicked() {
+                                    out.push(json!({ "type": "set", "path": ["scenes", sc.id, "fog", "mode"], "value": id }));
+                                }
+                            }
+                        });
+                        widgets::label(ui, "Pinsel wirkt");
+                        widgets::segmented(ui, &mut o.fog_reveal, &[(true, "Aufdecken"), (false, "Verdecken")]);
+                        widgets::label(ui, "Malweise");
+                        widgets::segmented(ui, &mut o.fog_shape, &shapes);
+                        if o.fog_shape == Shape::Brush {
+                            widgets::slider(ui, &mut o.fog_size, 1..=12, "Breite");
+                        }
+                        ui.horizontal(|ui| {
+                            for (name, on) in [("Alles aufdecken", true), ("Alles verdecken", false)] {
+                                if btn(name).small().show(ui, &mut shell.art).clicked() {
+                                    out.push(json!({ "type": "fog.all", "scene": sc.id, "on": on }));
+                                }
+                            }
+                        });
+                        if sc.fog.mode == "off" {
+                            widgets::hint(ui, "Der Nebel ist aus. Wähle oben eine Art, damit er wirkt.");
+                        }
+                    }
+                    _ => {
+                        widgets::label(ui, "Form");
+                        widgets::segmented(ui, &mut o.measure, &[(MeasureShape::Line, "Linie"), (MeasureShape::Circle, "Kreis"), (MeasureShape::Cone, "Kegel"), (MeasureShape::Square, "Quadrat")]);
+                        widgets::hint(ui, "Ziehen misst. Umschalten ohne Einrasten mit Alt.");
+                    }
+                }
+            });
+        });
+    }
+
+    fn view_controls(&mut self, ctx: &egui::Context, shell: &mut Shell, area: Rect) {
+        Self::overlay(ctx, "ansicht", Align2::LEFT_BOTTOM, area.left_bottom() + vec2(10.0, -10.0), |ui| {
+            widgets::frame(ui, 11, |ui| {
+                ui.horizontal(|ui| {
+                    if btn("").icon("expand").ghost().small().tip("Ganze Karte zeigen (0)").show(ui, &mut shell.art).clicked() {
+                        self.map.fit();
+                    }
+                    if btn(" + ").ghost().small().tip("Vergrößern (+)").show(ui, &mut shell.art).clicked() {
+                        self.map.zoom_by(1.25);
+                    }
+                    if btn(" − ").ghost().small().tip("Verkleinern (−)").show(ui, &mut shell.art).clicked() {
+                        self.map.zoom_by(0.8);
+                    }
+                });
+            });
+        });
+    }
+
+    /// Oben Mitte: Hinweise und wer am Tisch sitzt.
+    fn players_and_banner(&mut self, ctx: &egui::Context, shell: &mut Shell, area: Rect, out: &mut Vec<Value>) {
+        let state = &self.session.state;
+        let gm = self.session.is_gm();
+        let elsewhere = gm && self.view != state.scene;
+        let me = self.session.me();
+        let no_hero = !gm && !state.chars.values().any(|c| c.owners.get(me) == Some(&true));
+        let online: Vec<(&str, &str)> = state.players.values().filter(|p| p.online).map(|p| (p.name.as_str(), p.color.as_str())).collect();
+        let top = egui::pos2(area.center().x, area.top() + 10.0);
+        let mut below = 0.0;
+        if !online.is_empty() && !matches!(self.map.opts.tool, Tool::Paint | Tool::Fog) {
+            below = 46.0;
+            Self::overlay(ctx, "am_tisch", Align2::CENTER_TOP, top, |ui| {
+                let under = ui.painter().add(egui::Shape::Noop);
+                let out = egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 7)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (name, color) in &online {
+                            let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
+                            widgets::gem(ui, r.center(), 5.0, theme::hex(color), 0.6);
+                            ui.label(egui::RichText::new(*name).font(bold(13.5)).color(theme::INK));
+                        }
+                    });
+                });
+                let r = out.response.rect;
+                let kit = widgets::kit(ui.ctx());
+                ui.painter().set(under, egui::Shape::Vec(vec![widgets::gradient(r.shrink(2.0), Color32::from_rgb(0x1c, 0x26, 0x26), Color32::from_rgb(0x0d, 0x12, 0x12)), kit.button.shape(r, 13.0, Color32::WHITE)]));
+            });
+        }
+        if !elsewhere && !(no_hero && self.tab != Tab::Figures) {
+            return;
+        }
+        Self::overlay(ctx, "banner", Align2::CENTER_TOP, top + vec2(0.0, below), |ui| {
+            ui.vertical_centered(|ui| {
+                if elsewhere {
+                    widgets::frame(ui, 14, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Die Gruppe ist noch woanders.").font(body(15.0)));
+                            if btn("Alle hierher holen").small().primary().show(ui, &mut shell.art).clicked() {
+                                out.push(json!({ "type": "scene.activate", "id": self.view }));
+                                self.follow = true;
+                            }
+                            if btn("Zurück").small().show(ui, &mut shell.art).clicked() {
+                                self.follow = true;
+                            }
+                        });
+                    });
+                }
+                if no_hero && self.tab != Tab::Figures {
+                    widgets::frame(ui, 14, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Du hast noch keine Figur.").font(body(15.0)));
+                            if btn("Figur wählen").icon("meeple").small().primary().show(ui, &mut shell.art).clicked() {
+                                self.tab = Tab::Figures;
+                            }
+                        });
+                    });
+                }
+            });
+        });
+    }
+
+    fn selection_card(&mut self, ctx: &egui::Context, shell: &mut Shell, area: Rect, out: &mut Vec<Value>) {
+        let state = &self.session.state;
+        let Some(sc): Option<&Scene> = state.scenes.get(&self.view) else { return };
+        if self.map.selection.len() != 1 {
+            return;
+        }
+        let Some(t) = self.map.selection.iter().next().and_then(|id| sc.tokens.get(id)) else { return };
+        if t.layer == "prop" && t.info.is_empty() {
+            return;
+        }
+        let gm = self.session.is_gm();
+        let c = state.chars.get(&t.char);
+        let mine = gm || c.is_some_and(|c| c.owners.get(self.session.me()) == Some(&true));
+        Self::overlay(ctx, "auswahl", Align2::RIGHT_BOTTOM, area.right_bottom() + vec2(-10.0, -10.0), |ui| {
+            widgets::frame(ui, 18, |ui| {
+                ui.set_width(236.0);
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(76.0, 76.0), egui::Sense::hover());
+                    widgets::portrait(ui, &mut shell.art, &t.art, &t.color, &t.name, rect);
+                    ui.vertical(|ui| {
+                        let name = if t.name.is_empty() { "Figur" } else { &t.name };
+                        ui.add(egui::Label::new(egui::RichText::new(name).font(head(19.0)).color(theme::INK)).wrap());
+                        if t.hidden {
+                            ui.label(egui::RichText::new("für Spieler versteckt").font(body(12.5)).color(theme::INK_2));
+                        }
+                    });
+                });
+                if let (Some(c), Some((cur, max))) = (c, health(state, &t.char)) {
+                    let field = state.system.fields.iter().filter(|f| f.kind == "bar").find(|f| matches!(pnp_core::field_value(state, &c.id, &f.id), Some(pnp_core::FieldValue::Bar { cur: x, max: y }) if x == cur && y == max));
+                    ui.horizontal(|ui| {
+                        let step = |d: f64, out: &mut Vec<Value>| {
+                            if let Some(f) = field {
+                                out.push(json!({ "type": "char.set", "id": c.id, "path": ["values", f.id, "cur"], "value": cur + d }));
+                            }
+                        };
+                        if mine && btn("−").small().show(ui, &mut shell.art).clicked() {
+                            step(-1.0, out);
+                        }
+                        let (r, _) = ui.allocate_exact_size(vec2(if mine { 160.0 } else { 232.0 }, 22.0), egui::Sense::hover());
+                        let text = format!("{} / {}", fmt_num(cur), fmt_num(max));
+                        widgets::bar(ui, egui::Id::unique(("auswahl-lp", &t.id)), r, (cur / max) as f32, &text);
+                        if mine && btn("+").small().show(ui, &mut shell.art).clicked() {
+                            step(1.0, out);
+                        }
+                    });
+                }
+                let conds: Vec<&str> = state.system.conditions.iter().filter(|d| t.conds.get(&d.id) == Some(&true)).map(|d| d.name.as_str()).collect();
+                if !conds.is_empty() {
+                    widgets::hint(ui, conds.join(", "));
+                }
+                if !t.info.is_empty() {
+                    widgets::hint(ui, t.info.clone());
+                }
+            });
+        });
+    }
+
+    fn confirm_leave(&mut self, ctx: &egui::Context, shell: &mut Shell) -> bool {
+        if !self.leave {
+            return false;
+        }
+        let (mut leave, mut stay) = (false, false);
+        let open = widgets::window(ctx, "verlassen", 360.0, "Tisch verlassen?", |ui| {
+            let text = if self.session.is_gm() { "Die Runde endet für alle. Der Spielstand ist gespeichert." } else { "Du kannst jederzeit mit derselben Einladung zurückkommen." };
+            ui.add(egui::Label::new(text).wrap());
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                leave = btn("Verlassen").icon("exit-door").primary().show(ui, &mut shell.art).clicked();
+                stay = btn("Bleiben").show(ui, &mut shell.art).clicked();
+            });
+        });
+        if !open || stay || leave {
+            self.leave = false;
+        }
+        leave
+    }
+
+    fn keys(&mut self, ctx: &egui::Context, out: &mut Vec<Value>) {
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let gm = self.session.is_gm();
+        let pressed = |k: Key| ctx.input(|i| i.key_pressed(k) && !i.modifiers.command);
+        for (tool, _, _, key, gm_only) in Tool::ALL {
+            if pressed(key) && (gm || !gm_only) {
+                self.map.opts.tool = tool;
+            }
+        }
+        if pressed(Key::Num0) {
+            self.map.fit();
+        }
+        if pressed(Key::Plus) || pressed(Key::Equals) {
+            self.map.zoom_by(1.25);
+        }
+        if pressed(Key::Minus) {
+            self.map.zoom_by(0.8);
+        }
+        let Some(sc) = self.session.state.scenes.get(&self.view) else { return };
+        if self.map.selection.is_empty() {
+            return;
+        }
+        if pressed(Key::Escape) {
+            self.map.selection.clear();
+            return;
+        }
+        if gm && (pressed(Key::Delete) || pressed(Key::Backspace)) {
+            let ids: Vec<&String> = self.map.selection.iter().collect();
+            out.push(json!({ "type": "tokens.del", "scene": sc.id, "ids": ids }));
+        }
+        for (key, dx, dy) in [(Key::ArrowLeft, -1.0, 0.0), (Key::ArrowRight, 1.0, 0.0), (Key::ArrowUp, 0.0, -1.0), (Key::ArrowDown, 0.0, 1.0)] {
+            if pressed(key) {
+                let moves: serde_json::Map<String, Value> = self
+                    .map
+                    .selection
+                    .iter()
+                    .filter_map(|id| sc.tokens.get(id))
+                    .filter(|t| !t.locked)
+                    .map(|t| (t.id.clone(), json!([(t.x + dx).clamp(0.5, sc.w as f64 - 0.5), (t.y + dy).clamp(0.5, sc.h as f64 - 0.5)])))
+                    .collect();
+                if gm {
+                    out.push(json!({ "type": "tokens.move", "scene": sc.id, "moves": moves }));
+                } else if let Some((id, p)) = moves.iter().next() {
+                    out.push(json!({ "type": "token.move", "scene": sc.id, "id": id, "x": p[0], "y": p[1] }));
+                }
+            }
+        }
+    }
+}

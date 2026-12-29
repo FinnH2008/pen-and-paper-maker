@@ -52,6 +52,12 @@ function Campaigns() {
     if (!(await confirmBox(`„${c.name}“ mit allen Szenen und Figuren endgültig löschen?`, { ok: 'Löschen', danger: true }))) return;
     try { await deleteCampaign(c.id); setPref('code.' + c.id); setPref('pw.' + c.id); load(); } catch (e) { fail(e); }
   };
+  const demo = async () => {
+    try {
+      const { demoCampaign } = await import('../data/demo.js');
+      app.host(demoCampaign(), password ? { password } : undefined);
+    } catch (e) { fail(e); }
+  };
   const rules = SYSTEMS.find((s) => s.id === system);
 
   return html`<section class="card frame gm-card" aria-labelledby="gm-title">
@@ -67,6 +73,8 @@ function Campaigns() {
           { label: 'Zum Weitergeben (ohne Spieler)', icon: 'share', onClick: () => exportOne(c.id, false) },
           '-', { label: 'Löschen', icon: 'trash-can', danger: true, onClick: () => remove(c) },
         ]}/></li>`)}</ul>`}
+    <div class="row center wrap"><${Btn} icon="ringing-bell" onClick=${demo}>Beispielabenteuer<//>
+      <span class="hint">fertig vorbereitet für einen Abend</span></div>
     <form class="new-campaign" onSubmit=${create}>
       <h3>Neue Kampagne</h3>
       <${Field} label="Name"><input class="input" name="campaign" maxlength="80" placeholder="Die Krone im Nebel" value=${name} onInput=${(e) => setName(e.currentTarget.value)}/><//>

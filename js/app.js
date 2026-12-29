@@ -11,6 +11,7 @@ import { saveCampaign, loadCampaign, getAsset, getPref, setPref } from './store/
 import { assetUrl, setFetcher, receiveAsset, onAssets } from './store/assets.js';
 import { audio } from './audio/audio.js';
 import { VoiceChat } from './audio/voice.js';
+import { init as initAi } from './ai/service.js';
 import { playSpeech, stopSpeech } from './audio/speech.js';
 import { html, render, useState, useLayoutEffect, useCallback, toast, UiRoot } from './ui/common.js';
 
@@ -198,6 +199,7 @@ export const app = {
   },
 
   dismissNotice() { app.notice = null; notify(); },
+  refresh() { notify(); },
 
   /* ───── Einstellungen der Spielleitung ───── */
 
@@ -214,7 +216,8 @@ export const app = {
     notify();
   },
   inviteLink() {
-    if (window.__TAURI__) return '';   // Adresse der App kann niemand sonst öffnen
+    // Die Adresse der App oder des eigenen Rechners kann niemand sonst öffnen: dann nur den Code weitergeben.
+    if (window.__TAURI__ || /^(localhost|127\.|\[::1\])/.test(location.hostname)) return '';
     const url = new URL(location.href), signal = url.searchParams.get('signal');
     url.search = url.hash = '';
     url.searchParams.set('raum', app.code);
@@ -247,6 +250,7 @@ export function useUI(key, initial) {
 
 /* ───── Zustand ändern ───── */
 
+// npc.* fehlt mit Absicht: Was Figuren sagen und sich merken, nimmt „Rückgängig“ nicht zurück.
 const UNDOABLE = /^(set|del|merge|batch|tokens\.|terrain\.|fog\.|draw\.|token\.|char\.|combat\.|scene\.|story\.|handout\.|log\.clear)/;
 const LIVE = new Set(['log', 'players', 'vc', 'voiceFx', 'updated', 'audio']);   // wird nie zurückgedreht
 const undoPatch = (before, after, type) => diff(after, before).filter(([p]) => (type === 'log.clear' ? p[0] === 'log' : !LIVE.has(p[0])));
@@ -468,6 +472,10 @@ app.voice = voice;
 /* ───── Start ───── */
 
 async function boot() {
+  // Nebenfenster spiegeln nur das Hauptfenster: keine eigene Verbindung, keine KI, kein Speichern.
+  const fenster = new URLSearchParams(location.search).get('fenster');
+  if (fenster) return (await import('./windows.js')).startChild(fenster);
+  initAi(app);   // KI und sprechende Figuren; wirkt nur beim Host
   for (const kind of ['master', 'amb', 'sfx', 'music']) audio.setVolume(kind, app.volume(kind));
   onAssets(() => { if (app.state?.audio?.music) audio.apply(app.state.audio, urlOf); });
   addEventListener('pagehide', () => { save(); });

@@ -6,6 +6,7 @@ import {
 import { app, useApp, useUI } from '../app.js';
 import { PANELS, loadPanel } from './panels.js';
 import { saveFile } from './lobby.js';
+import { WindowsButton, DetachButton } from '../windows.js';
 import { artImage, onAssets } from '../store/assets.js';
 import { turnOrder, fieldValue } from '../core/actions.js';
 import { newToken } from '../core/state.js';
@@ -214,7 +215,7 @@ function SelectionCard() {
 
 /* ───── Karte ───── */
 
-function MapView() {
+export function MapView() {
   const canvas = useRef(null);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
@@ -299,7 +300,7 @@ function playerMenu(e, p) {
   openMenu(r.left, r.top, items);
 }
 
-function Players() {
+export function Players() {
   const s = app.state;
   const list = [{ id: 'gm', name: 'Spielleitung', color: '#c99a4b', online: isGm() || app.status.state === 'online' },
     ...Object.values(s.players).sort((a, b) => (b.online - a.online) || a.name.localeCompare(b.name, 'de'))];
@@ -315,7 +316,7 @@ function Players() {
   })}</ul>`;
 }
 
-function CombatBar() {
+export function CombatBar() {
   const s = app.state, cb = s.combat;
   if (!cb?.on) return null;
   const cur = cb.list[cb.turn], order = turnOrder(cb);
@@ -334,7 +335,7 @@ function CombatBar() {
   </div>`;
 }
 
-function Banners() {
+export function Banners() {
   const s = app.state, [preview, setPreview] = useUI('preview', false);
   const away = isGm() && app.sceneId !== s.scene;
   const lost = app.status.state !== 'online' && app.status.state !== 'idle';
@@ -403,6 +404,7 @@ function TopBar() {
       <${Btn} kind="ghost" icon="anticlockwise-rotation" title="Rückgängig (Strg+Z)" disabled=${!app.canUndo} onClick=${() => app.undo()}/>
       <${Btn} kind="ghost" icon="clockwise-rotation" title="Wiederholen (Strg+Y)" disabled=${!app.canRedo} onClick=${() => app.redo()}/>`}
     ${voice.joined && html`<${Btn} kind="ghost" icon=${voice.muted ? 'mute' : 'microphone'} title=${voice.muted ? 'Mikrofon einschalten' : 'Stumm schalten'} active=${voice.muted} onClick=${() => voice.setMuted(!voice.muted)}/>`}
+    <${WindowsButton}/>
     <${Btn} kind="ghost" icon="cog" title="Einstellungen" onClick=${openSettings}/>
     <${Btn} kind="ghost" icon="exit-door" title="Tisch verlassen" onClick=${leaveTable}/>
   </header>`;
@@ -410,7 +412,7 @@ function TopBar() {
 
 /* ───── Seitenleiste ───── */
 
-function Safe({ children }) {
+export function Safe({ children }) {
   const [error, reset] = useErrorBoundary((e) => console.error(e));
   if (error) return html`<${Empty} icon="hazard-sign" title="Hier ist etwas schiefgegangen"><${Btn} onClick=${reset}>Noch einmal versuchen<//><//>`;
   return children;
@@ -430,6 +432,7 @@ function Sidebar({ mods }) {
   return html`<aside class=${cx('side', !open && 'closed')}>
     <div class="side-head">
       <${Tabs} tabs=${tabs} value=${current} label="Bereiche" onChange=${(id) => { if (id === current) setOpen(!open); else { setTab(id); setOpen(true); } }}/>
+      ${open && html`<${DetachButton} id=${current}/>`}
       <${Btn} kind="ghost" class="side-toggle" title=${open ? 'Seitenleiste einklappen' : 'Seitenleiste ausklappen'} onClick=${() => setOpen(!open)}>${open ? '▾' : '▴'}<//>
     </div>
     ${open && html`<div class="panel" role="tabpanel" data-panel=${current}>
@@ -439,7 +442,7 @@ function Sidebar({ mods }) {
 
 /* ───── Tisch ───── */
 
-function keys(e) {
+export function keys(e) {
   if (e.defaultPrevented || e.target.closest?.('input,textarea,select,[contenteditable],[role="menu"],[role="tablist"],.modal') || !app.state) return;
   const k = e.key.toLowerCase();
   if (e.ctrlKey || e.metaKey) {
@@ -467,7 +470,7 @@ function keys(e) {
   }
 }
 
-function showHandout(id) {
+export function showHandout(id) {
   const h = app.state?.handouts?.[id];
   if (!h) return;
   openModal(() => html`<div class="handout parchment">${h.art && html`<${Art} art=${h.art} name=${h.title} class="handout-art" size="100%"/>`}<${Text} text=${h.text}/></div>`,

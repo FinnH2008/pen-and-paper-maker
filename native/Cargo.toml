@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/ai", "crates/net", "crates/app", "crates/audio"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+
+[profile.release]
+lto = "thin"
+strip = true
+
+# Auch in Entwicklungs-Builds soll das Prüfen der Modelldateien nicht ewig dauern
+[profile.dev.package.sha2]
+opt-level = 3
+
+# Ton wird in Echtzeit berechnet; ohne Optimierung stottert er auch in Entwicklungs-Builds
+[profile.dev.package.pnp-audio]
+opt-level = 2
+[profile.dev.package.unsafe-libopus]
+opt-level = 3
+[profile.dev.package.nnnoiseless]
+opt-level = 3
+[profile.dev.package.symphonia-bundle-mp3]
+opt-level = 2
+
+# Bilder und Würfel werden gerechnet: auch in Entwicklungs-Builds flott
+[profile.dev.package.pnp-app]
+opt-level = 2

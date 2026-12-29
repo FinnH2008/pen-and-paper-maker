@@ -236,7 +236,8 @@ function freeSpot(s, scene) {
   for (let y = 0; y < scene.h; y++) {
     for (let x = 0; x < scene.w; x++) {
       const ch = scene.rows[y]?.[x];
-      if (!own(TERRAIN, ch) || TERRAIN[ch].blocks || TERRAIN[ch].solid || taken.has(`${x},${y}`)) continue;
+      const solid = TERRAIN[ch]?.solid && !(ch === '.' && scene.bg?.art);
+      if (!own(TERRAIN, ch) || TERRAIN[ch].blocks || solid || taken.has(`${x},${y}`)) continue;
       const d = Math.hypot(x + 0.5 - ax, y + 0.5 - ay) + (lit(x, y) ? 0 : 1000);
       if (d < score) { score = d; best = [x + 0.5, y + 0.5]; }
     }
@@ -496,6 +497,12 @@ const GM = {
     const ch = found(s.chars, a.char, 'Diese Figur gibt es nicht.');
     const body = text(a.text, TEXT_MAX).trim() || fail('Die Antwort ist leer.');
     return addEntry(s, c, { type: 'chat', from: 'gm', name: ch.name, color: ch.color, as: a.char, text: body, to: recipients(s, a.to) });
+  },
+  // Eigene Aktion, damit das fortgeschriebene Gedächtnis nicht im Rückgängig-Verlauf landet.
+  'npc.memory'(s, a) {
+    const ch = found(s.chars, a.char, 'Diese Figur gibt es nicht.');
+    if (!ch.ai) fail('Diese Figur hat kein Gedächtnis.');
+    return setIn(s, ['chars', a.char, 'ai', 'memory'], text(a.memory, TEXT_MAX));
   },
   'voice.fx'(s, a) {
     if (a.id !== 'gm' && !own(s.players, a.id)) fail('Diese Person sitzt nicht am Tisch.');
