@@ -158,6 +158,7 @@ function build(state, pid) {
     handouts: pickAll(state.handouts, (h) => (h.to === 'all' || own(h.to, pid) === true ? keep(h, HANDOUT) : undefined)),
     notes: {},
     tables: {},
+    board: {}, // Soundboard gehört der Spielleitung
     combat: combatView(state, mine, sees, Object.values(scene?.tokens || {})),
     audio: { amb: state.audio?.amb || {}, music: music ? keep(music, MUSIC) : null },
     // Verdeckte Einträge sieht nur, wer sie selbst gewürfelt hat; Geflüster nur Absender und Empfänger.

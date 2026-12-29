@@ -465,3 +465,32 @@ test('Bewegungssperre gilt für Spieler, nicht für die Spielleitung', async () 
   assert.match(applyAction(s, move, { role: 'player', id: 'p1' }).error, /gesperrt/);
   assert.equal(applyAction(s, move, { role: 'gm' }).error, undefined);
 });
+
+test('Soundboard: nur die GM, Ereignisse, set/del', () => {
+  let s = fixture();
+  assert.deepEqual(s.board, {});
+  const key = { id: 'b1', name: 'Donner', icon: 'tx:⚡', sfx: 'donner', asset: '', vol: 0.5, n: 1 };
+  s = ok(s, { type: 'set', path: ['board', 'b1'], value: key }, gm).state;
+  s = ok(s, { type: 'set', path: ['board', 'b2'], value: { ...key, id: 'b2', sfx: '', asset: 'shaabc' } }, gm).state;
+  s = ok(s, { type: 'set', path: ['board', 'leer'], value: { ...key, id: 'leer', sfx: '' } }, gm).state;
+  assert.deepEqual(ok(s, { type: 'board.play', id: 'b1' }, gm).events, [{ to: 'all', t: 'sfx', id: 'donner' }]);
+  assert.deepEqual(ok(s, { type: 'board.play', id: 'b2' }, gm).events, [{ to: 'all', t: 'sound', asset: 'shaabc', vol: 0.5 }]);
+  assert.deepEqual(ok(s, { type: 'board.stop' }, gm).events, [{ to: 'all', t: 'soundstop' }]);
+  for (const id of ['leer', 'weg', 'toString']) no(s, { type: 'board.play', id }, gm);
+  no(s, { type: 'board.play', id: 'b1' }, p1);
+  no(s, { type: 'board.stop' }, p1);
+  no(s, { type: 'del', path: ['board', 'b1'] }, p1);
+  assert.equal(ok(s, { type: 'del', path: ['board', 'b1'] }, gm).state.board.b1, undefined);
+});
+
+test('Zustand: migrate prüft Soundboard und Stimmen der Figuren', () => {
+  assert.deepEqual([newChar({ ai: { on: true } }).ai.voice, newChar({ ai: { on: true } }).ai.voiceFx, newChar().ai], ['', '', null]);
+  const s = fixture();
+  s.chars.wirt.ai = { ...s.chars.wirt.ai, voice: 'thorsten', voiceFx: 'hex' };
+  s.chars.ork.ai = { on: true, voice: { x: 1 }, voiceFx: '<b>' };
+  s.board = { a: { name: 'N', icon: 'url:javascript:alert(1)', sfx: 'a b', asset: '../x', vol: 9, n: 'x', extra: 1 }, b: 'kaputt' };
+  const back = migrate(JSON.parse(JSON.stringify(s)));
+  assert.deepEqual(back.board, { a: { id: 'a', name: 'N', icon: '', sfx: '', asset: '', vol: 1, n: 0 } });
+  assert.deepEqual([back.chars.wirt.ai.voice, back.chars.wirt.ai.voiceFx], ['thorsten', 'hex']);
+  assert.deepEqual([back.chars.ork.ai.voice, back.chars.ork.ai.voiceFx], ['', '']);
+});

@@ -66,13 +66,14 @@ const wait = (page, fn, arg) => page.waitForFunction(fn, arg, { timeout: 20000 }
 
 const joinAs = (page, name, password = 'sesam') => page.evaluate(({ name, password }) => {
   const { Client, assets } = window.lib;
-  window.got = { states: [], events: [], status: [], assets: [], order: [] };
+  window.got = { states: [], events: [], status: [], assets: [], order: [], blobs: [] };
   window.client = new Client({
     code: 'TEST42',
     profile: { name, color: '#e5533d', secret: 'geheim-' + name, password },
     onState: (s, patch) => { got.state = s; got.states.push(patch ? 'patch' : 'full'); got.order.push('state'); },
     onEvent: (ev) => { got.events.push(ev); got.order.push('event'); },
     onStatus: (s) => got.status.push(s),
+    onBlob: (meta, buf) => got.blobs.push({ meta, bytes: Array.from(new Uint8Array(buf)) }),
     onAsset: async (id, meta, buf) => { got.assets.push({ id, size: buf.byteLength }); await assets.receiveAsset(id, meta, buf); },
   });
   assets.setFetcher((id) => client.needAsset(id));
@@ -95,7 +96,7 @@ try {
     const dim = await createImageBitmap(img.blob);
 
     window.S = { name: 'Testrunde', secret: 'GM-GEHEIM', log: {}, players: {}, bg: 'up:' + img.id };
-    window.seen = { actors: [], left: [], status: [] };
+    window.seen = { actors: [], left: [], status: [], blobs: [] };
     window.makeHost = () => new Host({
       code: 'TEST42', password: 'sesam',
       getState: () => S,
@@ -106,6 +107,11 @@ try {
         return { pid };
       },
       onLeave: (pid) => seen.left.push(pid),
+      onBlob: (pid, meta, buf) => {
+        const b = new Uint8Array(buf);
+        seen.blobs.push({ pid, meta, size: b.length, ok: b.every((v, i) => v === i % 251) });
+        return meta.char === 'stumm' ? { error: 'Die Figur hört nicht.' } : undefined;
+      },
       dispatch: (action, actor) => {
         seen.actors.push({ type: action.type, ...actor });
         if (action.type !== 'chat') return { error: 'Nicht erlaubt.' };
@@ -166,6 +172,46 @@ try {
   await player.evaluate(() => client.needAsset('sha' + '0'.repeat(32)));
   await wait(player, () => client._assets.size === 0);
   step('Dateien werden geholt (3 MB in Stücken), fehlende gemeldet');
+
+  const up = await player.evaluate(async () => {
+    const pcm = Uint8Array.from({ length: 200001 }, (_, i) => i % 251);
+    const meta = { kind: 'stt', char: 'wirt', private: true, extra: 'x' };
+    return [
+      await client.sendBlob(meta, pcm),
+      await client.sendBlob({ ...meta, char: 'stumm' }, pcm.buffer),
+      await client.sendBlob({ ...meta, kind: 'bild' }, pcm),
+      await client.sendBlob(meta, new Uint8Array(1.5 * 1024 * 1024 + 1)),
+    ];
+  });
+  assert.deepEqual(up, [{ ok: true }, { error: 'Die Figur hört nicht.' }, { error: 'Ungültige Aufnahme.' }, { error: 'Die Aufnahme ist zu groß.' }]);
+  assert.deepEqual((await host.evaluate(() => seen.blobs))[0], { pid: 'p-Ada', meta: { kind: 'stt', char: 'wirt', private: true }, size: 200001, ok: true });
+  assert.equal(await host.evaluate(() => seen.blobs.length), 2);
+  step('Aufnahme geht an den Host (in Stücken), fremde Angaben werden abgewiesen');
+
+  // Während eine Datei läuft, dürfen sich die Binärstücke nicht vermischen.
+  await player.evaluate((id) => { got.assets.length = 0; client._assets.add(id); client._pump(); }, made.snd);
+  await host.evaluate(async () => {
+    await new Promise((r) => setTimeout(r, 20));
+    const samples = Int16Array.from({ length: 60000 }, (_, i) => i % 1000);
+    await host.sendBlob('all', { kind: 'speech', char: 'wirt', fx: '', sampleRate: 22050 }, samples);
+    await host.sendBlob('p-Ada', { kind: 'speech', char: 'nur-ada' }, new Uint8Array([1, 2, 3]).buffer);
+    await host.sendBlob('p-Niemand', { kind: 'speech' }, new Uint8Array([9]).buffer);
+  });
+  await wait(player, () => got.blobs.length >= 2 && got.assets.length === 1);
+  const down = await player.evaluate(() => {
+    const [a, b] = got.blobs, s = new Int16Array(Uint8Array.from(a.bytes).buffer);
+    return [got.blobs.length, a.meta.sampleRate, s.length, s.every((v, i) => v === i % 1000), b.meta.char, b.bytes, got.assets[0].size];
+  });
+  assert.deepEqual(down, [2, 22050, 60000, true, 'nur-ada', [1, 2, 3], made.sndSize]);
+  step('Stimme geht an alle oder eine Person, auch neben einer laufenden Datei');
+
+  const spam = await player.evaluate(async () => {
+    const out = [];
+    for (let i = 0; i < 12; i++) out.push(await client.sendBlob({ kind: 'stt', char: 'wirt' }, new Uint8Array(1)));
+    return [out.filter((r) => r.error?.startsWith('Zu viele')).length, client.online];
+  });
+  assert.ok(spam[0] >= 5 && spam[1] === true, String(spam));
+  step(`Uploads sind ratenbegrenzt (${spam[0]} von 12 abgewiesen)`);
 
   const wrong = await open();
   await joinAs(wrong, 'Eve', 'falsch');

@@ -427,6 +427,17 @@ const GM = {
     c.events.push({ to: 'all', t: 'sfx', id: a.id });
     return s;
   },
+  'board.play'(s, a, c) { // eigene Tondatei geht vor eingebautem Effekt
+    const b = found(s.board, a.id, 'Diese Taste gibt es auf dem Soundboard nicht.');
+    if (b.asset) c.events.push({ to: 'all', t: 'sound', asset: b.asset, vol: clamp(toNum(b.vol) ?? 1, 0, 1) });
+    else if (b.sfx) c.events.push({ to: 'all', t: 'sfx', id: b.sfx });
+    else fail('Auf dieser Taste liegt noch kein Klang.');
+    return s;
+  },
+  'board.stop'(s, a, c) {
+    c.events.push({ to: 'all', t: 'soundstop' });
+    return s;
+  },
   focus(s, a, c) {
     c.events.push({ to: 'all', t: 'focus', x: number(a.x), y: number(a.y) });
     return s;

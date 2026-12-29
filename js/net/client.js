@@ -1,14 +1,15 @@
 // Spielerseite: verbindet sich mit dem Host, hält die eigene Sicht aktuell und verbindet sich selbst neu.
 import { applyPatch, safePath } from '../core/patch.js';
 import { isObj } from '../core/util.js';
-import { makePeer, hostId, normCode, sendMsg, receiver, PROTOCOL, MAX_UP, MAX_DOWN, MAX_ASSET, ASSET_ID } from './peer.js';
+import { makePeer, hostId, normCode, sendMsg, receiver, PROTOCOL, MAX_UP, MAX_DOWN, MAX_ASSET, ASSET_CHUNK, ASSET_ID } from './peer.js';
 
 const BACKOFF = [1000, 2000, 3000, 5000, 8000, 10000];
 const CONNECT_MS = 20000, PING_MS = 5000, ACTION_MS = 20000, ASSET_WINDOW = 8;
+const BLOB_MS = 120000, MAX_BLOB_UP = 1.5 * 1024 * 1024; // Grenze wie beim Host
 
 export class Client {
-  constructor({ code, profile, onState, onEvent, onStatus, onAsset }) {
-    Object.assign(this, { profile, onState, onEvent, onStatus, onAsset });
+  constructor({ code, profile, onState, onEvent, onStatus, onAsset, onBlob }) {
+    Object.assign(this, { profile, onState, onEvent, onStatus, onAsset, onBlob });
     this.code = normCode(code);
     this.pid = null;
     this.state = null;
@@ -44,6 +45,27 @@ export class Client {
       const done = (res) => { clearTimeout(timer); this._waiting.delete(n); resolve(res); };
       this._waiting.set(n, done);
       sendMsg(this._conn, msg);
+    });
+  }
+
+  // Schickt eine Sprachaufnahme an den Host (meta { kind: 'stt', char, private }). Löst immer mit { ok } oder { error } auf.
+  sendBlob(meta, buffer) {
+    if (!this.online) return Promise.resolve({ error: 'Keine Verbindung zur Spielleitung.' });
+    const data = ArrayBuffer.isView(buffer) ? new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength)
+      : buffer instanceof ArrayBuffer ? new Uint8Array(buffer) : null;
+    if (!data?.length) return Promise.resolve({ error: 'Die Aufnahme ist leer.' });
+    if (data.length > MAX_BLOB_UP) return Promise.resolve({ error: 'Die Aufnahme ist zu groß.' });
+    const n = ++this._seq;
+    const start = { t: 'blob-start', n, meta, size: data.length };
+    if (JSON.stringify(start).length > 1000) return Promise.resolve({ error: 'Ungültige Aufnahme.' });
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => done({ error: 'Keine Antwort von der Spielleitung.' }), BLOB_MS);
+      const done = (res) => { clearTimeout(timer); this._waiting.delete(n); resolve(res.error ? { error: res.error } : { ok: true }); };
+      this._waiting.set(n, done);
+      // Ohne Pause hintereinander, damit sich zwei Aufnahmen nicht vermischen.
+      sendMsg(this._conn, start);
+      for (let at = 0; at < data.length && this._conn?.open; at += ASSET_CHUNK) this._conn.send(data.slice(at, at + ASSET_CHUNK).buffer);
+      sendMsg(this._conn, { t: 'blob-end', n });
     });
   }
 
@@ -177,6 +199,13 @@ export class Client {
     else if (msg.t === 'asset-start') {
       const ok = this._assets.has(msg.id) && Number.isInteger(msg.size) && msg.size >= 0 && msg.size <= MAX_ASSET && isObj(msg.meta);
       this._incoming = ok ? { id: msg.id, meta: { ...msg.meta, size: msg.size }, buf: new Uint8Array(msg.size), at: 0 } : null;
+    } else if (msg.t === 'blob-start') {
+      const ok = Number.isInteger(msg.size) && msg.size > 0 && msg.size <= MAX_ASSET && isObj(msg.meta);
+      this._incoming = ok ? { blob: true, meta: msg.meta, buf: new Uint8Array(msg.size), at: 0 } : null;
+    } else if (msg.t === 'blob-end') {
+      const b = this._incoming;
+      this._incoming = null;
+      if (b?.blob && b.at === b.buf.length) this._call('onBlob', b.meta, b.buf.buffer);
     } else if (msg.t === 'asset-end') {
       const a = this._incoming;
       this._incoming = null;

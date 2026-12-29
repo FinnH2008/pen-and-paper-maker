@@ -159,3 +159,14 @@ test('Sicht: Geheime Änderungen erzeugen keinen Patch, Aufdecken schon', () => 
   assert.equal(b.scenes.s1.rows[0], 'gggg#ggg');
   assert.deepEqual(applyPatch(a, diff(a, b)), b);
 });
+
+test('Sicht: Soundboard und Stimmen bleiben bei der Spielleitung', () => {
+  let s = fixture();
+  const a = viewFor(s, 'p1');
+  s = act(s, { type: 'set', path: ['board', 'b'], value: { id: 'b', name: 'GEHEIM-taste', icon: '', sfx: 'donner', asset: '', vol: 1, n: 1 } });
+  s = act(s, { type: 'set', path: ['chars', 'wirt', 'ai', 'voice'], value: 'GEHEIM-stimme' });
+  const b = viewFor(s, 'p1');
+  assert.equal(b, a);
+  assert.deepEqual(b.board, {});
+  assert.ok(!JSON.stringify(b).includes('GEHEIM'));
+});

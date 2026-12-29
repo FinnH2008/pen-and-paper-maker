@@ -1,12 +1,15 @@
 // Der Host (Browser der Spielleitung): nimmt Spieler an, prüft ihre Nachrichten und schickt jedem nur seine Sicht.
 import { diff } from '../core/patch.js';
 import { isObj, str } from '../core/util.js';
+import { safeKey } from '../core/state.js';
 import {
   makePeer, hostId, normCode, sendMsg, receiver,
   PROTOCOL, MAX_UP, MAX_ASSET, ASSET_CHUNK, ASSET_ID,
 } from './peer.js';
 
 const HELLO_MS = 20000, SILENT_MS = 60000, MAX_PENDING = 16, SYNC_MS = 30;
+// Uploads von Spielern: nur Sprachaufnahmen, klein, und höchstens zwei gleichzeitig in Arbeit.
+const MAX_BLOB_UP = 1.5 * 1024 * 1024, MAX_BLOB_BUSY = 2;
 
 // Vorratsbehälter zur Ratenbegrenzung.
 function bucket(size, perSec) {
@@ -36,6 +39,9 @@ function cleanProfile(p) {
   return { name: name || 'Spieler', color, secret: p.secret };
 }
 
+// Von der Angabe eines Spielers bleibt nur, was bekannt und gültig ist.
+const uploadMeta = (m) => (isObj(m) && m.kind === 'stt' && safeKey(m.char) ? { kind: 'stt', char: m.char, private: m.private === true } : null);
+
 // Wartet, bis der Sendepuffer wieder Platz hat.
 async function drain(conn) {
   const dc = conn.dataChannel;
@@ -50,14 +56,15 @@ async function drain(conn) {
 }
 
 export class Host {
-  constructor({ code, password = '', getState, viewFor, dispatch, onJoin, onLeave, onStatus, readAsset, maxPlayers = 16 }) {
-    Object.assign(this, { getState, viewFor, dispatch, onJoin, onLeave, onStatus, readAsset, maxPlayers });
+  constructor({ code, password = '', getState, viewFor, dispatch, onJoin, onLeave, onStatus, readAsset, onBlob, maxPlayers = 16 }) {
+    Object.assign(this, { getState, viewFor, dispatch, onJoin, onLeave, onStatus, readAsset, onBlob, maxPlayers });
     this.code = normCode(code);
     this.password = str(password, 100);
     this.peer = null;
     this.conns = new Set();
     this.stopped = true;
     this._fails = [];
+    this._uploads = new Map();   // pid → Ratenbegrenzung; gilt auch nach neuem Verbinden
   }
 
   // Löst mit true auf, sobald der Raum offen ist, mit false bei endgültigem Fehler.
@@ -105,6 +112,18 @@ export class Host {
     this.flush();   // erst der Zustand, dann das Ereignis dazu
     const to = ev.to ?? 'all';
     for (const c of this.conns) if (c.view && (to === 'all' || to === c.pid)) sendMsg(c.conn, { t: 'event', ev });
+  }
+
+  // Schickt Daten (z. B. eine erzeugte Stimme) an alle oder an eine Person. Löst auf, wenn alles verschickt ist.
+  sendBlob(to, meta, buffer) {
+    const data = ArrayBuffer.isView(buffer) ? new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength).slice().buffer
+      : buffer instanceof ArrayBuffer ? buffer.slice(0) : null;   // Kopie: der Aufrufer darf seine weiterverwenden
+    if (this.stopped || !isObj(meta) || !data?.byteLength || data.byteLength > MAX_ASSET) return Promise.resolve(false);
+    this.flush();
+    const start = { t: 'blob-start', meta, size: data.byteLength };
+    const jobs = [...this.conns].filter((c) => c.view && (to === 'all' || to === c.pid))
+      .map((c) => this._transfer(c, start, data, { t: 'blob-end' }));
+    return Promise.all(jobs).then(() => true);
   }
 
   kick(pid) {
@@ -188,6 +207,7 @@ export class Host {
       conn, pid: null, view: null, closed: false, seen: Date.now(), strikes: 0,
       recv: receiver(MAX_UP), msgs: bucket(80, 30), files: bucket(300, 100), bytes: bucket(2e6, 200000),
       chain: Promise.resolve(), assets: [], served: new Map(), sending: false, joining: false,
+      out: Promise.resolve(), upload: null, busy: 0,
     };
     this.conns.add(c);
     c.hello = setTimeout(() => this._close(c), HELLO_MS);
@@ -215,10 +235,10 @@ export class Host {
   _data(c, data) {
     if (c.closed) return;
     c.seen = Date.now();
+    if (typeof data !== 'string') return this._blobChunk(c, data);
     let msg;
     try {
-      // Spieler senden nur Text.
-      if (typeof data !== 'string' || !c.bytes(data.length)) throw new Error('Grenze');
+      if (!c.bytes(data.length)) throw new Error('Grenze');
       msg = c.recv(data);
     } catch { return this._close(c); }
     if (msg === undefined) return;
@@ -228,6 +248,9 @@ export class Host {
       sendMsg(c.conn, { t: 'asset-missing', id: msg.id });
       return this._strike(c);
     }
+    // Ebenfalls eigenes Kontingent: die Binärstücke folgen sofort und brauchen ihren angekündigten Upload.
+    if (msg.t === 'blob-start' && c.view) return this._blobStart(c, msg);
+    if (msg.t === 'blob-end' && c.view) return this._blobEnd(c).catch((e) => console.error(e));
     if (!c.msgs()) {
       if (msg.t === 'action') sendMsg(c.conn, { t: 'res', n: msg.n, error: 'Zu viele Aktionen, bitte kurz warten.' });
       return this._strike(c);
@@ -304,7 +327,70 @@ export class Host {
     if (!c.closed) sendMsg(c.conn, { t: 'res', n: Number.isSafeInteger(n) ? n : 0, error: res?.error, result: res?.result });
   }
 
+  // ---- Uploads ----
+
+  _allowUpload(pid, size) {
+    let limit = this._uploads.get(pid);
+    if (!limit) this._uploads.set(pid, limit = { count: bucket(6, 0.3), bytes: bucket(5e6, 100000) });
+    return limit.count() && limit.bytes(size);
+  }
+
+  _blobStart(c, msg) {
+    const { size } = msg;
+    // Zu groß oder doppelt angekündigt schickt kein echter Client.
+    if (c.upload || !Number.isInteger(size) || size < 1 || size > MAX_BLOB_UP) return this._close(c);
+    const meta = uploadMeta(msg.meta);
+    let error = meta ? '' : 'Ungültige Aufnahme.';
+    if (!error && (c.busy >= MAX_BLOB_BUSY || !this._allowUpload(c.pid, size))) error = 'Zu viele Aufnahmen, bitte kurz warten.';
+    // Abgelehnte Uploads werden mitgezählt, aber nicht gespeichert.
+    c.upload = { n: Number.isSafeInteger(msg.n) ? msg.n : 0, meta, error, size, at: 0, buf: error ? null : new Uint8Array(size) };
+  }
+
+  _blobChunk(c, data) {
+    const u = c.upload;
+    // Binärdaten nur innerhalb eines Uploads und genau in der vereinbarten Stückelung.
+    if (!u || u.at >= u.size || !(data instanceof ArrayBuffer) || data.byteLength !== Math.min(ASSET_CHUNK, u.size - u.at)) return this._close(c);
+    u.buf?.set(new Uint8Array(data), u.at);
+    u.at += data.byteLength;
+  }
+
+  async _blobEnd(c) {
+    const u = c.upload;
+    c.upload = null;
+    if (!u || u.at !== u.size) return this._strike(c, 50);
+    let { error } = u;
+    if (error) this._strike(c, 10);
+    else {
+      c.busy++;
+      try {
+        if (!this.onBlob) error = 'Die Spielleitung nimmt gerade keine Aufnahmen an.';
+        else error = (await this.onBlob(c.pid, u.meta, u.buf.buffer))?.error;   // wer handelt, bestimmt die Verbindung
+      } catch (e) {
+        console.error(e);
+        error = 'Die Aufnahme konnte nicht verarbeitet werden.';
+      }
+      c.busy--;
+      this.flush();
+    }
+    if (!c.closed) sendMsg(c.conn, { t: 'res', n: u.n, error: error || undefined });
+  }
+
   // ---- Dateien ----
+
+  // Binärdaten tragen keine Kennung: je Verbindung läuft immer nur eine Übertragung.
+  _transfer(c, start, data, end) {
+    const job = c.out.then(async () => {
+      if (c.closed) return;
+      sendMsg(c.conn, start);
+      for (let at = 0; at < data.byteLength && !c.closed; at += ASSET_CHUNK) {
+        await drain(c.conn);
+        if (!c.closed && c.conn.open) c.conn.send(data.slice(at, at + ASSET_CHUNK));
+      }
+      if (!c.closed) sendMsg(c.conn, end);
+    });
+    c.out = job.catch((e) => console.error(e));
+    return c.out;
+  }
 
   _wantAsset(c, id) {
     if (typeof id !== 'string' || !ASSET_ID.test(id) || c.assets.length >= 500 || c.assets.includes(id)) return;
@@ -333,12 +419,7 @@ export class Host {
       if (!data || data.byteLength > MAX_ASSET) sendMsg(c.conn, { t: 'asset-missing', id });
       else {
         c.served.set(id, times + 1);
-        sendMsg(c.conn, { t: 'asset-start', id, meta, size: data.byteLength });
-        for (let at = 0; at < data.byteLength && !c.closed; at += ASSET_CHUNK) {
-          await drain(c.conn);
-          if (!c.closed && c.conn.open) c.conn.send(data.slice(at, at + ASSET_CHUNK));
-        }
-        if (!c.closed) sendMsg(c.conn, { t: 'asset-end', id });
+        await this._transfer(c, { t: 'asset-start', id, meta, size: data.byteLength }, data, { t: 'asset-end', id });
       }
       c.assets.shift();
     }

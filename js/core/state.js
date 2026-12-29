@@ -70,9 +70,9 @@ export function newScene(over = {}) {
   };
 }
 
-export const newChar = (over = {}) => ({
+export const newChar = ({ ai, ...over } = {}) => ({
   id: uid('c'), name: 'Neue Figur', kind: 'pc', art: '', color: '#5b9bd5', owners: {}, desc: '', gm: '',
-  values: {}, items: {}, shared: false, folder: '', ai: null, ...over,
+  values: {}, items: {}, shared: false, folder: '', ai: isObj(ai) ? { voice: '', voiceFx: '', ...ai } : ai ?? null, ...over,
 });
 
 export const newToken = (over = {}) => ({
@@ -97,7 +97,7 @@ export function newCampaign({ name, system, ...over } = {}) {
     handouts: {}, notes: {}, tables: {},
     combat: { on: false, round: 0, turn: '', list: {} },
     audio: { amb: {}, music: null },
-    log: {}, journal: {}, vc: {}, voiceFx: {},
+    log: {}, journal: {}, vc: {}, voiceFx: {}, board: {},
     ...over,
   };
 }
@@ -142,6 +142,8 @@ const L = (v, max, fn) => (Array.isArray(v) ? v.slice(0, max).filter(isObj).map(
 /** Sammlung { id: Eintrag } – der Schlüssel ist die id. */
 const coll = (v, fn) => Object.fromEntries(Object.entries(O(v)).filter(([, x]) => isObj(x)).map(([k, x]) => [k, { ...fn(x, k), id: k }]));
 const flags = (v) => Object.fromEntries(Object.entries(O(v)).filter(([, x]) => x === true));
+const isFx = (v) => typeof v === 'string' && /^[a-z]{1,24}$/.test(v); // Kennung eines Stimmfilters
+const ID = (v) => (typeof v === 'string' && /^[\w-]{1,100}$/.test(v) ? v : ''); // Klang- oder Datei-id
 
 const fixField = (f) => {
   const out = {
@@ -186,7 +188,10 @@ const fixChar = (c) => newChar({
   owners: flags(c.owners), desc: S(c.desc, LONG), gm: S(c.gm, LONG),
   values: Object.fromEntries(Object.entries(O(c.values)).map(([k, v]) => [k, fixValue(v)])),
   items: coll(c.items, fixItem), shared: B(c.shared), folder: S(c.folder, 80),
-  ai: isObj(c.ai) ? { on: B(c.ai.on), persona: S(c.ai.persona, LONG), knows: S(c.ai.knows, LONG), goal: S(c.ai.goal, LONG), memory: S(c.ai.memory, LONG) } : null,
+  ai: isObj(c.ai) ? {
+    on: B(c.ai.on), persona: S(c.ai.persona, LONG), knows: S(c.ai.knows, LONG), goal: S(c.ai.goal, LONG), memory: S(c.ai.memory, LONG),
+    voice: S(c.ai.voice, 100), voiceFx: isFx(c.ai.voiceFx) ? c.ai.voiceFx : '',
+  } : null,
 });
 
 const fixToken = (t) => newToken({
@@ -314,6 +319,7 @@ export function migrate(input) {
     log,
     journal: coll(s.journal, (j) => ({ n: N(j.n), at: N(j.at), title: S(j.title, 200), text: S(j.text, LONG), until: N(j.until), shared: B(j.shared) })),
     vc: {}, // Verbindungen aus einer früheren Sitzung gibt es nicht mehr
-    voiceFx: Object.fromEntries(Object.entries(O(s.voiceFx)).filter(([, v]) => typeof v === 'string' && /^[a-z]{1,24}$/.test(v))),
+    voiceFx: Object.fromEntries(Object.entries(O(s.voiceFx)).filter(([, v]) => isFx(v))),
+    board: coll(s.board, (b) => ({ name: S(b.name, 80), icon: A(b.icon), sfx: ID(b.sfx), asset: ID(b.asset), vol: N(b.vol, 1, 0, 1), n: N(b.n) })),
   };
 }
