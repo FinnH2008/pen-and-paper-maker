@@ -110,6 +110,9 @@ pub fn disc_pixmap(art: &str, color: &str, size: u32, rot: f32, flip: bool) -> P
         let paint = PixmapPaint { quality: FilterQuality::Bilinear, ..PixmapPaint::default() };
         pm.draw_pixmap(0, 0, img.as_ref(), &paint, t, None);
     }
+    if let Some(img) = round_picture(art, (r * 2.0).round() as u32) {
+        pm.draw_pixmap((c - r).round() as i32, (c - r).round() as i32, img.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    }
     ring(&mut pm, c, r * 0.95, r * 0.17, &solid(Color::from_rgba8(10, 8, 6, 230)));
     let stops = vec![
         GradientStop::new(0.0, col(mix(base, (255.0, 255.0, 255.0), 0.45), 1.0)),
@@ -120,6 +123,85 @@ pub fn disc_pixmap(art: &str, color: &str, size: u32, rot: f32, flip: bool) -> P
         ring(&mut pm, c, r * 0.95, r * 0.11, &Paint { shader, anti_alias: true, ..Paint::default() });
     }
     pm
+}
+
+/// Gemaltes Kartenobjekt (Dateiname unter props/) zu einer art-Kennung.
+pub fn painted(art: &str) -> Option<&str> {
+    static MAP: std::sync::OnceLock<HashMap<String, String>> = std::sync::OnceLock::new();
+    let map = MAP.get_or_init(|| serde_json::from_str(crate::design::PROP_MAP).unwrap_or_default());
+    match art.strip_prefix("ui:props/") {
+        Some(n) => Some(n),
+        None => map.get(art).map(String::as_str),
+    }
+}
+
+/// Ohne Symbol oder vorhandenes Bild stehen Anfangsbuchstaben auf der Marke.
+pub fn wants_initials(art: &str) -> bool {
+    !art.starts_with("gi:") && !art.starts_with("em:") && !art.strip_prefix("ui:").is_some_and(crate::design::has_picture)
+}
+
+/// Alle gemalten Kartenobjekte zum Hinstellen: Datei, Name.
+pub const PROPS: [(&str, &str); 24] = [
+    ("eiche", "Eiche"),
+    ("tanne", "Tanne"),
+    ("totbaum", "Toter Baum"),
+    ("busch", "Busch"),
+    ("pilze", "Pilze"),
+    ("fels", "Fels"),
+    ("baumstamm", "Baumstamm"),
+    ("lagerfeuer", "Lagerfeuer"),
+    ("feuerschale", "Feuerschale"),
+    ("zelt", "Zelt"),
+    ("karren", "Karren"),
+    ("brunnen", "Brunnen"),
+    ("tisch", "Tisch"),
+    ("stuhl", "Stuhl"),
+    ("bett", "Bett"),
+    ("regal", "Regal"),
+    ("fass", "Fass"),
+    ("kiste", "Kiste"),
+    ("truhe", "Truhe"),
+    ("truhe_offen", "Offene Truhe"),
+    ("altar", "Altar"),
+    ("sarkophag", "Sarkophag"),
+    ("grabstein", "Grabstein"),
+    ("knochen", "Knochen"),
+];
+
+/// Wie viel größer als sein Feld ein gemaltes Objekt natürlich wirkt.
+fn natural(name: &str) -> f32 {
+    match name {
+        "eiche" | "totbaum" => 1.5,
+        "tanne" | "karren" | "zelt" => 1.4,
+        "regal" | "bett" | "sarkophag" | "grabstein" => 1.3,
+        "busch" | "baumstamm" | "fels" | "tisch" | "brunnen" | "altar" => 1.15,
+        "stuhl" => 0.95,
+        _ => 1.05,
+    }
+}
+
+/// Rundes Bild mit abgedunkeltem Rand.
+fn round_picture(art: &str, size: u32) -> Option<Pixmap> {
+    let img = crate::design::picture(art.strip_prefix("ui:")?)?;
+    let [w, h] = img.resolution();
+    let mut src = Pixmap::new(w as u32, h as u32)?;
+    for (d, c) in src.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(img.pixels()) {
+        *d = c.to_array();
+    }
+    let mut pm = Pixmap::new(size, size)?;
+    let s = size as f32;
+    // Gesichter sitzen im oberen Teil: etwas heranholen
+    let k = s / w as f32 * 1.18;
+    // erst gröber verkleinern, sonst flimmert es
+    while src.width() > (s * 2.0) as u32 * 2 {
+        let mut half = Pixmap::new(src.width() / 2, src.height() / 2)?;
+        half.draw_pixmap(0, 0, src.as_ref(), &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() }, Transform::from_scale(0.5, 0.5), None);
+        src = half;
+    }
+    let k = k * w as f32 / src.width() as f32;
+    let shader = Pattern::new(src.as_ref(), SpreadMode::Pad, FilterQuality::Bicubic, 1.0, Transform::from_scale(k, k).post_translate(-s * 0.09, -s * 0.05));
+    pm.fill_path(&PathBuilder::from_circle(s / 2.0, s / 2.0, s / 2.0)?, &Paint { shader, anti_alias: true, ..Paint::default() }, FillRule::Winding, Transform::identity(), None);
+    Some(pm)
 }
 
 /// Gegenstand mit Schlagschatten und dunkler Kontur; Kantenlänge = `size` + 2 · Rand (12 %).
@@ -227,6 +309,75 @@ impl Art {
         self.get(ctx, format!("p|{art}|{color}|{size}"), || prop_pixmap(art, color, size).map(|p| image(&p)))
     }
 
+    /// Mitgeliefertes Bild (`ui:…`) als Textur.
+    pub fn picture_texture(&mut self, ctx: &Context, name: &str) -> Option<TextureHandle> {
+        let key = format!("b|{name}");
+        if let Some(t) = self.cache.get(&key) {
+            return t.clone();
+        }
+        let o = TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR };
+        let tex = crate::design::picture(name).map(|i| ctx.load_texture(key.clone(), i, o));
+        self.cache.insert(key, tex.clone());
+        tex
+    }
+
+    /// Zeichnet ein Bild `ui:…` formatfüllend; false, wenn es keins ist.
+    pub fn picture(&mut self, p: &egui::Painter, art: &str, rect: Rect) -> bool {
+        let Some(tex) = art.strip_prefix("ui:").and_then(|n| self.picture_texture(p.ctx(), n)) else { return false };
+        p.image(tex.id(), rect, crate::design::unit(), Color32::WHITE);
+        true
+    }
+
+    pub fn paint_or_initials(&mut self, p: &egui::Painter, art: &str, name: &str, rect: Rect, color: Color32) {
+        if art.starts_with("gi:") || art.starts_with("em:") {
+            self.paint(p, art, rect, color);
+        } else {
+            let text = art.strip_prefix("tx:").map(String::from).unwrap_or_else(|| initials(name));
+            p.text(rect.center(), egui::Align2::CENTER_CENTER, text, crate::theme::head(rect.height() * 0.7), color);
+        }
+    }
+
+    /// Gegenstand auf der Karte: gemaltes Bild oder Symbol, `side` = Feldgröße mal Objektgröße. false = kein Bild.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_prop(&mut self, p: &egui::Painter, art: &str, color: &str, c: egui::Pos2, side: f32, rot: f32, flip: bool, tint: Color32) -> bool {
+        let ctx = p.ctx().clone();
+        let put = |tex: &TextureHandle, c: egui::Pos2, side: f32, tint: Color32| {
+            let mut m = egui::Mesh::with_texture(tex.id());
+            let uv = if flip { Rect::from_min_max(egui::pos2(1.0, 0.0), egui::pos2(0.0, 1.0)) } else { crate::design::unit() };
+            m.add_rect_with_uv(Rect::from_center_size(c, egui::vec2(side, side)), uv, tint);
+            m.rotate(egui::emath::Rot2::from_angle(rot.to_radians()), c);
+            p.add(egui::Shape::mesh(m));
+        };
+        if let Some((name, tex)) = painted(art).and_then(|n| Some((n, self.picture_texture(&ctx, &format!("props/{n}"))?))) {
+            let big = side * natural(name);
+            let a = f32::from(tint.a()) / 255.0;
+            for (off, grow, dark) in [(0.035, 1.0, 0.34), (0.055, 1.02, 0.2), (0.08, 1.05, 0.13)] {
+                put(&tex, c + egui::vec2(off * 0.8, off) * side, big * grow, Color32::from_black_alpha((dark * a * 255.0) as u8));
+            }
+            put(&tex, c, big, tint);
+            if matches!(name, "lagerfeuer" | "feuerschale" | "altar") && a > 0.9 {
+                let kit = crate::design::kit(&ctx);
+                let t = if kit.reduced() { 0.0 } else { crate::design::now(&ctx) };
+                let f = crate::design::fx::flicker(t, c.x + c.y);
+                let k = if name == "altar" { 0.4 } else { 1.0 };
+                kit.shine(p, c, egui::Vec2::splat(big * 0.62 * f), Color32::from_rgb(255, 140, 50), 0.42 * f * k);
+                kit.shine(p, c, egui::Vec2::splat(big * 0.24 * f), Color32::from_rgb(255, 225, 150), 0.34 * f * k);
+                // ruht, wenn niemand am Rechner sitzt
+                if !kit.reduced() && ctx.input(|i| i.focused && i.pointer.time_since_last_movement().min(i.time as f32) < 90.0) {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(120));
+                }
+            }
+            return true;
+        }
+        match self.prop(&ctx, art, color, side * ctx.pixels_per_point()) {
+            Some(tex) => {
+                put(&tex, c, side * 1.24 * 0.98, tint);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Figurenmarke mit Anfangsbuchstaben (falls kein Bild) in `rect` (= Scheibe).
     pub fn face(&mut self, painter: &egui::Painter, art: &str, color: &str, name: &str, rect: Rect) {
         let d = rect.width().min(rect.height());
@@ -234,7 +385,7 @@ impl Art {
         if let Some(t) = self.disc(painter.ctx(), art, color, d * 1.3 * painter.ctx().pixels_per_point(), 0.0, false) {
             painter.image(t.id(), outer, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
         }
-        if !art.starts_with("gi:") && !art.starts_with("em:") {
+        if wants_initials(art) {
             let text = art.strip_prefix("tx:").map(String::from).unwrap_or_else(|| initials(name));
             painter.text(rect.center(), egui::Align2::CENTER_CENTER, text, crate::theme::bold(d * 0.42), crate::theme::INK);
         }
@@ -244,6 +395,22 @@ impl Art {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gemalte_objekte_vollstaendig() {
+        if !crate::design::has_picture("props/eiche") {
+            return; // ohne Grafiken gebaut
+        }
+        for (file, _) in PROPS {
+            assert!(crate::design::picture(&format!("props/{file}")).is_some(), "{file}");
+            assert!(pnp_core::util::is_art(&format!("ui:props/{file}")));
+        }
+        for art in ["em:fire", "gi:barrel"] {
+            assert!(PROPS.iter().any(|p| Some(p.0) == painted(art)), "{art}");
+        }
+        assert_eq!(painted("gi:crown"), None);
+        assert_eq!(disc_pixmap("ui:portraits/magier", "#e9b949", 128, 0.0, false).pixel(64, 64).unwrap().alpha(), 255);
+    }
 
     #[test]
     fn marken_und_gegenstaende() {

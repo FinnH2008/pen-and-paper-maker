@@ -131,7 +131,7 @@ pub fn is_color(c: &str) -> bool {
     c.strip_prefix('#').is_some_and(|h| matches!(h.len(), 3 | 4 | 6 | 8) && h.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// Erlaubte `art`-Angaben: Symbol, Upload, https-Adresse, Initialen oder leer.
+/// Erlaubte `art`-Angaben: Symbol, mitgeliefertes Bild (`ui:portraits/magier`), Upload, https-Adresse, Initialen oder leer.
 pub fn is_art(a: &str) -> bool {
     if a.is_empty() {
         return true;
@@ -144,6 +144,9 @@ pub fn is_art(a: &str) -> bool {
     }
     if let Some(rest) = a.strip_prefix("tx:") {
         return rest.chars().count() <= 8 && !rest.chars().any(|c| c == '\n' || bad(c));
+    }
+    if let Some(rest) = a.strip_prefix("ui:portraits/").or_else(|| a.strip_prefix("ui:props/")) {
+        return (1..=60).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
     }
     ["gi:", "em:", "up:"].iter().any(|p| {
         a.strip_prefix(p).is_some_and(|r| (1..=120).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)))

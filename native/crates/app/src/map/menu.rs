@@ -120,6 +120,26 @@ impl MapView {
                     .filter(|c| !placed.contains(c.id.as_str()) && (v.gm || c.owners.get(v.me) == Some(&true)))
                     .collect();
                 free.sort_by_key(|c| (c.kind != "pc", c.name.to_lowercase()));
+                if v.gm && crate::design::has_picture("props/eiche") {
+                    ui.menu_button("Gegenstand hinstellen", |ui| {
+                        ui.set_width(372.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                            for (file, name) in crate::art::PROPS {
+                                let (r, resp) = ui.allocate_exact_size(egui::vec2(58.0, 58.0), egui::Sense::click());
+                                let hot = crate::design::soft(ui.ctx(), resp.id.with("heiß"), resp.hovered(), 0.14);
+                                ui.painter().rect_filled(r, 2, crate::theme::FIELD);
+                                crate::design::corners(ui.painter(), r, 8.0, egui::Stroke::new(1.5, crate::theme::LINE_2.lerp_to_gamma(crate::theme::BRASS_HI, hot)));
+                                art.picture(ui.painter(), &format!("ui:props/{file}"), r.shrink(6.0 - 3.0 * hot));
+                                if resp.on_hover_text(name).clicked() {
+                                    let t = Token { name: name.into(), art: format!("ui:props/{file}"), layer: "prop".into(), x: f64::from(x) + 0.5, y: f64::from(y) + 0.5, ..Token::new() };
+                                    out.push(json!({ "type": "set", "path": path(&t.id, &[]), "value": t }));
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
+                }
                 if v.gm && !free.is_empty() {
                     ui.menu_button("Figur hierher stellen", |ui| {
                         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {

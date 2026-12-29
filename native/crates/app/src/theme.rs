@@ -6,7 +6,6 @@ pub const NIGHT: Color32 = Color32::from_rgb(0x0a, 0x0e, 0x0d);
 pub const VOID: Color32 = Color32::from_rgb(0x0b, 0x12, 0x11);
 pub const PANEL: Color32 = Color32::from_rgb(0x17, 0x1c, 0x1a);
 pub const PANEL_2: Color32 = Color32::from_rgb(0x20, 0x27, 0x24);
-pub const WOOD: Color32 = Color32::from_rgb(0x1d, 0x17, 0x12);
 pub const FIELD: Color32 = Color32::from_rgb(0x0b, 0x10, 0x0f);
 pub const LINE: Color32 = Color32::from_rgb(0x3d, 0x35, 0x28);
 pub const LINE_2: Color32 = Color32::from_rgb(0x5a, 0x4c, 0x35);
@@ -82,15 +81,16 @@ pub fn install(ctx: &egui::Context) {
         s.spacing.button_padding = egui::vec2(10.0, 5.0);
         s.spacing.interact_size = egui::vec2(36.0, 30.0);
         s.spacing.scroll = egui::style::ScrollStyle::thin();
-        s.spacing.menu_margin = egui::Margin::same(7);
+        s.spacing.menu_margin = egui::Margin::same(9);
+        s.spacing.window_margin = egui::Margin::same(10);
         s.interaction.selectable_labels = false;
         let v = &mut s.visuals;
         v.dark_mode = true;
         v.panel_fill = PANEL;
         v.window_fill = Color32::from_rgb(0x19, 0x1e, 0x1d);
-        v.window_stroke = Stroke::new(1.0, LINE_2);
-        v.window_corner_radius = CornerRadius::same(4);
-        v.menu_corner_radius = CornerRadius::same(4);
+        v.window_stroke = Stroke::new(1.5, BRASS.gamma_multiply(0.8));
+        v.window_corner_radius = CornerRadius::same(2);
+        v.menu_corner_radius = CornerRadius::same(2);
         v.window_shadow = Shadow { offset: [0, 10], blur: 30, spread: 0, color: Color32::from_black_alpha(150) };
         v.popup_shadow = v.window_shadow;
         v.extreme_bg_color = FIELD;
@@ -100,7 +100,7 @@ pub fn install(ctx: &egui::Context) {
         v.selection.stroke = Stroke::new(1.0, BRASS_HI);
         v.hyperlink_color = BRASS_HI;
         v.text_cursor.stroke = Stroke::new(2.0, BRASS_HI);
-        let r = CornerRadius::same(3);
+        let r = CornerRadius::same(2);
         let w = &mut v.widgets;
         for (state, bg, line, fg) in [
             (&mut w.noninteractive, PANEL, LINE, INK),

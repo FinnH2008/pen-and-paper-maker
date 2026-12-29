@@ -3,7 +3,7 @@ use super::Shell;
 use crate::session::Session;
 use crate::terrain::{rows_of, Job, Worker};
 use crate::theme;
-use crate::widgets::{self, btn};
+use crate::design::{self as widgets, btn};
 use egui::{pos2, vec2, Color32, Rect, TextureHandle, Ui};
 use pnp_core::mapgen::{generate_map, generators, seed_of, GeneratedMap, Options};
 use pnp_core::{Scene, Token};
@@ -160,18 +160,9 @@ impl Generator {
     pub fn show(&mut self, ctx: &egui::Context, shell: &mut Shell, s: &Session, view: &mut String, out: &mut Vec<Value>) -> bool {
         self.update(ctx);
         let mut open = true;
-        let modal = egui::Modal::new(egui::Id::unique("generator")).show(ctx, |ui| {
-            let avail = ctx.content_rect().size();
-            ui.set_width((avail.x - 80.0).min(900.0));
-            ui.horizontal(|ui| {
-                widgets::title(ui, &mut shell.art, "treasure-map", "Karte erzeugen");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if btn("").icon("cross-mark").ghost().small().tip("Schließen").show(ui, &mut shell.art).clicked() {
-                        open = false;
-                    }
-                });
-            });
-            let height = (avail.y - 200.0).clamp(300.0, 520.0);
+        let avail = ctx.content_rect().size();
+        let stay = widgets::window(ctx, "generator", (avail.x - 130.0).min(900.0), "Karte erzeugen", |ui| {
+            let height = (avail.y - 235.0).clamp(300.0, 540.0);
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(250.0);
@@ -192,6 +183,9 @@ impl Generator {
             });
             ui.add_space(6.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if btn("Schließen").ghost().show(ui, &mut shell.art).clicked() {
+                    open = false;
+                }
                 if btn("Als neue Szene").icon("treasure-map").primary().show(ui, &mut shell.art).clicked() {
                     *view = self.create(s, out);
                     open = false;
@@ -211,10 +205,7 @@ impl Generator {
                 }
             });
         });
-        if modal.should_close() {
-            open = false;
-        }
-        open
+        open && stay
     }
 
     fn form(&mut self, ui: &mut Ui, shell: &mut Shell, s: &Session) {
@@ -223,7 +214,7 @@ impl Generator {
         let combo = |ui: &mut Ui, label: &str, current: usize, names: Vec<String>| -> usize {
             let mut pick = current;
             widgets::label(ui, label);
-            egui::ComboBox::from_id_salt(label).width(width).selected_text(names.get(current).cloned().unwrap_or_default()).show_ui(ui, |ui| {
+            widgets::combo(ui, label, width, names.get(current).map_or("", String::as_str), |ui| {
                 for (i, n) in names.iter().enumerate() {
                     ui.selectable_value(&mut pick, i, n);
                 }
@@ -240,14 +231,14 @@ impl Generator {
         self.fill = combo(ui, "Ausstattung", self.fill, FILL.iter().map(|f| f.1.to_string()).collect());
         widgets::label(ui, "Startwert (Seed)");
         ui.horizontal(|ui| {
-            ui.add(widgets::input(&mut self.seed, "Zahl oder Wort").char_limit(40).desired_width(width - 60.0));
-            if btn("").icon("rolling-dices").small().tip("Neue Karte würfeln").show(ui, &mut shell.art).clicked() {
+            widgets::field(ui, widgets::input(&mut self.seed, "Zahl oder Wort").char_limit(40).desired_width(width - 72.0));
+            if btn("").icon("rolling-dices").tip("Neue Karte würfeln").show(ui, &mut shell.art).clicked() {
                 self.seed = new_seed();
             }
         });
         widgets::label(ui, "Name");
         let themes = &gens[self.kind].themes;
-        ui.add(widgets::input(&mut self.name, &themes[self.theme.min(themes.len() - 1)].name).char_limit(100).desired_width(width));
+        widgets::field(ui, widgets::input(&mut self.name, &themes[self.theme.min(themes.len() - 1)].name).char_limit(100).desired_width(width));
         ui.add_space(4.0);
         widgets::toggle(ui, &mut self.fog, "Nebel: automatisch nach Sicht");
         if s.state.chars.values().any(|c| c.kind == "pc") {
@@ -258,7 +249,8 @@ impl Generator {
     fn preview(&mut self, ui: &mut Ui, shell: &mut Shell, size: egui::Vec2) {
         let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
         let p = ui.painter_at(rect);
-        p.rect_filled(rect, 3, theme::VOID);
+        p.rect_filled(rect, 0, theme::VOID);
+        let kit = widgets::kit(ui.ctx());
         let Some((_, map)) = &self.map else { return };
         let s = (rect.width() / map.w as f32).min(rect.height() / map.h as f32);
         let world = Rect::from_center_size(rect.center(), vec2(map.w as f32, map.h as f32) * s);
@@ -267,22 +259,14 @@ impl Generator {
                 p.image(t.id(), world, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                 for t in &map.tokens {
                     let c = world.min + vec2(t.x as f32, t.y as f32) * s;
-                    if let Some(tex) = shell.art.prop(ui.ctx(), &t.art, &t.color, t.size as f32 * s * ui.ctx().pixels_per_point()) {
-                        let mut mesh = egui::Mesh::with_texture(tex.id());
-                        let half = t.size as f32 * s * 0.6;
-                        let (sin, cos) = (t.rot as f32).to_radians().sin_cos();
-                        for (dx, dy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-                            let d = vec2(dx * cos - dy * sin, dx * sin + dy * cos) * half;
-                            mesh.vertices.push(egui::epaint::Vertex { pos: c + d, uv: pos2((dx + 1.0) / 2.0, (dy + 1.0) / 2.0), color: Color32::WHITE });
-                        }
-                        mesh.indices = vec![0, 1, 2, 0, 2, 3];
-                        p.add(egui::Shape::mesh(mesh));
-                    }
+                    shell.art.draw_prop(&p, &t.art, &t.color, c, t.size as f32 * s, t.rot as f32, t.flip, Color32::WHITE);
                 }
             }
             _ => {
                 p.text(rect.center(), egui::Align2::CENTER_CENTER, "Karte wird gemalt …", theme::body(16.0), theme::INK_2);
             }
         }
+        ui.painter().add(widgets::inner_shadow(rect, 22.0, Color32::from_black_alpha(170)));
+        ui.painter().add(kit.window.shape(rect.expand(4.0), 46.0, Color32::WHITE));
     }
 }

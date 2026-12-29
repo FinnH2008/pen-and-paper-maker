@@ -4,6 +4,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod art;
+mod design;
 mod icons;
 mod map;
 mod session;
@@ -11,7 +12,14 @@ mod store;
 mod terrain;
 mod theme;
 mod ui;
-mod widgets;
+
+fn app_icon() -> egui::IconData {
+    design::picture("logo").map_or_else(egui::IconData::default, |i| egui::IconData {
+        rgba: i.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()).collect(),
+        width: i.resolution()[0] as u32,
+        height: i.resolution()[1] as u32,
+    })
+}
 
 fn main() -> eframe::Result {
     let args = ui::Args::parse(std::env::args().skip(1));
@@ -21,7 +29,8 @@ fn main() -> eframe::Result {
             .with_app_id("penandpaper")
             .with_inner_size([1360.0, 860.0])
             .with_min_inner_size([900.0, 600.0])
-            .with_drag_and_drop(true),
+            .with_drag_and_drop(true)
+            .with_icon(app_icon()),
         ..Default::default()
     };
     let result = eframe::run_native("Pen & Paper Maker", options, Box::new(move |cc| Ok(Box::new(ui::App::new(&cc.egui_ctx, args)))));

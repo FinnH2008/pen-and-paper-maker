@@ -1,8 +1,8 @@
 //! Figuren: übernehmen, anlegen und auf die Karte stellen. (Bögen folgen in Etappe 3.)
 use super::Shell;
 use crate::session::Session;
-use crate::theme::{self, body, bold, head};
-use crate::widgets::{self, btn};
+use crate::theme::{self, body, head};
+use crate::design::{self as widgets, btn};
 use egui::{vec2, Ui};
 use pnp_core::Char;
 use serde_json::{json, Value};
@@ -12,11 +12,26 @@ pub const PORTRAITS: [&str; 24] = [
     "goblin-head", "orc-head", "skull-crossed-bones", "dragon-head", "wolf-head", "spider-face", "ghost", "troll", "hood", "robe", "mounted-knight", "person",
 ];
 
+/// Gemalte Porträts
+pub const PAINTED: [&str; 8] = [
+    "ui:portraits/kriegerin",
+    "ui:portraits/magier",
+    "ui:portraits/schurke",
+    "ui:portraits/heilerin",
+    "ui:portraits/wirt",
+    "ui:portraits/sumpfhexe",
+    "ui:portraits/skelettritter",
+    "ui:portraits/moorwolf",
+];
+
 #[derive(Default)]
 pub struct Figures {
     open: bool,
+    /// gerade aufgeklappt: hinrollen
+    jump: bool,
     name: String,
-    art: usize,
+    /// art-Kennung; leer = erstes Porträt
+    art: String,
     color: String,
     kind: usize,
     delete: Option<String>,
@@ -27,19 +42,24 @@ const KINDS: [(&str, &str); 3] = [("pc", "Held"), ("npc", "Nebenfigur"), ("monst
 impl Figures {
     pub fn ui(&mut self, ui: &mut Ui, shell: &mut Shell, s: &Session, out: &mut Vec<Value>) {
         egui::ScrollArea::vertical().id_salt("figuren").auto_shrink(false).show(ui, |ui| {
-            egui::Frame::new().inner_margin(10).show(ui, |ui| {
+            egui::Frame::new().inner_margin(8).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 self.list(ui, shell, s, out);
                 ui.add_space(8.0);
                 if s.is_gm() || s.state.settings.create_chars {
-                    if btn("Neue Figur").icon("meeple").on(self.open).show(ui, &mut shell.art).clicked() {
+                    if btn("Neue Figur").icon("meeple").wide().on(self.open).show(ui, &mut shell.art).clicked() {
                         self.open = !self.open;
+                        self.jump = self.open;
                         if self.color.is_empty() {
                             self.color = pnp_core::util::COLORS[4].into();
                         }
                     }
                     if self.open {
-                        self.form(ui, shell, s, out);
+                        let top = ui.next_widget_position();
+                        widgets::slide_in(ui, "neu", vec2(0.0, 18.0), |ui| self.form(ui, shell, s, out));
+                        if std::mem::take(&mut self.jump) {
+                            ui.scroll_to_rect(egui::Rect::from_min_size(top, vec2(10.0, 10.0)), Some(egui::Align::TOP));
+                        }
                     }
                 } else {
                     widgets::hint(ui, "Neue Figuren legt hier nur die Spielleitung an.");
@@ -61,12 +81,10 @@ impl Figures {
             let mine = c.owners.get(me) == Some(&true);
             let free = c.kind == "pc" && !c.owners.values().any(|v| *v);
             let placed = scene.is_some_and(|sc| sc.tokens.values().any(|t| t.char == c.id));
-            let fill = if mine { egui::Color32::from_rgb(0x2b, 0x25, 0x18) } else { egui::Color32::from_rgb(0x1e, 0x24, 0x22) };
-            egui::Frame::new().fill(fill).stroke((1.0, if mine { theme::BRASS } else { theme::LINE })).corner_radius(3).inner_margin(8).show(ui, |ui| {
-                ui.set_width(ui.available_width());
+            widgets::card(ui, &c.id, theme::hex(&c.color), mine, |ui| {
                 ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(vec2(42.0, 42.0), egui::Sense::hover());
-                    shell.art.face(ui.painter(), &c.art, &c.color, &c.name, rect);
+                    let (rect, _) = ui.allocate_exact_size(vec2(66.0, 66.0), egui::Sense::hover());
+                    widgets::portrait(ui, &mut shell.art, &c.art, &c.color, &c.name, rect);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         ui.add(egui::Label::new(egui::RichText::new(&c.name).font(head(18.0)).color(theme::INK)).truncate());
@@ -84,7 +102,10 @@ impl Figures {
                         let text = [kind.to_string(), who].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
                         ui.label(egui::RichText::new(text).font(body(13.0)).color(theme::INK_2));
                         if let Some((cur, max)) = crate::map::health(&s.state, &c.id) {
-                            ui.label(egui::RichText::new(format!("{} / {} LP", super::chat::num(cur), super::chat::num(max))).font(bold(12.5)).color(theme::MOSS));
+                            ui.add_space(4.0);
+                            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), egui::Sense::hover());
+                            let text = format!("{} / {}", super::chat::num(cur), super::chat::num(max));
+                            widgets::bar(ui, egui::Id::unique(("lp", &c.id)), r, (cur / max) as f32, &text);
                         }
                     });
                 });
@@ -120,18 +141,39 @@ impl Figures {
 
     fn form(&mut self, ui: &mut Ui, shell: &mut Shell, s: &Session, out: &mut Vec<Value>) {
         widgets::label(ui, "Name");
-        ui.add(widgets::input(&mut self.name, "Wie heißt die Figur?").char_limit(80));
+        widgets::field(ui, widgets::input(&mut self.name, "Wie heißt die Figur?").char_limit(80));
         widgets::label(ui, "Bild");
+        if self.art.is_empty() {
+            self.art = if widgets::has_picture(&PAINTED[0][3..]) { PAINTED[0].into() } else { format!("gi:{}", PORTRAITS[0]) };
+        }
+        let color = self.color.clone();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-            for (i, a) in PORTRAITS.iter().enumerate() {
-                let (rect, resp) = ui.allocate_exact_size(vec2(42.0, 42.0), egui::Sense::click());
-                let on = self.art == i;
-                let line = if on { theme::BRASS_HI } else if resp.hovered() { theme::BRASS } else { theme::LINE };
-                ui.painter().rect(rect, 4, if on { egui::Color32::from_rgb(0x3a, 0x2f, 0x18) } else { theme::FIELD }, egui::Stroke::new(1.0, line), egui::StrokeKind::Inside);
-                shell.art.paint(ui.painter(), a, rect.shrink(7.0), if on { theme::BRASS_HI } else { theme::INK });
+            let side = ((ui.available_width() - 13.0) / 4.0).floor();
+            for a in PAINTED.into_iter().filter(|a| widgets::has_picture(&a[3..])) {
+                let (rect, resp) = ui.allocate_exact_size(vec2(side, side), egui::Sense::click());
+                let on = widgets::soft(ui.ctx(), resp.id.with("an"), self.art == a, 0.18);
+                let hot = widgets::soft(ui.ctx(), resp.id.with("heiß"), resp.hovered(), 0.14);
+                widgets::kit(ui.ctx()).shine(ui.painter(), rect.center(), rect.size() * 0.75, theme::BRASS_HI, 0.55 * on + 0.2 * hot);
+                widgets::portrait(ui, &mut shell.art, a, &color, "", rect.shrink(4.0 - 2.0 * hot - 2.0 * on));
                 if resp.clicked() {
-                    self.art = i;
+                    self.art = a.into();
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+            let side = ((ui.available_width() - 30.0) / 8.0).floor();
+            for a in PORTRAITS {
+                let full = format!("gi:{a}");
+                let (rect, resp) = ui.allocate_exact_size(vec2(side, side), egui::Sense::click());
+                let on = self.art == full;
+                let hot = widgets::soft(ui.ctx(), resp.id.with("heiß"), resp.hovered() || on, 0.14);
+                ui.painter().rect_filled(rect, 2, if on { egui::Color32::from_rgb(0x4a, 0x34, 0x14) } else { theme::FIELD });
+                widgets::corners(ui.painter(), rect, 7.0, egui::Stroke::new(1.5, theme::LINE_2.lerp_to_gamma(theme::BRASS_HI, hot)));
+                shell.art.paint(ui.painter(), a, rect.shrink(6.0 - 2.0 * hot), theme::INK_2.lerp_to_gamma(theme::BRASS_HI, hot));
+                if resp.clicked() {
+                    self.art = full;
                 }
             }
         });
@@ -142,12 +184,12 @@ impl Figures {
             widgets::segmented(ui, &mut self.kind, &[(0, KINDS[0].1), (1, KINDS[1].1), (2, KINDS[2].1)]);
         }
         ui.add_space(4.0);
-        if btn("Figur anlegen").icon("check-mark").primary().show(ui, &mut shell.art).clicked() {
+        if btn("Figur anlegen").icon("check-mark").primary().wide().show(ui, &mut shell.art).clicked() {
             if self.name.trim().is_empty() {
                 shell.toasts.error("Gib der Figur einen Namen.");
                 return;
             }
-            let mut c = json!({ "name": self.name.trim(), "art": format!("gi:{}", PORTRAITS[self.art]), "color": self.color });
+            let mut c = json!({ "name": self.name.trim(), "art": self.art, "color": self.color });
             if s.is_gm() {
                 c["kind"] = KINDS[self.kind].0.into();
             }

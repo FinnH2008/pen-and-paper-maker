@@ -24,6 +24,8 @@ pub struct Prefs {
     /// daran erkennt die Spielleitung einen wieder
     pub secret: String,
     pub ticket: String,
+    /// „Weniger Animationen“
+    pub calm: bool,
     pub hosts: BTreeMap<String, HostPrefs>,
 }
 

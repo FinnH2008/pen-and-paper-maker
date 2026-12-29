@@ -2,7 +2,7 @@
 use super::*;
 use crate::terrain::Job;
 use crate::theme::{self, bold};
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, Mesh, Painter, Pos2, Rect, Shape as Sh, Stroke, StrokeKind, TextureOptions, Ui, Vec2};
+use egui::{pos2, vec2, Align2, Color32, CornerRadius, Painter, Pos2, Rect, Shape as Sh, Stroke, StrokeKind, TextureOptions, Ui, Vec2};
 
 
 const N: i32 = 8; // Zellen je Geländekachel
@@ -10,18 +10,6 @@ const PING_MS: f32 = 2200.0;
 
 fn uv() -> Rect {
     Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
-}
-
-fn rotated_image(p: &Painter, tex: egui::TextureId, center: Pos2, side: f32, deg: f32, flip: bool, tint: Color32) {
-    let (sin, cos) = deg.to_radians().sin_cos();
-    let mut m = Mesh::with_texture(tex);
-    for (dx, dy) in [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)] {
-        let d = vec2(dx * if flip { -1.0 } else { 1.0 }, dy) * side;
-        let pos = center + vec2(d.x * cos - d.y * sin, d.x * sin + d.y * cos);
-        m.vertices.push(egui::epaint::Vertex { pos, uv: pos2(dx + 0.5, dy + 0.5), color: tint });
-    }
-    m.indices = vec![0, 1, 2, 0, 2, 3];
-    p.add(Sh::mesh(m));
 }
 
 fn circle_points(c: Pos2, r: f32) -> Vec<Pos2> {
@@ -45,9 +33,15 @@ impl MapView {
     pub(super) fn draw(&mut self, ui: &mut Ui, rect: Rect, art: &mut Art, v: &View) {
         let ctx = ui.ctx().clone();
         let p = ui.painter_at(rect);
-        p.rect_filled(rect, 0, theme::VOID);
         let sc = v.scene;
         let world = Rect::from_min_size(self.to_screen(rect, Vec2::ZERO), vec2(sc.w as f32, sc.h as f32) * self.cam.s);
+        // Die Karte liegt gerahmt auf der Tischplatte
+        let kit = crate::design::kit(&ctx);
+        let size = (self.cam.s * 16.0).clamp(420.0, 900.0);
+        p.add(crate::design::tile(&kit.table, rect, world.min, size, Color32::from_rgb(168, 154, 144)));
+        p.add(crate::design::inner_shadow(rect, 150.0, Color32::from_black_alpha(170)));
+        p.add(egui::epaint::Shadow { offset: [0, 12], blur: 44, spread: 8, color: Color32::from_black_alpha(210) }.as_shape(world, 0));
+        p.rect_filled(world, 0, theme::VOID);
         self.draw_terrain(&ctx, &p, rect, world, sc);
         self.draw_grid(&p, rect, sc);
 
@@ -80,6 +74,9 @@ impl MapView {
             self.draw_decor(&p, rect, art, v, t);
         }
         self.draw_weather(&ctx, &p, rect, &sc.weather);
+        let corner = (self.cam.s * 2.2).clamp(40.0, 84.0);
+        let rail = corner * 0.15;
+        p.add(kit.window.shape(world.expand(rail), corner, Color32::WHITE));
         self.draw_overlay(&ctx, &p, rect, art, v, &tokens);
     }
 
@@ -164,17 +161,14 @@ impl MapView {
         let side = t.size as f32 * self.cam.s;
         let tint = Color32::from_white_alpha(alpha);
         let ppp = ctx.pixels_per_point();
-        if t.layer == "prop" {
-            if let Some(tex) = art.prop(ctx, &t.art, &t.color, side * ppp) {
-                rotated_image(p, tex.id(), c, side * 1.24 * 0.98, t.rot as f32, t.flip, tint);
-                return;
-            }
+        if t.layer == "prop" && art.draw_prop(p, &t.art, &t.color, c, side, t.rot as f32, t.flip, tint) {
+            return;
         }
         let d = side * if t.layer == "prop" { 0.8 } else { 0.92 };
         if let Some(tex) = art.disc(ctx, &t.art, &t.color, d * 1.3 * ppp, t.rot as f32, t.flip) {
             p.image(tex.id(), Rect::from_center_size(c, Vec2::splat(d * 1.3)), uv(), tint);
         }
-        if !t.art.starts_with("gi:") && !t.art.starts_with("em:") {
+        if crate::art::wants_initials(&t.art) {
             let text = t.art.strip_prefix("tx:").map(str::to_string).unwrap_or_else(|| t.name.split_whitespace().filter_map(|w| w.chars().next()).collect());
             let text: String = text.chars().take(2).collect::<String>().to_uppercase();
             p.text(c, Align2::CENTER_CENTER, text, bold(d * 0.42), theme::INK.gamma_multiply(f32::from(alpha) / 255.0));
@@ -315,7 +309,7 @@ impl MapView {
         if weather == "none" || weather.is_empty() {
             return;
         }
-        let t = self.started.elapsed().as_secs_f32();
+        let t = if crate::design::kit(ctx).reduced() { 3.0 } else { self.started.elapsed().as_secs_f32() };
         let r = |i: usize, k: u32| pnp_core::util::seeded((i as u32).wrapping_mul(7919).wrapping_add(k * 104_729))() as f32;
         let (w, h) = (rect.width(), rect.height());
         let area = w * h;
@@ -360,7 +354,9 @@ impl MapView {
             }
             _ => return,
         }
-        ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        if !crate::design::kit(ctx).reduced() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        }
     }
 
     fn draw_overlay(&mut self, ctx: &egui::Context, p: &Painter, rect: Rect, art: &mut Art, v: &View, tokens: &[&Token]) {

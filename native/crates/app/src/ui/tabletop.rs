@@ -1,8 +1,8 @@
 //! Reiter „Tisch“: Einladung, Mitspieler und Regeln am Tisch.
 use super::Shell;
 use crate::session::{Session, Side};
-use crate::theme::{self, body, bold, head};
-use crate::widgets::{self, btn};
+use crate::theme::{self, body, bold};
+use crate::design::{self as widgets, btn};
 use egui::{vec2, Color32, Ui};
 use serde_json::{json, Value};
 
@@ -14,13 +14,13 @@ pub struct Tabletop {
 impl Tabletop {
     pub fn ui(&mut self, ui: &mut Ui, shell: &mut Shell, s: &Session, out: &mut Vec<Value>) {
         egui::ScrollArea::vertical().id_salt("tisch").auto_shrink(false).show(ui, |ui| {
-            egui::Frame::new().inner_margin(10).show(ui, |ui| {
+            egui::Frame::new().inner_margin(8).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 if let Side::Host(h) = &s.side {
-                    ui.label(egui::RichText::new("Einladung").font(head(19.0)).color(theme::INK));
+                    widgets::section(ui, "Einladung");
                     widgets::hint(ui, "Schick sie deinen Spielern. Wer sie hat, kann sich an deinen Tisch setzen.");
                     ui.add_space(4.0);
-                    if btn("Einladung kopieren").icon("share").primary().show(ui, &mut shell.art).clicked() {
+                    if btn("Einladung kopieren").icon("share").primary().wide().show(ui, &mut shell.art).clicked() {
                         ui.ctx().copy_text(h.ticket.clone());
                         shell.toasts.info("Einladung kopiert.");
                     }
@@ -33,17 +33,17 @@ impl Tabletop {
                         widgets::hint(ui, "Zusätzlich braucht man das Raumpasswort.");
                     }
                     ui.add_space(8.0);
-                    ui.separator();
+                    widgets::divider(ui);
                 }
-                ui.label(egui::RichText::new("Mitspieler").font(head(19.0)).color(theme::INK));
+                widgets::section(ui, "Mitspieler");
                 if s.state.players.is_empty() {
                     widgets::hint(ui, "Noch niemand da außer der Spielleitung.");
                 }
                 for p in s.state.players.values() {
                     ui.horizontal(|ui| {
-                        let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
+                        let (rect, _) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::hover());
                         let color = if p.online { theme::hex(&p.color) } else { Color32::from_gray(80) };
-                        ui.painter().circle_filled(rect.center(), 6.0, color);
+                        widgets::gem(ui, rect.center(), 6.0, color, if p.online { 0.8 } else { 0.0 });
                         ui.label(egui::RichText::new(&p.name).font(bold(15.5)).color(theme::INK));
                         let chars: Vec<&str> = s.state.chars.values().filter(|c| c.owners.get(&p.id) == Some(&true)).map(|c| c.name.as_str()).collect();
                         let mut note = chars.join(", ");
@@ -67,8 +67,8 @@ impl Tabletop {
                 }
                 if s.is_gm() {
                     ui.add_space(8.0);
-                    ui.separator();
-                    ui.label(egui::RichText::new("Regeln am Tisch").font(head(19.0)).color(theme::INK));
+                    widgets::divider(ui);
+                    widgets::section(ui, "Regeln am Tisch");
                     let set = &s.state.settings;
                     for (key, on, label) in [
                         ("create_chars", set.create_chars, "Spieler dürfen Figuren anlegen"),
@@ -81,6 +81,12 @@ impl Tabletop {
                             out.push(json!({ "type": "set", "path": ["settings", key], "value": v }));
                         }
                     }
+                }
+                ui.add_space(8.0);
+                widgets::section(ui, "Darstellung");
+                if widgets::toggle(ui, &mut shell.prefs.calm, "Weniger Animationen") {
+                    widgets::kit(ui.ctx()).set_reduced(shell.prefs.calm);
+                    shell.save_prefs();
                 }
             });
         });

@@ -10,13 +10,14 @@ mod tabletop;
 use crate::art::Art;
 use crate::session::Session;
 use crate::store::{key_bytes, key_hex, Prefs, Store};
-use crate::theme::{self, body};
-use egui::{Color32, Context, Ui};
+use crate::design::{self, Gate};
+use crate::theme;
+use egui::{Context, Ui};
 use pnp_core::Campaign;
 use pnp_net::{Mode, Profile, Wake};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 #[derive(Debug, Default, Clone)]
 pub struct Args {
@@ -64,23 +65,11 @@ impl Toasts {
         }
     }
 
-    fn show(&mut self, ctx: &Context) {
-        self.0.retain(|t| t.2.elapsed() < Duration::from_millis(if t.1 { 6000 } else { 3500 }));
-        if self.0.is_empty() {
-            return;
-        }
-        egui::Area::new(egui::Id::unique("meldungen")).order(egui::Order::Tooltip).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -18.0]).interactable(false).show(ctx, |ui| {
-            ui.vertical_centered(|ui| {
-                for (text, error, _) in &self.0 {
-                    let (fill, line) = if *error { (Color32::from_rgb(0x35, 0x15, 0x0f), theme::EMBER) } else { (Color32::from_rgb(0x24, 0x1f, 0x18), theme::BRASS) };
-                    egui::Frame::new().fill(fill).stroke(egui::Stroke::new(1.0, line)).corner_radius(4).inner_margin(egui::Margin::symmetric(16, 8)).show(ui, |ui| {
-                        ui.set_max_width(520.0);
-                        ui.add(egui::Label::new(egui::RichText::new(text).font(body(16.0)).color(theme::INK)).wrap());
-                    });
-                }
-            });
-        });
-        ctx.request_repaint_after(Duration::from_millis(250));
+    fn show(&mut self, ctx: &Context, art: &mut Art) {
+        let life = |error: bool| if error { 6.0 } else { 3.5 };
+        self.0.retain(|t| t.2.elapsed().as_secs_f32() < life(t.1));
+        let list: Vec<_> = self.0.iter().map(|(t, e, at)| (t.as_str(), *e, at.elapsed().as_secs_f32(), life(*e) - at.elapsed().as_secs_f32())).collect();
+        design::toasts(ctx, art, &list);
     }
 }
 
@@ -146,6 +135,21 @@ impl Shell {
     }
 }
 
+/// Beispielabenteuer, die Figuren mit den gemalten Porträts.
+pub fn demo_campaign() -> Campaign {
+    let mut c = pnp_core::data::demo_campaign();
+    for (id, name) in [("rika", "kriegerin"), ("tomas", "magier"), ("jost", "wirt"), ("mira", "schurke"), ("hedda", "heilerin"), ("mathilda", "sumpfhexe"), ("wachter", "skelettritter")] {
+        let art = format!("ui:portraits/{name}");
+        for t in c.scenes.values_mut().flat_map(|s| s.tokens.values_mut()).filter(|t| t.char == id) {
+            t.art = art.clone();
+        }
+        if let Some(ch) = c.chars.get_mut(id) {
+            ch.art = art;
+        }
+    }
+    c
+}
+
 enum Screen {
     Start(Box<start::Start>),
     Table(Box<table::Table>),
@@ -154,6 +158,9 @@ enum Screen {
 pub struct App {
     shell: Shell,
     screen: Screen,
+    /// wartet, bis das Tor zu ist
+    next: Option<Screen>,
+    gate: Gate,
 }
 
 impl App {
@@ -167,10 +174,13 @@ impl App {
         let mode = if args.local { Mode::Loopback } else { Mode::Internet };
         let mut shell = Shell { art: Art::default(), store, prefs, mode, toasts: Toasts::default(), ctx: ctx.clone() };
         shell.save_prefs();
+        design::install(ctx, shell.prefs.calm);
         let start = start::Start::new(&shell);
-        let mut app = App { shell, screen: Screen::Start(Box::new(start)) };
+        let mut gate = Gate::default();
+        gate.open(ctx);
+        let mut app = App { shell, screen: Screen::Start(Box::new(start)), next: None, gate };
         if args.demo {
-            if let Some(s) = app.shell.host(pnp_core::data::demo_campaign(), &args.password) {
+            if let Some(s) = app.shell.host(demo_campaign(), &args.password) {
                 app.screen = Screen::Table(Box::new(table::Table::new(ctx, s)));
             }
         } else if let Some(t) = &args.join {
@@ -195,10 +205,19 @@ impl eframe::App for App {
                 Screen::Start(Box::new(s))
             }),
         };
-        if let Some(n) = next {
-            self.screen = n;
+        if next.is_some() && self.next.is_none() {
+            self.next = next;
+            self.gate.close(&ctx);
         }
-        self.shell.toasts.show(&ctx);
+        let kit = design::kit(&ctx);
+        if self.gate.show(&ctx, &kit) {
+            if let Some(n) = self.next.take() {
+                self.screen = n;
+                ctx.request_repaint();
+            }
+        }
+        self.shell.toasts.show(&ctx, &mut self.shell.art);
+        kit.paint_fx(&ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -213,5 +232,17 @@ impl eframe::App for App {
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         theme::NIGHT.to_normalized_gamma_f32()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn beispielabenteuer_traegt_gueltige_portraets() {
+        let c = super::demo_campaign();
+        assert_eq!(c.chars.values().filter(|c| c.art.starts_with("ui:")).count(), 7);
+        for a in c.chars.values().map(|c| &c.art).chain(super::figures::PAINTED.iter().map(|p| p.to_string()).collect::<Vec<_>>().iter()) {
+            assert!(pnp_core::util::is_art(a), "{a}");
+        }
     }
 }
