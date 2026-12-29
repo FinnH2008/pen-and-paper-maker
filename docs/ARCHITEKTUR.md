@@ -116,7 +116,7 @@ Zusätzlich exportiert: `resolver(state, char) → (name) => Zahl` (Feldwerte in
 ## core/vision.js
 
 `visibleCells(scene, x, y, radius) → Set<index>` (index = y*w+x; Gelände mit `blocks` stoppt, ist selbst sichtbar), `reveal(scene, state) → fog.rows` für alle Tokens mit PC-Figur,
-`canWalk(scene, from, to)`.
+`canWalk(scene, from, to)`. `settings.locked` sperrt alle Bewegungen der Spieler.
 
 ## core/mapgen.js
 
