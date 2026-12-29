@@ -1,0 +1,10 @@
+[package]
+name = "pnp-audio"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cpal = "0.18"
+unsafe-libopus = "0.2"
+nnnoiseless = { version = "0.5", default-features = false }
+symphonia = { version = "0.6", default-features = false, features = ["wav", "pcm", "adpcm", "mp3", "ogg", "vorbis", "flac", "aac", "isomp4"] }
