@@ -5,3 +5,11 @@ members = ["crates/core", "crates/ai"]
 [workspace.package]
 version = "1.0.0"
 edition = "2021"
+
+[profile.release]
+lto = "thin"
+strip = true
+
+# Auch in Entwicklungs-Builds soll das Prüfen der Modelldateien nicht ewig dauern
+[profile.dev.package.sha2]
+opt-level = 3
