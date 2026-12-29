@@ -14,6 +14,7 @@ export const PANELS = [
   { id: 'tables', name: 'Tabellen', icon: 'gi:perspective-dice-six-faces-random', roles: ['gm'], load: () => import('./tables.js') },
   { id: 'soundboard', name: 'Sounds', icon: 'gi:drum', roles: ['gm'], load: () => import('./soundboard.js') },
   { id: 'ai', name: 'KI', icon: 'gi:brain', roles: ['gm'], load: () => import('./ai.js') },
+  { id: 'npc', name: 'Reden', icon: 'gi:conversation', roles: ['player'], load: () => import('./ai.js') },
   { id: 'voice', name: 'Stimmen', icon: 'gi:microphone', roles: ['gm', 'player'], load: () => import('./voice.js') },
 ];
 

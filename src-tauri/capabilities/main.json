@@ -1,0 +1,30 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "Hauptfenster: KI- und Sprachbefehle, Ereignisse abhören, Nebenfenster (panel-…) öffnen und schließen",
+  "windows": ["main"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:webview:allow-create-webview-window",
+    "core:webview:allow-get-all-webviews",
+    "core:window:allow-get-all-windows",
+    "core:window:allow-available-monitors",
+    "core:window:allow-set-focus",
+    "core:window:allow-close",
+    "allow-ai-specs",
+    "allow-ai-models",
+    "allow-ai-download",
+    "allow-ai-cancel-download",
+    "allow-ai-delete",
+    "allow-ai-load",
+    "allow-ai-unload",
+    "allow-ai-status",
+    "allow-ai-generate",
+    "allow-ai-stop",
+    "allow-speech-models",
+    "allow-stt-transcribe",
+    "allow-tts-voices",
+    "allow-tts-speak"
+  ]
+}

@@ -11,6 +11,7 @@ import { saveCampaign, loadCampaign, getAsset, getPref, setPref } from './store/
 import { assetUrl, setFetcher, receiveAsset, onAssets } from './store/assets.js';
 import { audio } from './audio/audio.js';
 import { VoiceChat } from './audio/voice.js';
+import { init as initAi } from './ai/service.js';
 import { playSpeech, stopSpeech } from './audio/speech.js';
 import { html, render, useState, useLayoutEffect, useCallback, toast, UiRoot } from './ui/common.js';
 
@@ -468,6 +469,7 @@ app.voice = voice;
 /* ───── Start ───── */
 
 async function boot() {
+  initAi(app);   // KI und sprechende Figuren; wirkt nur beim Host
   for (const kind of ['master', 'amb', 'sfx', 'music']) audio.setVolume(kind, app.volume(kind));
   onAssets(() => { if (app.state?.audio?.music) audio.apply(app.state.audio, urlOf); });
   addEventListener('pagehide', () => { save(); });
