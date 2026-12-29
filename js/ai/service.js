@@ -264,7 +264,7 @@ export function createService(app) {
       const ch = alive() && own(app.state.chars, cid);
       if (!ch?.ai) return;
       const next = P.cleanMemory(await complete(P.memoryMessages({ name, memory: ch.ai.memory, lines }), { maxTokens: 260, temperature: 0.3 }));
-      if (next && alive() && own(app.state.chars, cid)?.ai) await gm('merge', { path: ['chars', cid, 'ai'], value: { memory: next } });
+      if (next && alive() && own(app.state.chars, cid)?.ai) await gm('npc.memory', { char: cid, memory: next });
     }, { label: `${name} merkt sich etwas`, low: true }).catch((e) => report(e.message));
   }
 

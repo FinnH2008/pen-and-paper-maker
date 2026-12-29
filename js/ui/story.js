@@ -45,8 +45,15 @@ function CardBody({ card }) {
 export function Overlay() {
   const [closed, setClosed] = useUI('storyCardClosed', '');
   const card = !isGm() && app.state?.story?.card;
+  const min = !!card && closed === card.id;
+  // Wer auf die Karte greift, will die Figuren sehen: die Story-Karte macht Platz.
+  useEffect(() => {
+    if (!card || min) return undefined;
+    const fold = (e) => { if (e.target.closest?.('.map-wrap canvas')) setClosed(card.id); };
+    addEventListener('pointerdown', fold, true);
+    return () => removeEventListener('pointerdown', fold, true);
+  }, [card?.id, min]);
   if (!card) return null;
-  const min = closed === card.id;
   return html`<section class=${cx('story-card frame', min && 'min')} aria-label="Story-Karte">
     <header><${Icon} name=${KINDS[card.kind]?.icon || 'scroll-unfurled'}/><h3>${card.title}</h3>
       <${Btn} small title=${min ? 'Story-Karte aufklappen' : 'Story-Karte einklappen'} aria-expanded=${String(!min)} onClick=${() => setClosed(min ? '' : card.id)}>${min ? 'Lesen' : 'Einklappen'}<//></header>

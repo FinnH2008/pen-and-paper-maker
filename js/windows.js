@@ -425,6 +425,21 @@ async function fullscreen(on) {
   }
 }
 
+/** Aufgedeckter Teil einer Szene mit Nebel (etwas Rand, nie winzig) – sonst null: alles zeigen. */
+export function revealedBox(scene) {
+  if (!scene?.fog || scene.fog.mode === 'off') return null;
+  let x0 = Infinity, y0 = Infinity, x1 = -1, y1 = -1;
+  scene.fog.rows.forEach((row, y) => {
+    const a = row.indexOf('1');
+    if (a < 0) return;
+    x0 = Math.min(x0, a); x1 = Math.max(x1, row.lastIndexOf('1') + 1); y0 = Math.min(y0, y); y1 = y + 1;
+  });
+  if (x1 < 0) return null;
+  const w = Math.min(scene.w, Math.max(16, x1 - x0 + 4)), h = Math.min(scene.h, Math.max(10, y1 - y0 + 4));
+  const at = (mid, size, max) => Math.max(0, Math.min(max - size, Math.round(mid - size / 2)));
+  return { x: at((x0 + x1) / 2, w, scene.w), y: at((y0 + y1) / 2, h, scene.h), w, h };
+}
+
 function Screen() {
   useApp();
   const canvas = useRef(null), map = useRef(null), moved = useRef(false), rest = useRef(0);
@@ -438,7 +453,8 @@ function Screen() {
     clearTimeout(rest.current);
     rest.current = setTimeout(() => setIdle(true), 3000);
   };
-  const fit = () => { moved.current = false; map.current?.fit(); };
+  const frame = () => map.current?.fit(revealedBox(app.scene));
+  const fit = () => { moved.current = false; frame(); };
 
   useEffect(() => {
     let dead = false, resize = 0;
@@ -448,7 +464,7 @@ function Screen() {
       map.current.setTool({ id: 'pan' });
       setReady(true);
     });
-    const refit = () => { clearTimeout(resize); resize = setTimeout(() => { if (!moved.current) map.current?.fit(); }, 150); };
+    const refit = () => { clearTimeout(resize); resize = setTimeout(() => { if (!moved.current) frame(); }, 150); };
     const keys = (e) => {
       if (e.key === 'f') fullscreen();
       else if (e.key === '0') fit();
@@ -480,6 +496,9 @@ function Screen() {
     map.current.setScene(app.scene, { gm: false, me: SCREEN_ID, chars: s?.chars || {}, players: s?.players || {}, system: s?.system || {}, combat: s?.combat, preview: false });
   });
   useEffect(() => { moved.current = false; }, [app.sceneId]);
+  // Deckt sich mehr auf, wandert der Ausschnitt mit – solange niemand selbst geschoben hat.
+  const box = JSON.stringify(revealedBox(app.scene));
+  useEffect(() => { if (ready && !moved.current) frame(); }, [ready, app.sceneId, box]);
 
   const h = handouts && app.state?.handouts?.[shown];
   const touch = () => { moved.current = true; };

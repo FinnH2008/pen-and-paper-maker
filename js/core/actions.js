@@ -498,6 +498,12 @@ const GM = {
     const body = text(a.text, TEXT_MAX).trim() || fail('Die Antwort ist leer.');
     return addEntry(s, c, { type: 'chat', from: 'gm', name: ch.name, color: ch.color, as: a.char, text: body, to: recipients(s, a.to) });
   },
+  // Eigene Aktion, damit das fortgeschriebene Gedächtnis nicht im Rückgängig-Verlauf landet.
+  'npc.memory'(s, a) {
+    const ch = found(s.chars, a.char, 'Diese Figur gibt es nicht.');
+    if (!ch.ai) fail('Diese Figur hat kein Gedächtnis.');
+    return setIn(s, ['chars', a.char, 'ai', 'memory'], text(a.memory, TEXT_MAX));
+  },
   'voice.fx'(s, a) {
     if (a.id !== 'gm' && !own(s.players, a.id)) fail('Diese Person sitzt nicht am Tisch.');
     if (a.effect === '') return delIn(s, ['voiceFx', a.id]);

@@ -44,6 +44,8 @@
 .story-card header { display: flex; align-items: center; gap: .55rem; color: var(--brass-hi); }
 .story-card header h3 { flex: 1; min-width: 0; font-size: 1.3rem; }
 .story-card.min { width: min(380px, calc(100% - 140px)); }
+/* Ist eine Figur ausgewählt, liegt unten ihre Kurzkarte: darüber bleiben. */
+.stage:has(.selection) .story-card { bottom: 128px; max-height: calc(100% - 196px); }
 .sc-body { max-height: 32dvh; overflow: auto; padding: .7rem .9rem; font-size: 1.08rem; }
 .sc-art { float: right; margin: 0 0 .3rem .6rem; }
 .art-gi.sc-art { color: #5b2a14; }
@@ -114,5 +116,7 @@
   .se-inspector:not(.open) { max-height: 28%; }
   .se-help, .se-bar h2 { display: none; }
   .story-card, .story-card.min { left: 6px; right: 6px; translate: none; width: auto; bottom: 52px; max-height: calc(100% - 110px); }
+  .stage:has(.selection) .story-card { bottom: 52px; max-height: calc(100% - 110px); }
+  .stage:has(.selection) .story-card.min { bottom: 156px; }
   .sc-body { max-height: 20dvh; }
 }

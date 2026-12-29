@@ -178,7 +178,7 @@ voiceFx: { [pid|'gm']: effectId }              // von der GM gesetzt
 system.conditions[].voice?: effectId           // Zustand verzaubert die Stimme automatisch (z. B. „Verhext“)
 ```
 Aktionen: `npc.say { char, text, private? }` (Spieler nur bei `settings.npcChat`, Figur `shared` und `ai.on`) → Chat-Eintrag mit `toNpc: cid` und Ereignis
-`{ to: 'gm', t: 'npc', char, from, n }`; `npc.reply { char, text, to? }` (nur GM) → Chat-Eintrag mit `as: cid` und dem Namen der Figur.
+`{ to: 'gm', t: 'npc', char, from, n }`; `npc.reply { char, text, to? }` (nur GM) → Chat-Eintrag mit `as: cid` und dem Namen der Figur; `npc.memory { char, memory }` (nur GM, schreibt `ai.memory`, nicht rückgängig zu machen).
 `voice.set { peer, muted }` / `voice.leave` (jeder für sich; bei der GM Schlüssel `'gm'`), `voice.fx { id, effect }` (nur GM, `''` entfernt).
 `core/state.js` exportiert `voiceEffectFor(state, id)`: `voiceFx[id]`, sonst `voice` des ersten passenden Zustands auf einer Figur dieses Spielers in der aktiven Szene, sonst `''`.
 In `viewFor` ist `voiceFx` bereits dieser wirksame Wert für alle. Das Log hält höchstens 1500 Einträge (statt 300).
