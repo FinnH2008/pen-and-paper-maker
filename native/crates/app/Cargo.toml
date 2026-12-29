@@ -1,0 +1,26 @@
+[package]
+name = "pnp-app"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "PenAndPaper"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+egui = "0.38.1"
+flate2 = "1.2.0"
+pnp-core = { path = "../core" }
+pnp-net = { path = "../net" }
+resvg = { version = "0.51", default-features = false }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tiny-skia = "0.12.0"
+
+[build-dependencies]
+flate2 = "1.2.0"
+
+[target."cfg(windows)".dependencies]
+rfd = "0.18.0"

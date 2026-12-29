@@ -1,0 +1,686 @@
+//! Die Karte: Kamera, Werkzeuge und Bedienung (wie js/map/engine.js). Weltkoordinaten sind Zellen.
+mod draw;
+pub mod layers;
+mod menu;
+pub use draw::health;
+
+use crate::art::Art;
+use crate::terrain::{rows_of, Rows, Worker};
+use egui::{pos2, vec2, CursorIcon, Key, PointerButton, Pos2, Rect, Response, Sense, TextureHandle, Ui, Vec2};
+use pnp_core::data::terrain;
+use pnp_core::{Campaign, Scene, Token};
+use serde_json::{json, Value};
+use std::collections::{BTreeSet, HashMap};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::time::Instant;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    Select,
+    Pan,
+    Paint,
+    Fog,
+    Measure,
+    Ping,
+}
+
+impl Tool {
+    /// (Werkzeug, Name, Symbol, Taste, nur Spielleitung)
+    pub const ALL: [(Tool, &'static str, &'static str, Key, bool); 6] = [
+        (Tool::Select, "Auswählen und ziehen (V)", "arrow-cursor", Key::V, false),
+        (Tool::Pan, "Karte schieben (H)", "hand", Key::H, false),
+        (Tool::Paint, "Gelände malen (B)", "paint-brush", Key::B, true),
+        (Tool::Fog, "Nebel (F)", "fog", Key::F, true),
+        (Tool::Measure, "Messen (M)", "measure-tape", Key::M, false),
+        (Tool::Ping, "Auf eine Stelle zeigen (P)", "radar-sweep", Key::P, false),
+    ];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    Brush,
+    Rect,
+    Fill,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MeasureShape {
+    Line,
+    Circle,
+    Cone,
+    Square,
+}
+
+pub struct Options {
+    pub tool: Tool,
+    pub terrain: char,
+    pub paint_shape: Shape,
+    pub paint_size: u32,
+    pub fog_reveal: bool,
+    pub fog_shape: Shape,
+    pub fog_size: u32,
+    pub measure: MeasureShape,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            tool: Tool::Select,
+            terrain: 'g',
+            paint_shape: Shape::Brush,
+            paint_size: 1,
+            fog_reveal: true,
+            fog_shape: Shape::Brush,
+            fog_size: 3,
+            measure: MeasureShape::Line,
+        }
+    }
+}
+
+struct Camera {
+    center: Vec2,
+    /// Punkte je Zelle
+    s: f32,
+}
+
+enum DragKind {
+    Pan,
+    Tokens { primary: String, items: Vec<(String, f64, f64, f64)>, pos: HashMap<String, (f64, f64)> },
+    /// auf leerer Fläche oder fremder Figur; wird beim Ziehen zu Rahmen oder Schieben
+    Empty { token: bool, add: bool },
+    Box,
+    Area,
+    Stroke { cells: BTreeSet<usize>, prev: Vec2 },
+    Click,
+    Measure,
+}
+
+struct Drag {
+    kind: DragKind,
+    button: PointerButton,
+    start: Pos2,
+    from: Vec2,
+    to: Vec2,
+    moved: bool,
+}
+
+struct Ping {
+    x: f64,
+    y: f64,
+    color: egui::Color32,
+    name: String,
+    at: Instant,
+}
+
+#[derive(Default)]
+struct Chunk {
+    tex: Option<TextureHandle>,
+    hash: u64,
+    pending: Option<u64>,
+    used: u64,
+}
+
+type ChunkKey = (u32, i32, i32);
+
+pub struct MapView {
+    pub opts: Options,
+    pub selection: BTreeSet<String>,
+    cam: Camera,
+    scene_id: String,
+    need_fit: bool,
+    worker: Worker,
+    rows: Rows,
+    rows_src: Vec<String>,
+    chunks: HashMap<ChunkKey, Chunk>,
+    jobs: HashMap<u64, (ChunkKey, u64)>,
+    job_seq: u64,
+    frame: u64,
+    overview: Option<TextureHandle>,
+    fog: Option<(u64, Option<TextureHandle>)>,
+    light: Option<(u64, Option<TextureHandle>, Option<TextureHandle>)>,
+    drag: Option<Drag>,
+    hover: Option<Vec2>,
+    /// gezogene, noch nicht bestätigte Positionen
+    pending: HashMap<String, (f64, f64, Instant)>,
+    preview: Option<(BTreeSet<usize>, Option<char>, bool, Instant)>,
+    measure: Option<(Vec2, Vec2)>,
+    pings: Vec<Ping>,
+    /// Stelle und Figur des Rechtsklicks
+    context: (Vec2, Option<String>),
+    last_rect: Rect,
+    started: Instant,
+}
+
+pub struct View<'a> {
+    pub state: &'a Campaign,
+    pub scene: &'a Scene,
+    pub me: &'a str,
+    pub gm: bool,
+}
+
+impl View<'_> {
+    pub fn owns(&self, t: &Token) -> bool {
+        !t.char.is_empty() && self.state.chars.get(&t.char).is_some_and(|c| c.owners.get(self.me) == Some(&true))
+    }
+}
+
+pub fn cell_of(v: Vec2) -> (i32, i32) {
+    (v.x.floor() as i32, v.y.floor() as i32)
+}
+
+impl MapView {
+    pub fn new(ctx: &egui::Context) -> MapView {
+        MapView {
+            opts: Options::default(),
+            selection: BTreeSet::new(),
+            cam: Camera { center: Vec2::ZERO, s: 48.0 },
+            scene_id: String::new(),
+            need_fit: true,
+            worker: Worker::new(ctx.clone()),
+            rows: Rows::default(),
+            rows_src: Vec::new(),
+            chunks: HashMap::new(),
+            jobs: HashMap::new(),
+            job_seq: 0,
+            frame: 0,
+            overview: None,
+            fog: None,
+            light: None,
+            drag: None,
+            hover: None,
+            pending: HashMap::new(),
+            preview: None,
+            measure: None,
+            pings: Vec::new(),
+            context: (Vec2::ZERO, None),
+            last_rect: Rect::ZERO,
+            started: Instant::now(),
+        }
+    }
+
+    pub fn fit(&mut self) {
+        self.need_fit = true;
+    }
+
+    pub fn ping(&mut self, x: f64, y: f64, color: &str, name: &str) {
+        self.pings.push(Ping { x, y, color: crate::theme::hex(color), name: name.to_string(), at: Instant::now() });
+    }
+
+    pub fn focus(&mut self, x: f64, y: f64) {
+        self.cam.center = vec2(x as f32, y as f32);
+        self.cam.s = self.cam.s.max(40.0);
+        self.need_fit = false;
+    }
+
+    pub fn zoom_by(&mut self, factor: f32) {
+        let c = self.last_rect.center();
+        self.zoom_at(factor, c);
+    }
+
+    fn to_screen(&self, rect: Rect, w: Vec2) -> Pos2 {
+        rect.center() + (w - self.cam.center) * self.cam.s
+    }
+
+    fn to_world(&self, rect: Rect, p: Pos2) -> Vec2 {
+        (p - rect.center()) / self.cam.s + self.cam.center
+    }
+
+    fn zoom_at(&mut self, factor: f32, at: Pos2) {
+        let rect = self.last_rect;
+        let before = self.to_world(rect, at);
+        self.cam.s = (self.cam.s * factor).clamp(6.0, 220.0);
+        let after = self.to_world(rect, at);
+        self.cam.center += before - after;
+        self.need_fit = false;
+    }
+
+    fn set_scene(&mut self, ctx: &egui::Context, sc: &Scene) {
+        if self.scene_id != sc.id {
+            self.scene_id = sc.id.clone();
+            self.need_fit = true;
+            self.chunks.clear();
+            self.jobs.clear();
+            self.selection.clear();
+            self.pending.clear();
+            self.preview = None;
+            self.drag = None;
+            self.measure = None;
+            self.rows_src.clear();
+        }
+        if self.rows_src != sc.rows || self.overview.is_none() {
+            self.rows_src = sc.rows.clone();
+            self.rows = rows_of(&sc.rows);
+            self.overview = Some(ctx.load_texture("übersicht", layers::overview(&self.rows, sc.w, sc.h), egui::TextureOptions::NEAREST));
+        }
+        self.selection.retain(|id| sc.tokens.contains_key(id));
+        self.pending.retain(|id, p| sc.tokens.get(id).is_some_and(|t| (t.x - p.0).abs() + (t.y - p.1).abs() > 0.01) && p.2.elapsed().as_millis() < 1200);
+    }
+
+    pub fn visible(&self, v: &View, t: &Token) -> bool {
+        v.gm || v.owns(t) || (!t.hidden && !layers::hidden_cell(v.scene, &self.rows, v.gm, t.x, t.y))
+    }
+
+    /// Sichtbare Figuren, unten liegende zuerst.
+    fn tokens<'a>(&self, v: &View<'a>) -> Vec<&'a Token> {
+        let mut list: Vec<&Token> = v.scene.tokens.values().filter(|t| self.visible(v, t)).collect();
+        list.sort_by(|a, b| (a.layer != "prop").cmp(&(b.layer != "prop")).then(a.z.total_cmp(&b.z)).then(a.y.total_cmp(&b.y)));
+        list
+    }
+
+    pub fn pos_of(&self, t: &Token) -> (f64, f64) {
+        if let Some(Drag { kind: DragKind::Tokens { pos, .. }, moved: true, .. }) = &self.drag {
+            if let Some(p) = pos.get(&t.id) {
+                return *p;
+            }
+        }
+        self.pending.get(&t.id).map_or((t.x, t.y), |p| (p.0, p.1))
+    }
+
+    fn hit(&self, v: &View, w: Vec2) -> Option<String> {
+        let min = 11.0 / self.cam.s;
+        let hits: Vec<&Token> = self
+            .tokens(v)
+            .into_iter()
+            .rev()
+            .filter(|t| {
+                let (x, y) = self.pos_of(t);
+                let r = (t.size as f32 / 2.0).max(min);
+                let d = w - vec2(x as f32, y as f32);
+                if t.layer == "prop" {
+                    d.x.abs() <= r * 0.95 && d.y.abs() <= r * 0.95
+                } else {
+                    d.length() <= r
+                }
+            })
+            .collect();
+        // Spieler greifen zuerst die eigene Figur.
+        hits.iter().find(|t| !v.gm && v.owns(t)).or_else(|| hits.first()).map(|t| t.id.clone())
+    }
+
+    fn can_drag(&self, v: &View, t: &Token) -> bool {
+        !t.locked && (v.gm || (t.layer != "prop" && v.owns(t)))
+    }
+
+    fn snap(sc: &Scene, size: f64, x: f64, y: f64, free: bool) -> (f64, f64) {
+        let (mut nx, mut ny) = (x, y);
+        if !free {
+            if size < 0.75 {
+                nx = (x * 2.0).floor() / 2.0 + 0.25;
+                ny = (y * 2.0).floor() / 2.0 + 0.25;
+            } else if (size.round().max(1.0) as i64) % 2 == 1 {
+                nx = x.floor() + 0.5;
+                ny = y.floor() + 0.5;
+            } else {
+                nx = x.round();
+                ny = y.round();
+            }
+        }
+        let m = size.min(1.0) / 2.0;
+        (nx.clamp(m, sc.w as f64 - m), ny.clamp(m, sc.h as f64 - m))
+    }
+
+    fn brush(&self, sc: &Scene, w: Vec2) -> Vec<usize> {
+        let n = if self.opts.tool == Tool::Fog { self.opts.fog_size } else { self.opts.paint_size }.clamp(1, 15) as i32;
+        let (x0, y0) = ((w.x - n as f32 / 2.0).round() as i32, (w.y - n as f32 / 2.0).round() as i32);
+        let mut out = Vec::new();
+        for j in 0..n {
+            for i in 0..n {
+                if n >= 4 && (i as f32 + 0.5 - n as f32 / 2.0).hypot(j as f32 + 0.5 - n as f32 / 2.0) > n as f32 / 2.0 {
+                    continue;
+                }
+                let (x, y) = (x0 + i, y0 + j);
+                if x >= 0 && y >= 0 && (x as usize) < sc.w && (y as usize) < sc.h {
+                    out.push(y as usize * sc.w + x as usize);
+                }
+            }
+        }
+        out
+    }
+
+    fn flood(&self, sc: &Scene, w: Vec2) -> BTreeSet<usize> {
+        let (x0, y0) = cell_of(w);
+        let mut seen = BTreeSet::new();
+        if x0 < 0 || y0 < 0 || x0 as usize >= sc.w || y0 as usize >= sc.h {
+            return seen;
+        }
+        let fog = self.opts.tool == Tool::Fog;
+        let val = |i: usize| {
+            let (x, y) = (i % sc.w, i / sc.w);
+            if fog {
+                sc.fog.rows.get(y).and_then(|r| r.as_bytes().get(x)).map(|&b| b as char)
+            } else {
+                layers::cell(&self.rows, x as i32, y as i32)
+            }
+        };
+        let start = y0 as usize * sc.w + x0 as usize;
+        let target = val(start);
+        let mut list = vec![start];
+        seen.insert(start);
+        let mut k = 0;
+        while k < list.len() {
+            let (x, y) = ((list[k] % sc.w) as i32, (list[k] / sc.w) as i32);
+            k += 1;
+            for (nx, ny) in [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)] {
+                if nx < 0 || ny < 0 || nx as usize >= sc.w || ny as usize >= sc.h {
+                    continue;
+                }
+                let n = ny as usize * sc.w + nx as usize;
+                if val(n) == target && seen.insert(n) {
+                    list.push(n);
+                }
+            }
+        }
+        seen
+    }
+
+    fn commit(&mut self, sc: &Scene, cells: BTreeSet<usize>, out: &mut Vec<Value>) {
+        if cells.is_empty() {
+            return;
+        }
+        let flat: Vec<usize> = cells.iter().flat_map(|i| [i % sc.w, i / sc.w]).collect();
+        if self.opts.tool == Tool::Fog {
+            out.push(json!({ "type": "fog.paint", "scene": sc.id, "on": self.opts.fog_reveal, "cells": flat }));
+            self.preview = Some((cells, None, self.opts.fog_reveal, Instant::now()));
+        } else {
+            out.push(json!({ "type": "terrain.paint", "scene": sc.id, "ch": self.opts.terrain.to_string(), "cells": flat }));
+            self.preview = Some((cells, Some(self.opts.terrain), false, Instant::now()));
+        }
+    }
+
+    /// Zeigt die Karte im gesamten verfügbaren Platz; Aktionen landen in `out`.
+    pub fn show(&mut self, ui: &mut Ui, art: &mut Art, v: &View, out: &mut Vec<Value>) -> Response {
+        let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        self.last_rect = rect;
+        self.frame += 1;
+        self.set_scene(ui.ctx(), v.scene);
+        if self.need_fit && rect.width() > 50.0 {
+            let (w, h) = (v.scene.w as f32, v.scene.h as f32);
+            self.cam = Camera { center: vec2(w / 2.0, h / 2.0), s: ((rect.width() - 24.0) / w).min((rect.height() - 24.0) / h).clamp(6.0, 140.0) };
+            self.need_fit = false;
+        }
+        self.input(ui, &resp, v, out);
+        self.draw(ui, rect, art, v);
+        self.context_menu(&resp, art, v, out);
+        resp
+    }
+
+    fn input(&mut self, ui: &mut Ui, resp: &Response, v: &View, out: &mut Vec<Value>) {
+        let rect = resp.rect;
+        let typing = ui.ctx().egui_wants_keyboard_input();
+        let (pos, space, alt, add, escape, scroll, zoom) = ui.input(|i| {
+            (
+                i.pointer.latest_pos(),
+                i.key_down(Key::Space),
+                i.modifiers.alt,
+                i.modifiers.shift || i.modifiers.command,
+                i.key_pressed(Key::Escape),
+                i.smooth_scroll_delta(),
+                i.zoom_delta(),
+            )
+        });
+        let space = space && !typing;
+        let over = resp.contains_pointer();
+        self.hover = pos.filter(|_| over).map(|p| self.to_world(rect, p));
+        if escape {
+            self.drag = None;
+            self.measure = None;
+        }
+        if let Some(p) = pos.filter(|_| over) {
+            if (zoom - 1.0).abs() > 0.001 {
+                self.zoom_at(zoom, p);
+            } else if scroll.y.abs() > 0.1 {
+                self.zoom_at((scroll.y * 0.004).exp(), p);
+            }
+        }
+        let buttons = [PointerButton::Primary, PointerButton::Secondary, PointerButton::Middle];
+        if self.drag.is_none() && over {
+            // aus den Ereignissen lesen: Drücken und Loslassen können im selben Bild liegen
+            let pressed = ui.input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::PointerButton { pos, button, pressed: true, .. } if buttons.contains(button) => Some((*button, *pos)),
+                    _ => None,
+                })
+            });
+            if let Some((button, p)) = pressed {
+                self.press(v, self.to_world(rect, p), p, button, space, alt, add, out);
+            }
+        }
+        if let (Some(mut drag), Some(p)) = (self.drag.take(), pos) {
+            let w = self.to_world(rect, p);
+            if !drag.moved && (p.distance(drag.start) > 4.0 || matches!(drag.kind, DragKind::Stroke { .. } | DragKind::Measure)) {
+                drag.moved = true;
+                if let DragKind::Empty { token, .. } = drag.kind {
+                    drag.kind = if v.gm && !token && drag.button == PointerButton::Primary { DragKind::Box } else { DragKind::Pan };
+                }
+            }
+            if drag.moved {
+                drag.to = w;
+                match &mut drag.kind {
+                    DragKind::Pan => {
+                        // Weltpunkt unter dem Zeiger festhalten
+                        self.cam.center += drag.from - w;
+                        self.cam.center.x = self.cam.center.x.clamp(-1.0, v.scene.w as f32 + 1.0);
+                        self.cam.center.y = self.cam.center.y.clamp(-1.0, v.scene.h as f32 + 1.0);
+                        self.need_fit = false;
+                    }
+                    DragKind::Tokens { primary, items, pos } => {
+                        if let Some(&(_, x, y, size)) = items.iter().find(|t| t.0 == *primary) {
+                            let snapped = Self::snap(v.scene, size, x + f64::from(w.x - drag.from.x), y + f64::from(w.y - drag.from.y), alt);
+                            let (dx, dy) = (snapped.0 - x, snapped.1 - y);
+                            for (id, x, y, size) in items.iter() {
+                                let p = if id == primary { snapped } else { Self::snap(v.scene, *size, x + dx, y + dy, true) };
+                                pos.insert(id.clone(), p);
+                            }
+                        }
+                    }
+                    DragKind::Stroke { cells, prev } => {
+                        let steps = ((w - *prev).length() * 2.0).ceil().max(1.0) as i32;
+                        for i in 1..=steps {
+                            cells.extend(self.brush(v.scene, *prev + (w - *prev) * (i as f32 / steps as f32)));
+                        }
+                        *prev = w;
+                    }
+                    DragKind::Measure => {
+                        let b = measure_point(w, alt);
+                        if let Some(m) = &mut self.measure {
+                            m.1 = b;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let released = ui.input(|i| i.pointer.button_released(drag.button) || !i.pointer.button_down(drag.button));
+            if released {
+                self.release(v, drag, w, out);
+            } else {
+                self.drag = Some(drag);
+            }
+        }
+        if over {
+            let dragging = self.drag.as_ref().map(|d| (&d.kind, d.moved));
+            let cursor = match (dragging, self.opts.tool) {
+                (Some((DragKind::Pan, true)), _) => CursorIcon::Grabbing,
+                (Some((DragKind::Tokens { .. }, true)), _) => CursorIcon::Grabbing,
+                _ if space => CursorIcon::Grab,
+                (_, Tool::Pan) => CursorIcon::Grab,
+                (_, Tool::Select) => match self.hover.and_then(|w| self.hit(v, w)) {
+                    Some(id) if v.scene.tokens.get(&id).is_some_and(|t| self.can_drag(v, t)) => CursorIcon::Grab,
+                    Some(_) => CursorIcon::PointingHand,
+                    None if self.hover.is_some_and(|w| self.door_at(w).is_some()) => CursorIcon::PointingHand,
+                    None => CursorIcon::Default,
+                },
+                _ => CursorIcon::Crosshair,
+            };
+            ui.ctx().set_cursor_icon(cursor);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn press(&mut self, v: &View, w: Vec2, p: Pos2, button: PointerButton, space: bool, alt: bool, add: bool, out: &mut Vec<Value>) {
+        let mut kind = DragKind::Pan;
+        if button == PointerButton::Secondary {
+            let token = self.hit(v, w);
+            if let Some(id) = &token {
+                if !self.selection.contains(id) {
+                    self.selection = [id.clone()].into();
+                }
+            }
+            self.context = (w, token);
+        } else if button == PointerButton::Primary && !space {
+            match self.opts.tool {
+                Tool::Pan => {}
+                Tool::Select => {
+                    let hit = self.hit(v, w);
+                    if alt && hit.is_none() {
+                        out.push(json!({ "type": "ping", "x": w.x, "y": w.y }));
+                        return;
+                    }
+                    kind = match hit {
+                        Some(id) if add && v.gm => {
+                            if !self.selection.remove(&id) {
+                                self.selection.insert(id);
+                            }
+                            return;
+                        }
+                        Some(id) => {
+                            if !self.selection.contains(&id) {
+                                self.selection = [id.clone()].into();
+                            }
+                            let can = v.scene.tokens.get(&id).is_some_and(|t| self.can_drag(v, t));
+                            if can {
+                                let ids: Vec<String> = if v.gm { self.selection.iter().cloned().collect() } else { vec![id.clone()] };
+                                let items: Vec<(String, f64, f64, f64)> = ids
+                                    .iter()
+                                    .filter_map(|i| v.scene.tokens.get(i))
+                                    .filter(|t| self.can_drag(v, t))
+                                    .map(|t| {
+                                        let (x, y) = self.pos_of(t);
+                                        (t.id.clone(), x, y, t.size)
+                                    })
+                                    .collect();
+                                let pos = items.iter().map(|t| (t.0.clone(), (t.1, t.2))).collect();
+                                DragKind::Tokens { primary: id, items, pos }
+                            } else {
+                                DragKind::Empty { token: true, add }
+                            }
+                        }
+                        None => DragKind::Empty { token: false, add },
+                    };
+                }
+                Tool::Paint | Tool::Fog if v.gm => {
+                    self.measure = None;
+                    if self.opts.tool == Tool::Paint && alt {
+                        let (x, y) = cell_of(w);
+                        if let Some(c) = layers::cell(&self.rows, x, y) {
+                            self.opts.terrain = c;
+                        }
+                        return;
+                    }
+                    let shape = if self.opts.tool == Tool::Fog { self.opts.fog_shape } else { self.opts.paint_shape };
+                    kind = match shape {
+                        Shape::Rect => DragKind::Area,
+                        Shape::Fill => DragKind::Click,
+                        Shape::Brush => DragKind::Stroke { cells: self.brush(v.scene, w).into_iter().collect(), prev: w },
+                    };
+                }
+                Tool::Paint | Tool::Fog => {}
+                Tool::Measure => {
+                    let a = measure_point(w, alt);
+                    self.measure = Some((a, a));
+                    kind = DragKind::Measure;
+                }
+                Tool::Ping => kind = DragKind::Click,
+            }
+        }
+        self.drag = Some(Drag { kind, button, start: p, from: w, to: w, moved: false });
+    }
+
+    fn release(&mut self, v: &View, drag: Drag, w: Vec2, out: &mut Vec<Value>) {
+        let sc = v.scene;
+        if drag.button != PointerButton::Primary {
+            return;
+        }
+        match drag.kind {
+            DragKind::Empty { token: false, add } => {
+                if !add {
+                    self.selection.clear();
+                }
+                if let Some((x, y)) = self.door_at(w) {
+                    out.push(json!({ "type": "door", "scene": sc.id, "x": x, "y": y }));
+                }
+            }
+            DragKind::Tokens { primary, items, pos } => {
+                if !drag.moved {
+                    if self.selection.len() > 1 {
+                        self.selection = [primary].into();
+                    }
+                    return;
+                }
+                let mut moves = serde_json::Map::new();
+                for (id, x, y, _) in &items {
+                    let Some(&q) = pos.get(id) else { continue };
+                    if (q.0 - x).abs() < 0.001 && (q.1 - y).abs() < 0.001 {
+                        continue;
+                    }
+                    moves.insert(id.clone(), json!([q.0, q.1]));
+                    self.pending.insert(id.clone(), (q.0, q.1, Instant::now()));
+                }
+                if moves.len() == 1 && (items.len() == 1 || !v.gm) {
+                    if let Some((id, p)) = moves.iter().next() {
+                        out.push(json!({ "type": "token.move", "scene": sc.id, "id": id, "x": p[0], "y": p[1] }));
+                    }
+                } else if !moves.is_empty() {
+                    out.push(json!({ "type": "tokens.move", "scene": sc.id, "moves": moves }));
+                }
+            }
+            DragKind::Box => {
+                let r = Rect::from_two_pos(drag.from.to_pos2(), w.to_pos2());
+                let inside: Vec<&Token> = self.tokens(v).into_iter().filter(|t| !t.locked && r.contains(pos2(t.x as f32, t.y as f32))).collect();
+                let figures = inside.iter().any(|t| t.layer != "prop");
+                let picked: BTreeSet<String> = inside.iter().filter(|t| !figures || t.layer != "prop").map(|t| t.id.clone()).collect();
+                self.selection = picked;
+            }
+            DragKind::Stroke { cells, .. } => self.commit(sc, cells, out),
+            DragKind::Area => {
+                let mut cells = BTreeSet::new();
+                let (a, b) = (cell_of(drag.from.min(w)), cell_of(drag.from.max(w)));
+                for y in a.1.max(0)..=b.1.min(sc.h as i32 - 1) {
+                    for x in a.0.max(0)..=b.0.min(sc.w as i32 - 1) {
+                        cells.insert(y as usize * sc.w + x as usize);
+                    }
+                }
+                self.commit(sc, cells, out);
+            }
+            DragKind::Click if !drag.moved => match self.opts.tool {
+                Tool::Ping => out.push(json!({ "type": "ping", "x": w.x, "y": w.y })),
+                Tool::Paint | Tool::Fog => {
+                    let cells = self.flood(sc, w);
+                    self.commit(sc, cells, out);
+                }
+                _ => {}
+            },
+            DragKind::Measure if !drag.moved => self.measure = None,
+            _ => {}
+        }
+    }
+
+    fn door_at(&self, w: Vec2) -> Option<(i32, i32)> {
+        let (x, y) = cell_of(w);
+        layers::cell(&self.rows, x, y).and_then(|c| terrain().get(&c))?.door.as_ref()?;
+        Some((x, y))
+    }
+}
+
+fn measure_point(w: Vec2, free: bool) -> Vec2 {
+    if free {
+        w
+    } else {
+        vec2(w.x.floor() + 0.5, w.y.floor() + 0.5)
+    }
+}
+
+fn hash_of(v: impl Hash) -> u64 {
+    let mut h = DefaultHasher::new();
+    v.hash(&mut h);
+    h.finish()
+}
