@@ -63,6 +63,16 @@ fn speakable(text: &str) -> String {
     clean.chars().take(MAX_CHARS).collect()
 }
 
+/// Canary setzt Leerzeichen vor Satzzeichen und beginnt klein.
+fn tidy(text: &str) -> String {
+    let mut out = text.trim().to_string();
+    for mark in [".", ",", "!", "?", ":", ";"] {
+        out = out.replace(&format!(" {mark}"), mark);
+    }
+    let mut chars = out.chars();
+    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
 // ---------- PCM ----------
 
 pub fn decode_pcm(base64: &str) -> Result<Vec<f32>, String> {
@@ -190,7 +200,7 @@ impl Speech {
         stream.accept_waveform(MIC_RATE, samples);
         recognizer.decode(&stream);
         let result = stream.get_result().ok_or("Die Aufnahme ließ sich nicht erkennen.")?;
-        Ok(result.text.trim().to_string())
+        Ok(tidy(&result.text))
     }
 
     pub fn speak(&self, dir: &Path, text: &str, voice: &str, speed: f32) -> Result<Audio, String> {
@@ -247,6 +257,12 @@ mod tests {
         assert_eq!(speakable("2 * 3 ist 6\0"), "2 3 ist 6");
         assert_eq!(speakable("…*_"), "…");
         assert_eq!(speakable(&"ä".repeat(9000)).chars().count(), MAX_CHARS);
+    }
+
+    #[test]
+    fn tidies_recognized_text() {
+        assert_eq!(tidy(" über den Berg , ja ? "), "Über den Berg, ja?");
+        assert_eq!(tidy(""), "");
     }
 
     #[test]

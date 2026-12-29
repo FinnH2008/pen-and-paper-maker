@@ -32,13 +32,18 @@ tokio = { version = "1", features = ["macros", "sync", "time"] }
 sha2 = "0.10"
 # "common" liefert fit_params: verteilt ein Modell automatisch auf GPU und Arbeitsspeicher
 llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["common"] }
-# Spracherkennung und Sprachausgabe; seit 2.0 ohne espeak-ng (GPL). Fertige statische Bibliotheken (ONNX Runtime).
-sherpa-onnx = "2.0.4"
 base64 = "0.22"
 tar = { version = "0.4", default-features = false }
 bzip2 = "0.6"
 
+# Spracherkennung und Sprachausgabe; seit 2.0 ohne espeak-ng (GPL). Fertige Bibliotheken samt ONNX Runtime,
+# unter Windows statisch in die App gebunden. Unter Linux dynamisch: Dort wurden sie mit einem anderen GCC gebaut
+# als llama.cpp, und beide std::regex-Fassungen in einem Programm vertragen sich nicht.
+[target.'cfg(not(windows))'.dependencies]
+sherpa-onnx = { version = "2.0.4", default-features = false, features = ["shared"] }
+
 [target.'cfg(windows)'.dependencies]
+sherpa-onnx = { version = "2.0.4", default-features = false, features = ["static"] }
 windows = { version = "0.62", features = [
   "Win32_Foundation",
   "Win32_Graphics_Dxgi",
