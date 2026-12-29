@@ -1,0 +1,40 @@
+/* Reiter „Stimmen“ und „Sounds“ (wird von ui/voice.js und ui/soundboard.js eingebunden) */
+.snd { display: flex; flex-direction: column; gap: .8rem; }
+.snd > * { flex: none; }
+.snd h3 { color: var(--brass); margin-bottom: .5rem; padding-bottom: .2rem; border-bottom: 1px solid var(--line); }
+.snd .slider { grid-template-columns: 6rem 1fr 3.2rem; font-size: .92rem; }
+.snd-join { display: flex; flex-direction: column; align-items: flex-start; gap: .3rem; }
+.snd-join p { margin: 0; }
+
+.snd-people { list-style: none; margin: .7rem 0 0; padding: 0; display: flex; flex-direction: column; gap: .4rem; }
+.snd-person { display: flex; flex-direction: column; gap: .3rem; padding: .4rem .5rem; border: 1px solid var(--line); border-left: 3px solid var(--c); border-radius: 4px; background: #121716; }
+.snd-person.out .snd-name b, .snd-person.out .snd-face { opacity: .6; }
+.snd-person.speaking { border-color: var(--moss); box-shadow: 0 0 0 1px var(--moss), 0 0 12px #8cc08466; }
+.snd-face { display: grid; place-items: center; width: 30px; height: 30px; flex: none; color: var(--brass); }
+.snd-name { display: flex; flex-direction: column; line-height: 1.15; min-width: 0; overflow: hidden; }
+.snd-name b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.snd-mic { color: var(--teal); }
+.snd-curse, .snd-hex > .icon { color: #c9a0ff; }
+.snd-curse { font-size: .86rem; font-weight: 600; white-space: nowrap; }
+.snd-banner { display: flex; gap: .6rem; align-items: center; margin: .7rem 0 0; padding: .5rem .7rem; border: 1px solid #8f6bd0; border-radius: 4px; background: #2a1c3d; }
+.snd-banner > .icon { --s: 30px; color: #c9a0ff; }
+
+.snd-ambs { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 6px; margin-bottom: .6rem; }
+.snd-amb { display: flex; flex-direction: column; align-items: center; gap: .25rem; padding: .5rem .2rem; background: #0b100f; border: 1px solid var(--line); border-radius: 4px; color: var(--ink-2); font-size: .82rem; font-weight: 600; }
+.snd-amb:hover { border-color: var(--brass); color: var(--ink); }
+.snd-amb.on { border-color: var(--brass-hi); background: #3a2f18; color: var(--brass-hi); }
+.snd-now { margin-bottom: .6rem; padding: .5rem; border: 1px solid var(--line); border-radius: 4px; }
+.snd-now b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.snd-board { min-height: 100%; }
+.snd-board .snd-stop { min-height: 48px; font-size: 1.05rem; }
+.snd-pads { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
+.snd-pad { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .35rem; aspect-ratio: 1; min-width: 0; padding: .5rem .3rem .35rem;
+  background: radial-gradient(90% 90% at 50% 20%, #3a3128, #191613); border: 1px solid var(--line-2); border-radius: 8px; box-shadow: 0 4px 0 #0b0a08, 0 6px 12px #0007; color: var(--brass-hi); font-weight: 600; }
+.snd-pad > span:last-child { max-width: 100%; color: var(--ink); font-size: .86rem; line-height: 1.1; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.snd-pad:hover { border-color: var(--brass); }
+.snd-pad:active, .snd-pad.hit { translate: 0 3px; box-shadow: 0 1px 0 #0b0a08, 0 0 18px #f0c87488; border-color: var(--brass-hi); }
+.snd-pad kbd { position: absolute; top: 3px; left: 5px; font: 700 .8rem var(--body); color: var(--ink-2); }
+.snd-pen { position: absolute; top: 3px; right: 5px; font-size: .85rem; color: var(--ink-2); }
+.snd-pads.editing .snd-pad { border-style: dashed; }
+.snd-editor > * { margin-bottom: .6rem; }
