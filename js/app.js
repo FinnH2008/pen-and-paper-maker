@@ -199,6 +199,7 @@ export const app = {
   },
 
   dismissNotice() { app.notice = null; notify(); },
+  refresh() { notify(); },
 
   /* ───── Einstellungen der Spielleitung ───── */
 
@@ -469,6 +470,9 @@ app.voice = voice;
 /* ───── Start ───── */
 
 async function boot() {
+  // Nebenfenster spiegeln nur das Hauptfenster: keine eigene Verbindung, keine KI, kein Speichern.
+  const fenster = new URLSearchParams(location.search).get('fenster');
+  if (fenster) return (await import('./windows.js')).startChild(fenster);
   initAi(app);   // KI und sprechende Figuren; wirkt nur beim Host
   for (const kind of ['master', 'amb', 'sfx', 'music']) audio.setVolume(kind, app.volume(kind));
   onAssets(() => { if (app.state?.audio?.music) audio.apply(app.state.audio, urlOf); });
