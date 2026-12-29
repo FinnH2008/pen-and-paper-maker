@@ -189,3 +189,27 @@ In `viewFor` ist `voiceFx` bereits dieser wirksame Wert für alle. Das Log hält
 `audio/voice.js`: `new VoiceChat({ makePeer, onLocalPeer(peerId), onSpeaking(Set<id>), onError(text) })` mit `join()`, `leave()`, `setMuted(b)`, `setDeafened(b)`,
 `update({ vc, voiceFx, me /*pid|'gm'*/ })`. WebRTC-Mesh: Jeder ruft jeden an (eine Seite ruft, die mit der kleineren Peer-ID). Filter wirken beim **Empfänger**,
 damit niemand seine Verzauberung abschalten kann.
+
+## Sprechende NPCs und Soundboard
+
+NPCs sprechen hörbar, Spieler reden per Mikrofon (Taste halten) mit ihnen. Spracherkennung und Sprachausgabe laufen wie das Sprachmodell lokal beim Host, in die App eingebaut.
+
+### Tauri-Befehle
+- `speech_models()` → `[{ id, kind: 'stt'|'tts', name, sizeGb, license, desc, downloaded, partialBytes, recommended }]`; Laden/Löschen über `ai_download`/`ai_delete` mit derselben id (Ereignis `ai://download`).
+- `stt_transcribe({ req: { pcm /*base64, s16le mono 16 kHz*/, lang: 'de' } })` → `{ text }`
+- `tts_voices()` → `[{ id, name, gender: 'f'|'m'|'' }]`
+- `tts_speak({ req: { text, voice, speed } })` → `{ sampleRate, pcm /*base64, s16le mono*/ }`
+
+### Ablauf
+1. Spieler nimmt auf (`audio/speech.js`), schickt `client.sendBlob({ kind: 'stt', char, private }, buffer)`.
+2. Host (`onBlob(pid, meta, buffer)`) lässt transkribieren und führt `npc.say` als dieser Spieler aus.
+3. Die KI antwortet (`npc.reply`); der Host erzeugt die Stimme der Figur und verschickt `host.sendBlob(to /*'all'|pid*/, { kind: 'speech', char, fx, sampleRate }, buffer)`.
+4. Jeder spielt sie mit `playSpeech(int16, sampleRate, fx)` durch den Stimmfilter ab (auch der Host selbst). Die GM kann auch selbst Getipptes von einer Figur sprechen lassen.
+
+`audio/speech.js`: `startRecording() → Promise<{ stop(): Promise<Int16Array /*16 kHz mono*/>, cancel() }>` (max. 30 s), `playSpeech(int16, sampleRate, fx='') → Promise` (nacheinander, Ausgabe über die Gesamtlautstärke), `stopSpeech()`.
+Zustand: `chars[cid].ai.voice: ''|voiceId`, `ai.voiceFx: ''|effectId`.
+
+### Soundboard (nur GM)
+`state.board: { [id]: { id, name, icon, sfx: ''|sfxId, asset: ''|assetId /*eigene Tondatei*/, vol: 0..1, n } }`, Bearbeiten über `set`/`del`.
+Aktionen `board.play { id }` → Ereignis an alle `{ t: 'sfx', id }` bzw. `{ t: 'sound', asset, vol }`; `board.stop` → `{ t: 'soundstop' }`. Spieler sehen `board` nicht.
+`ui/soundboard.js`: große Tasten, Zifferntasten 1–9, eigene Sounds hochladen, Alles stoppen.
