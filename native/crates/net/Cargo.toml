@@ -1,0 +1,12 @@
+[package]
+name = "pnp-net"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+iroh = "1.7"
+iroh-tickets = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+bytes = "1"
