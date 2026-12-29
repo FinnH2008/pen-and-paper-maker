@@ -77,3 +77,10 @@ test('Aufdecken: nur Spielerfiguren, Entdecktes bleibt, ohne Änderung gleiche R
   assert.equal(more[3][7], '1');
   assert.equal(more[3][1], '1');
 });
+
+test('leeres Gelände ist nur auf Bild-Karten begehbar', async () => {
+  const { canWalk } = await import('../../js/core/vision.js');
+  const scene = { w: 3, h: 1, rows: ['...'], bg: { art: '' } };
+  assert.equal(canWalk(scene, [0.5, 0.5], [2.5, 0.5]), false);
+  assert.equal(canWalk({ ...scene, bg: { art: 'up:abc' } }, [0.5, 0.5], [2.5, 0.5]), true);
+});

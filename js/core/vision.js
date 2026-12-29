@@ -81,7 +81,8 @@ export function canWalk(scene, from, to) {
   const sx = Math.floor(x0), sy = Math.floor(y0);
   const free = (x, y) => {
     const ch = scene.rows[y]?.[x];
-    return Object.hasOwn(TERRAIN, ch ?? '') && isWalkable(ch);
+    // Auf Bild-Karten ist leeres Gelände begehbar: Der Boden steckt im Bild.
+    return Object.hasOwn(TERRAIN, ch ?? '') && (isWalkable(ch) || (ch === '.' && !!scene.bg?.art));
   };
   return line(x0, y0, x1, y1, (x, y) => (x === sx && y === sy) || free(x, y), (ax, ay, bx, by) => free(ax, ay) || free(bx, by));
 }

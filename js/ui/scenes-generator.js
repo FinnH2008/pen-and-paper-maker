@@ -98,7 +98,7 @@ function Generator({ app, close }) {
     </div>
     <div class="gen-view">
       <${Preview} map=${map}/>
-      <p class="hint">${gen.desc} ${map.rooms.length > 0 ? `${map.rooms.length} Bereiche, ` : ''}${map.tokens.length} Objekte.</p>
+      <p class="hint">${gen.desc} ${map.rooms.length > 0 ? `${map.rooms.length} ${map.rooms.length === 1 ? 'Bereich' : 'Bereiche'}, ` : ''}${map.tokens.length} Objekte.</p>
     </div>
     <div class="row end wrap">
       <${Btn} icon="rolling-dices" onClick=${() => patch({ seed: newSeed() })}>Neu würfeln<//>

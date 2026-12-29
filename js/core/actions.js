@@ -236,7 +236,8 @@ function freeSpot(s, scene) {
   for (let y = 0; y < scene.h; y++) {
     for (let x = 0; x < scene.w; x++) {
       const ch = scene.rows[y]?.[x];
-      if (!own(TERRAIN, ch) || TERRAIN[ch].blocks || TERRAIN[ch].solid || taken.has(`${x},${y}`)) continue;
+      const solid = TERRAIN[ch]?.solid && !(ch === '.' && scene.bg?.art);
+      if (!own(TERRAIN, ch) || TERRAIN[ch].blocks || solid || taken.has(`${x},${y}`)) continue;
       const d = Math.hypot(x + 0.5 - ax, y + 0.5 - ay) + (lit(x, y) ? 0 : 1000);
       if (d < score) { score = d; best = [x + 0.5, y + 0.5]; }
     }
