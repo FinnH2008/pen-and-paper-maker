@@ -58,7 +58,7 @@
 .f .row.center { gap: .6rem; }
 .f:has(> .bar-ctl) > .f-roll { align-self: flex-end; }
 
-.conds { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.ch-conds { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .cond { display: inline-flex; align-items: center; gap: .3rem; padding: .1rem .5rem .1rem .3rem; border: 1px solid var(--c); border-radius: 12px; background: #0006; font-size: .84rem; }
 .cond:disabled { opacity: 1; }
 

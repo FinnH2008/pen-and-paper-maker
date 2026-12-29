@@ -196,7 +196,7 @@ function Rolls({ app }) {
     <${Field} label="Schnellwürfe im Chat (einer je Zeile)">
       <${Draft} key="quick" multiline rows="6" delay=${60000} value=${(sys.quick || []).join('\n')} onSave=${(v) => save(app, 'quick', v.split('\n').map((x) => x.trim()).filter(Boolean).slice(0, 50))}/><//>
     ${bad.map(([q, e]) => html`<p key=${q} class="error">${q}: ${e}</p>`)}
-    <p class="hint">Beispiele: 1W20+@kraft · 4W6kh3 (beste drei) · (@kraft)W10>=8 (Erfolge zählen) · 1W100<=@wahrnehmung · 4dF</p></div>`;
+    <p class="hint">${'Beispiele: 1W20+@kraft · 4W6kh3 (beste drei) · (@kraft)W10>=8 (Erfolge zählen) · 1W100<=@wahrnehmung · 4dF'}</p></div>`;
 }
 
 function Basics({ app }) {

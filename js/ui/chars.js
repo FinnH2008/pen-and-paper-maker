@@ -98,7 +98,7 @@ export function Conditions({ app, tokens, hint }) {
   const gm = app.role === 'gm';
   const all = app.state.system.conditions || [];
   if (!all.length) return null;
-  if (!tokens.length) return gm && hint ? html`<p class="hint conds-hint">Zustände gibt es, sobald die Figur auf der Karte steht.</p>` : null;
+  if (!tokens.length) return gm && hint ? html`<p class="hint">Zustände gibt es, sobald die Figur auf der Karte steht.</p>` : null;
   const has = (c) => tokens.some((t) => t.conds?.[c.id]);
   const active = all.filter(has);
   if (!gm && !active.length) return null;
@@ -106,7 +106,7 @@ export function Conditions({ app, tokens, hint }) {
     const r = e.currentTarget.getBoundingClientRect();
     openMenu(r.left, r.bottom + 4, all.map((c) => ({ label: c.name, art: c.icon, color: c.color, checked: has(c), onClick: () => toggleCond(app, tokens, c, has(c)) })));
   };
-  return html`<div class="conds" aria-label="Zustände">
+  return html`<div class="ch-conds" aria-label="Zustände">
     ${active.map((c) => html`<button type="button" key=${c.id} class="cond" style=${{ '--c': c.color }} disabled=${!gm}
       title=${gm ? c.name + ' entfernen' : c.name} onClick=${() => toggleCond(app, tokens, c, true)}>
       <${Art} art=${c.icon} color=${c.color} name=${c.name} size=${18}/><span>${c.name}</span></button>`)}
