@@ -15,10 +15,13 @@ Bezeichner im Code auf Englisch. Kein innerHTML mit Nutzerdaten, keine externen 
 | `core/state.js` | `newCampaign()`, `newScene()`, `newChar()`, `newToken()`, `migrate()` |
 | `core/actions.js` | `applyAction()` – jede Änderung samt Rechteprüfung |
 | `core/view.js` | `viewFor(state, playerId)` – was ein Spieler sehen darf |
-| `core/story.js` | Bedingungen, Effekte, Variablen im Text, Abenteuer-Generator |
+| `core/story.js` | Bedingungen, Effekte, Variablen im Text |
 | `core/vision.js` | Sichtlinien und Aufdecken |
 | `core/mapgen.js` | Karten-Generatoren |
 | `data/terrain.js`, `data/systems.js`, `data/tables.js`, `data/iconwords.js`, `data/demo.js` | Gelände, Regelwerke, Tabellen, Suchwörter, Beispielabenteuer |
+| `audio/voice.js`, `audio/voicefx.js` | Sprach-Chat (WebRTC) und Stimmfilter |
+| `ai/ai.js`, `ai/prompts.js`, `ai/service.js` | Brücke zur lokalen KI, Prompts, Warteschlange beim Host |
+| `src-tauri/` | Windows-App (Tauri 2, Rust) mit eingebautem llama.cpp |
 | `net/host.js`, `net/client.js`, `net/peer.js` | Verbindung |
 | `store/db.js`, `store/assets.js` | IndexedDB, Bilder/Töne |
 | `map/engine.js`, `map/textures.js`, `map/effects.js` | Canvas-Karte |
@@ -96,7 +99,7 @@ können nicht durch blockierendes Gelände) · `char.create {char}` (wenn `setti
 `draw.add {scene, draw}` · `draw.del {scene, id}` (Spieler nur eigene) · `vote {choice}` · `init.roll {char}` · `turn.end` · `player.set {name?, color?}`.
 
 Zusätzlich exportiert: `resolver(state, char) → (name) => Zahl` (Feldwerte inkl. calc mit Zyklenschutz), `fieldValue(state, char, field)`,
-`canControl(state, actor, cid)`. Log hält höchstens 300 Einträge, Texte höchstens 4000 Zeichen.
+`canControl(state, actor, cid)`. Log hält höchstens 1500 Einträge, Texte höchstens 4000 Zeichen.
 
 ## core/view.js
 
@@ -108,7 +111,7 @@ Zusätzlich exportiert: `resolver(state, char) → (name) => Zahl` (Feldwerte in
 
 ## core/story.js
 
-`testCond(vars, conds)`, `applyFx(state, fx, ctx)`, `fillVars(text, vars)` (`{name}`), `availableChoices(state, node)`, `generateAdventure({ genre, rng, tables }) → { name, nodes, start, scenes, chars, handouts }`.
+`testCond(vars, conds)`, `applyFx(state, fx, ctx) → { state, events }`, `fillVars(text, vars)` (`{name}`), `availableChoices(state, node)`.
 
 ## core/vision.js
 
@@ -143,3 +146,46 @@ e.ping(x, y, color, name); e.focus(x, y); e.fit(); e.zoom(factor); e.invalidate(
 ## Oberfläche
 
 `ui/common.js`: `html`, Hooks und `Art`, `Icon`, `Modal`, `Field`, `Tabs`, `Menu`, `toast`, `confirmBox`, `promptBox`, `ArtPicker`, `Text` (sicheres Mini-Markdown), `Draft` (Eingabefeld, das erst beim Verlassen/nach 500 ms speichert).
+
+## Windows-App und lokale KI
+
+Eine App, zwei Rollen: Wer hostet, braucht die Windows-App, um die KI zu nutzen. Mitspieler nutzen dieselbe App (oder den Browser) und geben den Raumcode ein.
+Die KI läuft ausschließlich beim Host, ohne Ollama oder andere Fremdprogramme: llama.cpp ist in die App einkompiliert (Crate `llama-cpp-2`), GPU über Vulkan, sonst CPU.
+Modelle (GGUF) werden in der App heruntergeladen. Fünf Stufen; die App liest CPU/RAM/GPU/VRAM/Plattenplatz und empfiehlt eine.
+Frontend-Dateien für Tauri erzeugt `tools/build-web.mjs` nach `dist/`. `app.withGlobalTauri: true`, die JS-Seite nutzt `window.__TAURI__.core.invoke` und `.event.listen`.
+
+### Tauri-Befehle (JS ↔ Rust), alle Felder camelCase
+- `ai_specs()` → `{ os, cpu, cores, ramGb, gpus: [{ name, vramGb, kind }], diskFreeGb, backend: 'vulkan'|'cpu' }`
+- `ai_models()` → `[{ id, name, tier /*1..5*/, sizeGb, minRamGb, minVramGb, ctx, license, desc, downloaded, partialBytes, recommended, fits: 'gpu'|'cpu'|'no' }]`
+- `ai_download({ id })` (kehrt sofort zurück; fortsetzbar), `ai_cancel_download({ id })`, `ai_delete({ id })`
+  Ereignis `ai://download`: `{ id, done, total, speed /*B/s*/, state: 'running'|'done'|'error'|'cancelled', error? }`
+- `ai_load({ id })` → `{ gpuLayers, ctx }`, `ai_unload()`, `ai_status()` → `{ loaded: id|null, busy, backend }`
+- `ai_generate({ req: { id, messages: [{ role: 'system'|'user'|'assistant', content }], maxTokens, temperature } })` → ganzer Text.
+  Ereignis `ai://token`: `{ id, text }`. `ai_stop({ id })` bricht ab. Eine Anfrage zur Zeit.
+
+### Was die KI tut
+Schreibhilfe für die Spielleitung (Szenen, Entscheidungen, Beschreibungen), Zusammenfassung „Was bisher geschah“, Figuren-Ensembles mit
+eigenen Persönlichkeiten erzeugen und NPCs sprechen lassen. Ein NPC-Prompt enthält nur `ai.persona`, `ai.knows`, `ai.goal`, `ai.memory`
+der Figur und öffentlich Sichtbares – nie GM-Notizen oder Geheimnisse, weil Spieler den NPC sonst ausfragen könnten.
+
+### Zusätze im Zustand
+```js
+settings.npcChat: true                         // Spieler dürfen mit KI-Figuren reden
+chars[cid].ai: null | { on, persona, knows, goal, memory }   // nur GM; Spieler sehen stattdessen talk: true
+journal: { [id]: { id, n, at, title, text, until /*log.n*/, shared } }   // Zusammenfassungen; Spieler sehen nur shared
+vc: { [pid|'gm']: { peer, muted } }            // wer im Sprach-Chat ist
+voiceFx: { [pid|'gm']: effectId }              // von der GM gesetzt
+system.conditions[].voice?: effectId           // Zustand verzaubert die Stimme automatisch (z. B. „Verhext“)
+```
+Aktionen: `npc.say { char, text, private? }` (Spieler nur bei `settings.npcChat`, Figur `shared` und `ai.on`) → Chat-Eintrag mit `toNpc: cid` und Ereignis
+`{ to: 'gm', t: 'npc', char, from, n }`; `npc.reply { char, text, to? }` (nur GM) → Chat-Eintrag mit `as: cid` und dem Namen der Figur.
+`voice.set { peer, muted }` / `voice.leave` (jeder für sich; bei der GM Schlüssel `'gm'`), `voice.fx { id, effect }` (nur GM, `''` entfernt).
+`core/state.js` exportiert `voiceEffectFor(state, id)`: `voiceFx[id]`, sonst `voice` des ersten passenden Zustands auf einer Figur dieses Spielers in der aktiven Szene, sonst `''`.
+In `viewFor` ist `voiceFx` bereits dieser wirksame Wert für alle. Das Log hält höchstens 1500 Einträge (statt 300).
+
+### Sprach-Chat
+`audio/voicefx.js`: `VOICE_FX: [{ id, name, icon, desc }]` mit `hex` (verhext), `demon`, `fairy`, `ghost`, `robot`, `giant`, `water`, `radio`, `cave`, `silence`;
+`createVoiceChain(ctx, sourceNode, effectId) → { output: AudioNode, stop() }` (effectId `''` = unverändert).
+`audio/voice.js`: `new VoiceChat({ makePeer, onLocalPeer(peerId), onSpeaking(Set<id>), onError(text) })` mit `join()`, `leave()`, `setMuted(b)`, `setDeafened(b)`,
+`update({ vc, voiceFx, me /*pid|'gm'*/ })`. WebRTC-Mesh: Jeder ruft jeden an (eine Seite ruft, die mit der kleineren Peer-ID). Filter wirken beim **Empfänger**,
+damit niemand seine Verzauberung abschalten kann.
