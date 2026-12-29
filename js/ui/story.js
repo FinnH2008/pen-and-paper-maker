@@ -49,7 +49,7 @@ export function Overlay() {
   const min = closed === card.id;
   return html`<section class=${cx('story-card frame', min && 'min')} aria-label="Story-Karte">
     <header><${Icon} name=${KINDS[card.kind]?.icon || 'scroll-unfurled'}/><h3>${card.title}</h3>
-      <${Btn} small title=${min ? 'Story-Karte aufklappen' : 'Story-Karte einklappen'} aria-expanded=${String(!min)} onClick=${() => setClosed(min ? '' : card.id)}>${min ? 'Lesen' : 'Karte zeigen'}<//></header>
+      <${Btn} small title=${min ? 'Story-Karte aufklappen' : 'Story-Karte einklappen'} aria-expanded=${String(!min)} onClick=${() => setClosed(min ? '' : card.id)}>${min ? 'Lesen' : 'Einklappen'}<//></header>
     ${!min && html`<${CardBody} card=${card}/>`}
   </section>`;
 }
