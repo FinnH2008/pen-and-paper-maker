@@ -51,3 +51,4 @@
 - Schnellstart bei der Charaktererstellung.
 - Zu jedem Abschnitt eines (KI-)Abenteuers direkt die passende Szene erstellen lassen.
 - NPC-Gespräche: Ortskontext, zusammenhängende Antworten, Stimme passend zum Geschlecht.
+- NPCs lösen Aktionen aus (z. B. Quest erteilen); E4B stärker ausnutzen (Antwortzeit ist gut).
