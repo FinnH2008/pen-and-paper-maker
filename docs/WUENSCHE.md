@@ -9,3 +9,12 @@
 - Zeichen-Reiter: selbst zeichnen (oder zeichnen lassen) und die Zeichnung danach aufs Spielbrett legen.
 - Außerdem aus den Etappen: Kampf, Story-Editor, Handouts, Journal, Sprach-Chat, Verhexen, Soundboard.
 - Design: Wow-Faktor, durchanimiert, eigene Rahmen und Grafiken.
+
+## Figuren (30.12.)
+- Auch die Spielleitung darf eine eigene Spielfigur anlegen und spielen.
+- Geführte Charaktererstellung in Schritten/Reitern: auswählen oder selbst eintragen.
+- Klassen zur Wahl (auch eigene), mit Startwerten, Ausrüstung, Fähigkeiten.
+- Ausführlicher, schöner 2D-Avatar, der sich mit den Einstellungen ändert (Körper, Gesicht, Haare, Kleidung, Rüstung, Waffen …). Avatar auch als Figurenbild auf der Karte.
+- Zaubersprüche prozedural: Wirkung, Element, Stärke, Reichweite, Fläche, Dauer, Kosten selbst zusammenstellen; Effekt sichtbar animiert auf der Karte.
+- Darüber hinaus frei interpretieren: ausführlich, spaßig, möglichst keine Grenzen für Kreativität.
+- KI baut Szenen nur aus vorhandenen Bausteinen (keine Bildgenerierung).
