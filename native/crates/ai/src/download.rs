@@ -5,7 +5,7 @@ use crate::hardware;
 use reqwest::{header, Client, StatusCode};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Write, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
@@ -211,7 +211,10 @@ fn open_part(path: &Path, cancel: &watch::Receiver<bool>) -> io::Result<(File, S
             done += n as u64;
         }
     }
-    Ok((OpenOptions::new().create(true).append(true).open(path)?, hash, done))
+    // Nicht im Anhänge-Modus: Windows verweigert dort sync_all und set_len mit „Zugriff verweigert“ (Fehler 5).
+    let mut file = OpenOptions::new().create(true).write(true).truncate(false).open(path)?;
+    file.seek(SeekFrom::Start(done))?;
+    Ok((file, hash, done))
 }
 
 enum Attempt {
@@ -269,6 +272,7 @@ impl Transfer<'_> {
             // Der Server kann nicht fortsetzen: von vorn
             StatusCode::OK => {
                 self.file.set_len(0).map_err(Attempt::Disk)?;
+                self.file.rewind().map_err(Attempt::Disk)?;
                 self.hash = Sha256::new();
                 self.done = 0;
             }
