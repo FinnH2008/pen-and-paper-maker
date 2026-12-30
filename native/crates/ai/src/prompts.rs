@@ -6,6 +6,7 @@
 
 mod adventure;
 mod create;
+mod deeds;
 mod lines;
 mod memory;
 mod parse;
@@ -14,8 +15,9 @@ pub use adventure::{
     node_messages, outline_messages, parse_node, parse_outline, write_adventure, Adventure, AdventureRequest, CheckDraft,
     ChoiceDraft, HandoutDraft, NodeDraft, Plan, MAX_NODES, MIN_NODES,
 };
+pub use deeds::{deed_messages, parse_deeds, DeedMenu, RawDeed};
 pub use create::{create_npc_messages, parse_npc_creation, pick_voice, NpcCreation, VoiceChoice, VOICE_FILTERS};
-pub use memory::{remembering_messages, Line, NpcMemory, NpcProfile, Said, Thread};
+pub use memory::{remembering_messages, Line, NpcMemory, NpcProfile, Said, Thread, STRANGER};
 pub use parse::{json_objects, parse_ensemble, parse_story, NpcDraft, StoryDraft};
 pub use scene::{
     parse_scene_beings, parse_scene_place, scene_being_messages, scene_place_messages, write_scene, ChestSpec, ItemSpec,
@@ -386,24 +388,41 @@ pattern!(QUOTED, r#"(?s)^["„“»«](.*)["“”«»]$"#);
 pattern!(ACTIONS, r"\*[^*\n]*\*|\([^)\n]*\)|\[[^\]\n]*\]");
 pattern!(SYMBOLS, r"[\p{Extended_Pictographic}\x{FE0F}\x{200D}#_`>|~*]");
 pattern!(MARK_GAP, r" ([.,!?…])");
+pattern!(STAGE, r"\*[^*\n]*\*|\([^)\n]*\)|\[[^\]\n]*\]");
+pattern!(SAYS, r"(?im)^\W*(REDE|SAGT|ANTWORT)\W*:\**[ \t]*");
+pattern!(THOUGHT, r"(?i)^\W*(GEDANKE|ÜBERLEGUNG)\W*:");
 
 /// Ohne Denk-Blöcke und Steuerzeichen
 pub fn clean_text(text: &str) -> String {
     CONTROL.replace_all(&THINK.replace_all(text, ""), "").trim().to_string()
 }
 
-/// Räumt eine Antwort auf: Namensvorsatz, Anführungszeichen, fremde Zeilen, halbe Sätze.
+/// Aus „GEDANKE: …\nREDE: …“ nur das Gesagte
+fn spoken_part(s: &str) -> String {
+    if let Some(found) = SAYS.find_iter(s).last() {
+        return s[found.end()..].to_string();
+    }
+    s.lines().filter(|l| !THOUGHT.is_match(l)).collect::<Vec<_>>().join("\n")
+}
+
+/// Räumt eine Antwort auf: Namensvorsatz, Regieanweisungen, Anführungszeichen, fremde Zeilen, halbe Sätze.
+/// `others`: Namen, für die die Figur nicht sprechen darf.
 pub fn clean_reply(text: &str, name: &str, others: &[&str]) -> String {
-    let mut s = clean_text(text);
-    if !name.is_empty() {
-        let prefix = regex(&format!(r"(?i)^\**\s*{}\s*\**\s*:\s*\**\s*", regex::escape(name)));
+    let mut s = spoken_part(&clean_text(text)).trim().to_string();
+    let first = name.split_whitespace().next().unwrap_or_default();
+    for who in [name, first, "Ich"].into_iter().filter(|n| !n.is_empty()) {
+        let prefix = regex(&format!(r"(?i)^\**\s*{}\s*(\([^)\n]*\))?\s*\**\s*:\s*\**\s*", regex::escape(who)));
         s = prefix.replace(&s, "").into_owned();
     }
-    for other in others.iter().filter(|n| !n.is_empty()) {
-        let line = regex(&format!(r"(?i)\n\s*\**{}\**\s*:", regex::escape(other)));
+    for other in others.iter().copied().chain(["Spielleitung", "Fremder", "GEDANKE"]).filter(|n| !n.is_empty() && *n != name) {
+        let line = regex(&format!(r"(?i)(^|\n)\s*\**{}\**\s*:", regex::escape(other)));
         if let Some(found) = line.find(&s) {
             s.truncate(found.start());
         }
+    }
+    let said = STAGE.replace_all(&s, " ");
+    if said.chars().any(char::is_alphabetic) {
+        s = said.split(' ').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
     }
     let mut s = s.trim().to_string();
     if let Some(inner) = QUOTED.captures(&s).and_then(|c| c.get(1)) {

@@ -1,6 +1,8 @@
 //! Reiter „Story“ (Spielleitung): Abschnitte, Entscheidungen. Aktionen `story.*`.
 use super::ki::{area, para};
+use super::story_szenen::Builder;
 use super::Shell;
+use crate::ki::story_scenes::story_order;
 use crate::design::{self as widgets, btn};
 use crate::session::Session;
 use crate::theme::{self, body, bold};
@@ -8,7 +10,6 @@ use egui::{RichText, Ui};
 use pnp_core::util::uid;
 use pnp_core::{Choice, Node};
 use serde_json::{json, Value};
-use std::collections::HashSet;
 
 const KINDS: [(&str, &str); 5] = [("scene", "Szene"), ("choice", "Wahl"), ("fight", "Kampf"), ("secret", "Geheimnis"), ("end", "Ende")];
 
@@ -17,29 +18,8 @@ pub struct Story {
     /// bearbeiteter Abschnitt (Arbeitskopie bis „Speichern“)
     edit: Option<Node>,
     sure: Option<String>,
-    /// Die KI soll eine Karte bauen (der Tisch wechselt in den KI-Reiter).
-    pub wish: Option<String>,
-}
-
-/// Vom Anfang aus den Entscheidungen nach; was nicht erreichbar ist, kommt am Ende.
-fn nodes_in_order(s: &Session) -> Vec<&Node> {
-    let story = &s.state.story;
-    let mut list: Vec<&Node> = story.nodes.get(&story.start).into_iter().collect();
-    let mut seen: HashSet<&str> = list.iter().map(|n| n.id.as_str()).collect();
-    let mut at = 0;
-    while let Some(n) = list.get(at).copied() {
-        let next = n.choices.iter().flat_map(|c| std::iter::once(&c.to).chain(c.check.as_ref().map(|k| &k.fail)));
-        for id in next {
-            if let Some(n) = story.nodes.get(id).filter(|n| seen.insert(n.id.as_str())) {
-                list.push(n);
-            }
-        }
-        at += 1;
-    }
-    let mut rest: Vec<&Node> = story.nodes.values().filter(|n| !seen.contains(n.id.as_str())).collect();
-    rest.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
-    list.extend(rest);
-    list
+    /// Szenen zu den Abschnitten
+    pub builder: Builder,
 }
 
 /// Zweiter Klick bestätigt.
@@ -112,10 +92,11 @@ impl Story {
 
     fn list(&mut self, ui: &mut Ui, shell: &mut Shell, s: &Session, out: &mut Vec<Value>) {
         widgets::section(ui, "Abschnitte");
+        self.builder.header(ui, shell, s);
         if s.state.story.nodes.is_empty() {
             widgets::hint(ui, "Noch keine Story. Leg selbst Abschnitte an oder lass dir im Reiter „KI“ ein Abenteuer schreiben.");
         }
-        for n in nodes_in_order(s) {
+        for n in story_order(&s.state) {
             let here = s.state.story.current == n.id;
             widgets::card(ui, &n.id, theme::BRASS, here, |ui| {
                 let kind = KINDS.iter().find(|k| k.0 == n.kind).map_or("Szene", |k| k.1);
@@ -130,15 +111,11 @@ impl Story {
                     if btn("Bearbeiten").small().show(ui, &mut shell.art).clicked() {
                         self.edit = Some(n.clone());
                     }
-                    if let Some(place) = n.extra.get("place").and_then(Value::as_str) {
-                        if btn("Karte bauen").icon("treasure-map").small().tip(place).show(ui, &mut shell.art).clicked() {
-                            self.wish = Some(format!("{}: {place}", n.title));
-                        }
-                    }
                     if delete(ui, shell, &mut self.sure, &n.id) {
                         out.push(json!({ "type": "del", "path": ["story", "nodes", n.id] }));
                     }
                 });
+                self.builder.section(ui, shell, s, n, out);
             });
         }
         if btn("Neuer Abschnitt").icon("open-book").wide().show(ui, &mut shell.art).clicked() {
@@ -185,7 +162,7 @@ impl Story {
         });
         widgets::section(ui, "Entscheidungen");
         let own = node.id.clone();
-        let targets: Vec<(String, String)> = nodes_in_order(s).iter().filter(|n| n.id != own).map(|n| (n.id.clone(), n.title.clone())).collect();
+        let targets: Vec<(String, String)> = story_order(&s.state).iter().filter(|n| n.id != own).map(|n| (n.id.clone(), n.title.clone())).collect();
         let target = |ui: &mut Ui, id: &str, value: &mut String| {
             let name = targets.iter().find(|t| t.0 == *value).map_or("bleibt hier", |t| t.1.as_str());
             widgets::combo(ui, id, 210.0, name, |ui| {

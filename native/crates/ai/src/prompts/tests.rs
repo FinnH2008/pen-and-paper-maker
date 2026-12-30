@@ -139,6 +139,8 @@ fn cleans_replies() {
     assert_eq!(clean_reply("<think>hm</think>**Wirtin:** „Setz dich.“", "Wirtin", &[]), "Setz dich.");
     assert_eq!(clean_reply("Na gut.\nAda: danke", "Wirtin", &["Ada"]), "Na gut.");
     assert_eq!(clean_reply("Komm nur herein. Und dann", "W", &[]), "Komm nur herein.");
+    assert_eq!(clean_reply("GEDANKE: er will helfen\nREDE: *nickt* Zum Brunnen. (leise) Schnell!", "Alte Marta", &[]), "Zum Brunnen. Schnell!");
+    assert_eq!(clean_reply("Alte: Ja.\nSpielleitung: Und dann?", "Alte Marta", &["Theron"]), "Ja.");
     assert_eq!(spoken_text("*lacht* Ha! (leise) Komm 🍺 ."), "Ha! Komm.");
     assert_eq!(clean_memory("Neues Gedächtnis: - Bier"), "- Bier");
     assert_eq!(clip("eins zwei drei vier", 12), "eins zwei…");

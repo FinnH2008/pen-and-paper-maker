@@ -109,6 +109,15 @@ Aufnahmen als Blob (`session.rs`), die Stimme der Figur geht als Blob zurück, d
 `draft.rs` macht aus KI-Entwürfen Aktionen. `ui/gespraech.rs` Gesprächsfenster, `ui/erzaehlt.rs` Story-Karte und
 Handzettel der Mitspieler. Ganzer Weg mit echten Modellen: `ki/echt.rs` (`--ignored`).
 
+## Szenen zu Story-Abschnitten
+
+`ui/story_szenen.rs` (Knöpfe, Vorschau, „Alle Szenen erstellen“, `tick` in jedem Bild) und `ki/story_scenes.rs` (ohne
+Modell prüfbar). `fit` richtet jeden Entwurf – vom Modell oder aus Stichworten (`from_keywords`) – an der Eingabe aus:
+genannter Ort, Gegner und Boss kommen vor (Boss am fernsten Ende), Kisten nur mit Pool-Items, Gegner mit Werten aus
+dem Bestiarium und auf die Gruppe zugeschnitten. `accept` verknüpft Abschnitt und Szene, ordnet sie im Atlas in
+Story-Reihenfolge und legt Wege an, ohne die Szene zu aktivieren. Neue Figuren tragen `ort` (Szene): `view_for` zeigt
+sie erst, wenn die Gruppe dort war. Im KI-Reiter zählt die eigene Eingabe; Story nur mit „Bezug zur Story“.
+
 ## Flüssig bleiben
 
 - Dauerbewegung ruft `design::keep_moving(ctx)` auf (Bildschirmtakt), nie `request_repaint_after(33)`: das ruckelt.

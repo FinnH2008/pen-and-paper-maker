@@ -76,7 +76,7 @@ fn echte_modelle() {
     let heard = t.s.state.log.values().rfind(|e| e.to_npc == cid).unwrap().text.clone();
     println!("erkannt: {heard}\nAntwort: {:?}", t.replies(cid).last());
 
-    t.ki.start(Kind::Scene, Job::Scene { wish: "ein Keller mit Fässern, einer verschlossenen Truhe und Ratten".into(), context: draft::context(&t.s.state), taken: Vec::new() });
+    t.ki.start(Kind::Scene, Job::Scene { wish: "ein Keller mit Fässern, einer verschlossenen Truhe und Ratten".into(), context: draft::context(&t.s.state), must: None, taken: Vec::new() });
     t.until("Szene", |t| t.ki.work.busy.is_none());
     let scene = t.ki.work.scene.take().unwrap_or_else(|| panic!("{:?}", t.ki.work.error));
     println!("{scene:#?}");
@@ -98,4 +98,74 @@ fn echte_modelle() {
     t.ki.start(Kind::Chronicle, Job::Chronicle { lines, previous: String::new() });
     t.until("Rückblick", |t| t.ki.work.busy.is_none());
     println!("{:?}", t.ki.work.chronicle);
+}
+
+/// Je Abschnitt eine Szene vom Modell, übernommen und verbunden.
+#[test]
+#[ignore]
+fn echte_szenen() {
+    let dir = PathBuf::from(std::env::var("PNP_KI_MODELLE").expect("PNP_KI_MODELLE"));
+    let mut s = Session::host(pnp_core::data::demo_campaign(), "", None, Mode::Loopback, Arc::new(|| {})).unwrap();
+    let story = [("Ankunft", "ein Dorf am Rand des Moors"), ("Der Weg zum Sumpf", "ein Pfad durch den Sumpf")];
+    for (i, (title, place)) in story.iter().enumerate() {
+        let id = format!("n{i}");
+        let next = if i == 0 { json!([{ "id": "o1", "text": "weiter", "to": "n1" }]) } else { json!([]) };
+        let text = if i == 0 { "Die Glocke läutet nachts. Die Leute flüstern vom Fluch des Moors." } else { "Zwischen Schilf und Nebel führt ein schmaler Steg ins Moor. Etwas beobachtet euch." };
+        s.dispatch(json!({ "type": "set", "path": ["story", "nodes", id], "value": { "id": id, "title": title, "text": text, "place": place, "choices": next } }));
+    }
+    s.dispatch(json!({ "type": "set", "path": ["story", "start"], "value": "n0" }));
+    let mut t = Table { ki: Ki::new(dir, Arc::new(|| {})), s, audio: Audio::headless(), toasts: Toasts::default() };
+    t.ki.look();
+    t.until("Info", |t| !t.ki.info.models.is_empty());
+    t.ki.load("gemma4-e2b", 8192);
+    t.until("Laden", |t| t.ki.info.loaded.is_some() && t.ki.loading.is_none());
+
+    for (i, id) in ["n0", "n1"].iter().enumerate() {
+        let node = t.s.state.story.nodes[*id].clone();
+        let must = story_scenes::Brief::node(&node).texts.iter().find_map(|x| story_scenes::place_of(x)).map(|(k, v)| (k.to_string(), v.to_string()));
+        let job = Job::Scene { wish: story_scenes::section_wish(&t.s.state, &node), context: story_scenes::plain_context(&t.s.state), must, taken: draft::taken_voices(&t.s.state) };
+        t.ki.start(Kind::StoryScene, job);
+        t.until("Abschnitt", |t| t.ki.work.busy.is_none());
+        let d = t.ki.work.story_scene.take().unwrap_or_else(|| panic!("{:?}", t.ki.work.error));
+        let d = story_scenes::section_draft(&t.s.state, &node, Some(d), 100 + i as u32);
+        show(&d);
+        let (_, actions) = story_scenes::accept(&t.s.state, id, &d).unwrap();
+        for a in actions {
+            t.s.dispatch(a);
+        }
+    }
+    let st = &t.s.state;
+    let built: Vec<&str> = ["n0", "n1"].iter().map(|id| st.scenes[&st.story.nodes[*id].scene].name.as_str()).collect();
+    println!("Szenen: {built:?}, Wege: {}", st.world.exits.len());
+}
+
+/// Die Eingabe des Nutzers: ohne Vorgabe mit Story im Hintergrund und so, wie die App fragt.
+#[test]
+#[ignore]
+fn echte_drachenhoehle() {
+    let dir = PathBuf::from(std::env::var("PNP_KI_MODELLE").expect("PNP_KI_MODELLE"));
+    let s = Session::host(pnp_core::data::demo_campaign(), "", None, Mode::Loopback, Arc::new(|| {})).unwrap();
+    let mut t = Table { ki: Ki::new(dir, Arc::new(|| {})), s, audio: Audio::headless(), toasts: Toasts::default() };
+    t.ki.look();
+    t.until("Info", |t| !t.ki.info.models.is_empty());
+    t.ki.load("gemma4-e2b", 8192);
+    t.until("Laden", |t| t.ki.info.loaded.is_some() && t.ki.loading.is_none());
+
+    let wish = "eine alte Höhle mit Drachen am Ende als Boss";
+    let context = format!("{}\nAktuelle Story-Szene: Der Weg zum Sumpf. Zwischen Schilf und Nebel führt ein Steg ins Moor.", story_scenes::plain_context(&t.s.state));
+    for (label, must, context) in [("ohne Vorgabe, mit Story", None, context), ("wie in der App", Some(("cave".to_string(), "natural".to_string())), story_scenes::plain_context(&t.s.state))] {
+        t.ki.start(Kind::Scene, Job::Scene { wish: wish.into(), context, must, taken: Vec::new() });
+        t.until(label, |t| t.ki.work.busy.is_none());
+        let mut d = t.ki.work.scene.take().unwrap_or_else(|| panic!("{:?}", t.ki.work.error));
+        println!("Modell roh: {} ({}/{}) – {}; Monster {:?}", d.name, d.kind, d.theme, d.description, d.monsters.iter().map(|m| (&m.name, m.count)).collect::<Vec<_>>());
+        story_scenes::fit(&mut d, &story_scenes::Brief::wish(wish), &t.s.state, 7);
+        show(&d);
+        assert!(d.kind == "cave" && d.beasts.iter().any(|b| b.boss && b.id == "jungdrache"));
+    }
+}
+
+fn show(d: &SceneDraft) {
+    println!("→ {} ({}/{}, {}) {}", d.name, d.kind, d.theme, d.amb, d.description);
+    println!("  Gegner: {:?}\n  Kisten: {:?}", d.beasts.iter().map(draft::beast_text).collect::<Vec<_>>(), d.chests.iter().map(|c| &c.items).collect::<Vec<_>>());
+    println!("  Figuren: {:?}, Händler: {}, Fallen: {}, Objekte: {}", d.npcs.iter().map(|n| (&n.name, &n.voice)).collect::<Vec<_>>(), d.market, d.traps.len(), d.objects.len());
 }

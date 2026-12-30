@@ -67,6 +67,13 @@ fn sees(scene: &Scene, t: &Token) -> bool {
     !t.hidden && (scene.fog.mode == "off" || crate::vision::cell(&scene.fog.rows, x, y) == Some('1'))
 }
 
+/// Figuren, die für eine vorbereitete Szene angelegt wurden (`ort`), kennt die Gruppe erst, wenn sie dort war.
+fn veiled(state: &Campaign, ch: &Char) -> bool {
+    let Some(sid) = ch.extra.get("ort").and_then(|v| v.as_str()) else { return false };
+    let here = || state.scenes.get(&state.scene).is_some_and(|s| s.tokens.values().any(|t| t.char == ch.id && !t.hidden));
+    state.scenes.contains_key(sid) && sid != state.scene && state.world.visited.get(sid) != Some(&true) && !here()
+}
+
 fn char_view(state: &Campaign, ch: &Char, mine: bool) -> Option<Char> {
     let talk = ch.shared && ch.ai.as_ref().is_some_and(|a| a.on);
     if mine {
@@ -75,7 +82,7 @@ fn char_view(state: &Campaign, ch: &Char, mine: bool) -> Option<Char> {
         let items = ch.items.iter().map(|(k, i)| (k.clone(), i.without_secrets())).collect();
         return Some(Char { gm: String::new(), ai: None, extra, items, talk, partial: false, ..ch.clone() });
     }
-    if ch.kind != "pc" && !ch.shared {
+    if ch.kind != "pc" && (!ch.shared || veiled(state, ch)) {
         return None;
     }
     let bars = state.system.fields.iter().filter(|f| ch.kind == "pc" && f.kind == "bar").filter_map(|f| ch.values.get(&f.id).map(|v| (f.id.clone(), v.clone())));

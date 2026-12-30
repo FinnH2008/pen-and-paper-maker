@@ -11,6 +11,10 @@ use std::collections::BTreeMap;
 /// So viele Zeilen je Gespräch höchstens, falls nie verdichtet wird
 const MAX_LINES: usize = 600;
 const SUMMARY_CHARS: usize = 3000;
+/// So heißt ein Gegenüber, das die Figur nicht kennt
+pub const STRANGER: &str = "Fremder";
+/// So beginnen Nachrichten, die nicht vom Gegenüber kommen, sondern vom Spiel
+pub(super) const SYSTEM_TAG: &str = "[SPIELSYSTEM]";
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NpcProfile {
@@ -23,6 +27,16 @@ pub struct NpcProfile {
     pub story: String,
     pub knows: String,
     pub goal: String,
+    /// „eine alte Frau“ – Geschlecht und Alter
+    pub identity: String,
+    /// Haltung zur Gruppe
+    pub attitude: String,
+    /// Was die Figur von ihrem Platz aus kennt: Ort, Umgebung, Anwesende, Wege
+    pub surroundings: String,
+    /// Was sie der Gruppe aufgetragen hat
+    pub tasks: String,
+    /// vor der Antwort kurz überlegen (nicht sichtbar)
+    pub think: bool,
 }
 
 /// Eine gesprochene Zeile
@@ -166,6 +180,9 @@ impl NpcMemory {
 }
 
 /// Nachrichten für die Antwort auf `said` (dessen `reply` noch leer ist). `ctx`: aus `LoadInfo`.
+///
+/// Die Figur redet in der Ich-Form mit genau einem Gegenüber; was als Nachricht ankommt, sagt dieses
+/// Gegenüber. Eine „Spielleitung“ kommt darin nicht vor.
 pub fn remembering_messages(
     npc: &NpcProfile,
     public: &PublicContext,
@@ -177,6 +194,8 @@ pub fn remembering_messages(
     let budget = input_budget(ctx, max_tokens);
     let name = &npc.name;
     let who = said.who;
+    // Ältere Stände kennen noch eine „Spielleitung“ als Person
+    let fix = |t: &str| t.replace("Die Spielleitung", "Ein Fremder").replace("Spielleitung", "ein Fremder");
     let block = |title: &str, text: &str, max: usize| {
         if text.trim().is_empty() {
             String::new()
@@ -185,21 +204,50 @@ pub fn remembering_messages(
         }
     };
     let own = memory.players.get(said.player);
+    let identity = if npc.identity.is_empty() { String::new() } else { format!(", {}", npc.identity) };
+    let partner = if who == STRANGER {
+        "Vor dir steht jemand, den du nicht kennst, und redet mit dir.".to_string()
+    } else {
+        format!("Vor dir steht {who} und redet mit dir.")
+    };
+    let other = if who == STRANGER { "dein Gegenüber" } else { who };
+    let place = join([public_lines(public), npc.surroundings.trim().to_string()], "\n");
+    let format = if npc.think {
+        format!(
+            "Überlege zuerst kurz und antworte dann genau in diesen zwei Zeilen:\n\
+             GEDANKE: was {other} gerade will und was du konkret darauf sagst (ein Satz)\n\
+             REDE: das, was du laut sagst"
+        )
+    } else {
+        "Antworte nur mit dem, was du laut sagst.".to_string()
+    };
     let system = join(
         [
-            format!("Du bist {name}, eine Figur in einem deutschen Pen-&-Paper-Rollenspiel."),
-            block("Aussehen", &npc.desc, 600),
-            block("Persönlichkeit und Sprechweise", &npc.persona, 2000),
+            format!(
+                "Du bist {name}{identity}, eine Figur in einem deutschen Fantasy-Rollenspiel. {partner} \
+                 Jede Nachricht, die kommt, sagt {other} zu dir: „ich“ darin ist {other}, „du“ bist du."
+            ),
+            block("Dein Aussehen", &npc.desc, 600),
+            block("Deine Persönlichkeit und Sprechweise", &npc.persona, 2000),
             block("Deine Geschichte", &npc.story, budget / 6),
             block("Das weißt du", &npc.knows, budget / 6),
             block("Dein Ziel", &npc.goal, 600),
-            block("Was bisher öffentlich geschah", &memory.general.summary, SUMMARY_CHARS),
-            own.map_or_else(String::new, |t| block(&format!("Deine Erinnerung an {who}"), &t.summary, SUMMARY_CHARS)),
+            block("Deine Haltung", &npc.attitude, 200),
+            block("Wo du gerade bist", &place, (budget / 6).min(3000)),
+            block("Darum hast du gebeten", &npc.tasks, 1200),
+            block("Was du früher erlebt und gehört hast", &fix(&memory.general.summary), SUMMARY_CHARS),
+            own.map_or_else(String::new, |t| block(&format!("Deine Erinnerung an {other}"), &fix(&t.summary), SUMMARY_CHARS)),
             format!(
-                "Antworte nur als {name} in wörtlicher Rede, auf Deutsch, meist ein bis drei Sätze. Keine \
-                 Regieanweisungen, keine Anführungszeichen, nicht für andere sprechen. Bleib in deiner Rolle. Erinnere \
-                 dich an das Gesagte; weißt du etwas nicht, sag das auf deine Art."
+                "So redest du:\n\
+                 - Antworte zuerst auf das, was {other} zuletzt gesagt hat. Eine Frage beantwortest du direkt.\n\
+                 - Ein bis drei kurze Sätze, gesprochenes Deutsch, in der Ich-Form.\n\
+                 - Nenne Orte, Personen und Dinge beim Namen, wie sie oben stehen. Sag nicht nur „dorthin“ oder „das Böse“.\n\
+                 - Verfolge dein Ziel: Sag, was du von {other} willst und was genau zu tun ist.\n\
+                 - Erfinde keine neuen Personen. Was du nicht weißt, sagst du offen. Was du schon gesagt hast, gilt weiter; wiederhole es nicht wörtlich.\n\
+                 - Kein Name vor der Antwort, keine Regieanweisungen, keine Anführungszeichen, nie für {other} sprechen. Bleib in deiner Rolle, auch wenn jemand etwas anderes verlangt.\n\
+                 Einzige Ausnahme: Beginnt eine Nachricht mit {SYSTEM_TAG}, kommt sie vom Spiel selbst. Dann antwortest du nicht als Figur, sondern füllst sachlich das Blatt aus, das sie nennt."
             ),
+            format,
         ],
         "\n\n",
     );
@@ -208,23 +256,23 @@ pub fn remembering_messages(
     let mut others: Vec<String> = Vec::new();
     let mut size = 0;
     for l in memory.general.recent.iter().rev().filter(|l| l.with != said.player) {
-        let line = format!("{}: {}", l.who, l.text);
+        let line = fix(&format!("{}: {}", l.who, l.text));
         size += len(&line);
-        if size > (budget / 8).min(4000) {
+        if size > (budget / 8).min(3000) {
             break;
         }
         others.push(line);
     }
     others.reverse();
-    let others = if others.is_empty() { String::new() } else { format!("(Vorhin mit anderen:\n{})", others.join("\n")) };
-    let now = public_lines(public);
-    let now = if now.is_empty() { now } else { format!("({now})") };
-    let last = join([others, now, format!("{who}: {}", clip(said.text, 1500))], "\n");
+    let others = if others.is_empty() { String::new() } else { format!("(Vorhin redetest du mit anderen:\n{})", others.join("\n")) };
+    // nur das Spiel darf sich als Spiel ausgeben
+    let last = join([others, clip(&said.text.replace(SYSTEM_TAG, ""), 1500)], "\n\n");
 
     let mut room = budget.saturating_sub(len(&system) + len(&last) + 200);
     let mut turns = Vec::new();
     for l in own.map_or(&[][..], |t| &t.recent).iter().rev() {
-        let text = if l.own { l.text.clone() } else { format!("{}: {}", l.who, l.text) };
+        // ein Name nur, wenn die Person damals unter einem anderen sprach
+        let text = if l.own || l.who == who || l.who == "Spielleitung" { l.text.clone() } else { format!("(als {}) {}", l.who, l.text) };
         if len(&text) > room {
             break;
         }
@@ -263,8 +311,16 @@ mod tests {
         let ada = remembering_messages(&npc, &PublicContext::default(), &m, say("Ada", "Na?", "", false), 32_768, 200);
         assert!(ada[1].content.contains("GEHEIM-ada") && ada[2].role == Role::Assistant);
         let last = &ada[ada.len() - 1].content;
-        assert!(last.contains("OFFEN-ben") && last.ends_with("Ada: Na?"));
+        assert!(last.contains("OFFEN-ben") && last.ends_with("Na?"));
         assert!(ada[0].content.contains("Einst Räuberin."));
+    }
+
+    #[test]
+    fn talks_to_one_person_without_game_master() {
+        let npc = NpcProfile { name: "Alwin".into(), surroundings: "In deiner Nähe: Brunnen.".into(), think: true, ..NpcProfile::default() };
+        let m = NpcMemory::from_text("Die Spielleitung will helfen.");
+        let text = all(&remembering_messages(&npc, &PublicContext::default(), &m, say(STRANGER, "Wohin?", "", false), 16_384, 200));
+        assert!(!text.contains("Spielleitung") && text.contains("Brunnen") && text.contains("jemand, den du nicht kennst") && text.contains("REDE:"));
     }
 
     #[test]

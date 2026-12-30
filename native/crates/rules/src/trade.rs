@@ -37,6 +37,60 @@ pub(crate) fn set_silver(ch: &mut Char, value: u32) {
     });
 }
 
+/// Taschengeld einer Figur ohne Bogen und Laden – mehr kann sie nie verschenken.
+const POCKET: u32 = 20;
+const PURSE: &str = "purse";
+
+/// So viel Silber hat eine Figur wirklich: Ladenkasse, Bogen oder ihr kleiner Beutel.
+pub fn purse(state: &Campaign, npc: &str) -> u32 {
+    if let Some(s) = pnp_core::shop::get(state, npc) {
+        return s.cash;
+    }
+    state.chars.get(npc).map_or(0, |c| {
+        if c.sheet.is_empty() {
+            c.extra.get(PURSE).and_then(Value::as_u64).map_or(POCKET, |v| u32::try_from(v).unwrap_or(u32::MAX))
+        } else {
+            silver(c)
+        }
+    })
+}
+
+fn set_purse(state: &mut Campaign, npc: &str, value: u32) {
+    let mut shops = pnp_core::shop::list(state);
+    if let Some(s) = shops.get_mut(npc) {
+        s.cash = value.min(1_000_000);
+        pnp_core::shop::save(state, &shops);
+    } else if let Some(c) = state.chars.get_mut(npc) {
+        if c.sheet.is_empty() {
+            c.extra.insert(PURSE.into(), value.into());
+        } else {
+            set_silver(c, value);
+        }
+    }
+}
+
+/// `deal.npc {npc, char, silver, give}`: Silber zwischen einer Figur der Spielleitung und einem Helden.
+fn npc_silver(state: &mut Campaign, a: &Value, env: &mut Env) -> R {
+    let (npc, cid) = (text(a, "npc"), text(a, "char"));
+    let Some(amount) = a.get("silver").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()).filter(|v| *v > 0) else { return fail("Das ist kein gültiger Betrag.") };
+    let (Some(from), Some(hero)) = (state.chars.get(npc).filter(|c| c.kind != "pc"), state.chars.get(cid)) else { return fail("Diese Figur gibt es nicht.") };
+    if hero.sheet.is_empty() {
+        return Err(format!("{} hat keinen Bogen für Silber.", hero.name));
+    }
+    let give = a["give"] == true;
+    let (giver, taker) = if give { (from.name.clone(), hero.name.clone()) } else { (hero.name.clone(), from.name.clone()) };
+    let (own, theirs) = (silver(hero), purse(state, npc));
+    let Some(left) = (if give { theirs } else { own }).checked_sub(amount) else { return Err(format!("{giver} hat nicht so viel Silber.")) };
+    let (hero_now, npc_now) = if give { (own.saturating_add(amount), left) } else { (left, theirs.saturating_add(amount)) };
+    if let Some(c) = state.chars.get_mut(cid) {
+        set_silver(c, hero_now);
+    }
+    set_purse(state, npc, npc_now);
+    let show = pnp_core::char_place(state, cid);
+    pnp_core::announce(state, format!("{giver} gibt {amount} Silber an {taker}."), show, false, env.now);
+    Ok(())
+}
+
 /// Gehört die Figur (auch) einem anderen Mitspieler als diesem? Dann muss der zustimmen.
 fn somebody_else(state: &Campaign, cid: &str, pid: &str) -> bool {
     state.chars.get(cid).is_some_and(|c| c.kind == "pc" && c.owners.get(pid) != Some(&true) && c.owners.values().any(|o| *o))
@@ -177,6 +231,13 @@ pub(crate) fn apply(state: &mut Campaign, action: &Value, actor: &Actor, env: &m
     let gm = actor.is_gm();
     let done = |result: Option<Value>| Ok(Applied { events: Vec::new(), result, changed: true });
     match kind {
+        "deal.npc" => {
+            if !gm {
+                return fail("Das darf nur die Spielleitung.");
+            }
+            npc_silver(state, action, env)?;
+            done(None)
+        }
         "item.give" => {
             let (from, to) = (text(action, "from").to_string(), text(action, "to").to_string());
             if !gm && somebody_else(state, &to, &pid) {

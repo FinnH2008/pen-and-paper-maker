@@ -2,10 +2,12 @@
 //! „Was bisher geschah“. Gerechnet wird in `crate::ki`; hier wird nur gezeigt und übernommen.
 use super::Shell;
 use crate::design::{self as widgets, btn};
+use crate::ki::story_scenes::{self, Brief};
 use crate::ki::{draft, Adventure, Fit, Job, Ki as Brain, Kind, Row, SceneDraft};
 use crate::session::Session;
 use crate::theme::{self, body, bold};
 use egui::{vec2, Color32, RichText, Ui};
+use pnp_core::mapgen::{generate_map, Options};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -26,6 +28,9 @@ pub struct Ki {
     topic: String,
     nodes: u32,
     wish: String,
+    /// die Eingabe, zu der gerade gebaut wird, und ob mit Bezug zur Story
+    asked: (String, bool),
+    story_ref: bool,
     replace: bool,
     title: String,
     text: String,
@@ -79,12 +84,6 @@ pub(super) fn status(ui: &mut Ui, shell: &mut Shell, kind: Kind) -> bool {
 }
 
 impl Ki {
-    /// Von der Story aus: diese Szene bauen lassen.
-    pub fn wish_scene(&mut self, wish: &str) {
-        self.page = Page::Scene;
-        self.wish = wish.to_string();
-    }
-
     /// `_view` = die Szene, die gerade zu sehen ist; Aktionen (`{"type": …}`) landen in `out`.
     pub fn ui(&mut self, ui: &mut Ui, shell: &mut Shell, s: &Session, _view: &str, out: &mut Vec<Value>) {
         if !Brain::AVAILABLE {
@@ -286,15 +285,54 @@ impl Ki {
         widgets::section(ui, "Szene bauen lassen");
         widgets::label(ui, "Was für ein Ort?");
         area(ui, &mut self.wish, "Ein Gewölbekeller unter der Taverne mit Fässern, einer verschlossenen Truhe und Ratten", 3);
-        widgets::hint(ui, "Die KI wählt Karte, Gegenstände, Kisteninhalte und Bewohner aus den vorhandenen Bausteinen.");
+        widgets::hint(ui, "Deine Eingabe hat Vorrang. Die KI wählt Karte, Gegenstände, Kisteninhalte und Bewohner aus den vorhandenen Bausteinen.");
+        widgets::toggle(ui, &mut self.story_ref, "Bezug zur Story");
+        let mut again = false;
         if status(ui, shell, Kind::Scene) && btn("Szene bauen").icon("treasure-map").primary().wide().enabled(!self.wish.trim().is_empty()).show(ui, &mut shell.art).clicked() {
-            let wish = self.wish.chars().take(600).collect();
-            shell.ki.start(Kind::Scene, Job::Scene { wish, context: draft::context(&s.state), taken: draft::taken_voices(&s.state) });
+            self.build(shell, s);
         }
         let Some(mut d) = shell.ki.work.scene.take() else { return };
-        if preview_scene(ui, shell, s, &mut d, out) {
+        // frisch vom Modell: an der Eingabe ausrichten
+        if d.basis.is_empty() {
+            let brief = Brief::wish(&self.asked.0);
+            d.seed = (pnp_core::util::now_ms() as u32).max(1);
+            d.veiled = true;
+            let seed = d.seed;
+            story_scenes::fit(&mut d, &brief, &s.state, seed);
+            let story = if self.asked.1 { "mit Bezug zur Story" } else { "ohne Bezug zur Story" };
+            d.basis = vec![format!("Grundlage: deine Eingabe „{}“, {story}.", self.asked.0)];
+            d.basis.extend(story_scenes::basis(&d, &brief, story_scenes::party(&s.state).1));
+        }
+        preview_scene(ui, shell, &mut d);
+        let mut keep = true;
+        ui.horizontal_wrapped(|ui| {
+            if btn("Übernehmen").icon("check-mark").primary().tip("Legt die Szene an; die Gruppe sieht sie erst mit „Für alle zeigen“").show(ui, &mut shell.art).clicked() {
+                let (_, actions) = draft::scene_actions(&d, &s.state, d.seed);
+                out.extend(actions);
+                shell.toasts.info(format!("„{}“ ist angelegt – oben in der Szenenliste.", d.name));
+                keep = false;
+            }
+            again = btn("Neu erzeugen").icon("rolling-dices").enabled(shell.ki.blocked().is_none()).show(ui, &mut shell.art).clicked();
+            if btn("Verwerfen").ghost().show(ui, &mut shell.art).clicked() {
+                keep = false;
+            }
+        });
+        if again {
+            self.build(shell, s);
+        } else if keep {
             shell.ki.work.scene = Some(d);
         }
+    }
+
+    fn build(&mut self, shell: &mut Shell, s: &Session) {
+        let wish: String = self.wish.trim().chars().take(600).collect();
+        let must = story_scenes::place_of(&wish).map(|(k, t)| (k.to_string(), t.to_string()));
+        let mut context = story_scenes::plain_context(&s.state);
+        if self.story_ref {
+            context = format!("{context}\n{}", draft::context(&s.state));
+        }
+        self.asked = (wish.clone(), self.story_ref);
+        shell.ki.start(Kind::Scene, Job::Scene { wish, context, must, taken: draft::taken_voices(&s.state) });
     }
 
     fn recap(&mut self, ui: &mut Ui, shell: &mut Shell, s: &Session, out: &mut Vec<Value>) {
@@ -372,11 +410,51 @@ fn prune<T>(ui: &mut Ui, shell: &mut Shell, title: &str, list: &mut Vec<T>, text
     }
 }
 
-fn preview_scene(ui: &mut Ui, shell: &mut Shell, s: &Session, d: &mut SceneDraft, out: &mut Vec<Value>) -> bool {
-    let mut keep = true;
+/// Karte des Entwurfs im Kleinen (einmal erzeugt und gemerkt).
+fn minimap(ui: &mut Ui, d: &SceneDraft) {
+    let id = egui::Id::unique(("karte", d.seed, &d.kind, &d.theme, d.w, d.h));
+    let rows = ui.data(|m| m.get_temp::<std::sync::Arc<Vec<String>>>(id)).unwrap_or_else(|| {
+        let map = generate_map(&Options { kind: d.kind.clone(), theme: d.theme.clone(), w: d.w, h: d.h, seed: Some(d.seed), fill: 0.7 });
+        let rows = std::sync::Arc::new(map.rows);
+        ui.data_mut(|m| m.insert_temp(id, rows.clone()));
+        rows
+    });
+    let width = ui.available_width().min(360.0);
+    let cell = width / d.w.max(1) as f32;
+    let (r, _) = ui.allocate_exact_size(vec2(width, cell * rows.len() as f32), egui::Sense::hover());
+    let mut mesh = egui::Mesh::default();
+    for (y, row) in rows.iter().enumerate() {
+        for (x, ch) in row.chars().enumerate() {
+            let color = pnp_core::data::terrain().get(&ch).and_then(|t| Color32::from_hex(&t.c[0]).ok()).unwrap_or(theme::VOID);
+            let min = r.min + vec2(x as f32, y as f32) * cell;
+            mesh.add_colored_rect(egui::Rect::from_min_size(min, vec2(cell, cell)), color);
+        }
+    }
+    ui.painter().add(mesh);
+}
+
+/// Inhalt eines Entwurfs; Einträge lassen sich weglassen.
+pub(super) fn preview_scene(ui: &mut Ui, shell: &mut Shell, d: &mut SceneDraft) {
     widgets::section(ui, &d.name);
-    para(ui, &d.description, theme::INK_2);
-    widgets::hint(ui, format!("Karte {} × {} Felder", d.w, d.h));
+    for line in &d.basis {
+        para(ui, line, theme::TEAL);
+    }
+    if !d.description.is_empty() {
+        para(ui, &d.description, theme::INK_2);
+    }
+    if d.seed != 0 {
+        minimap(ui, d);
+    }
+    let amb = pnp_audio::AMBIENCES.iter().find(|a| a.id == d.amb).map_or("", |a| a.name);
+    let mut facts = format!("{}, {} × {} Felder", story_scenes::theme_name(&d.kind, &d.theme), d.w, d.h);
+    for (label, value) in [("Wetter", weather_name(&d.weather)), ("Klang", amb)] {
+        if !value.is_empty() {
+            facts += &format!(" · {label}: {value}");
+        }
+    }
+    widgets::hint(ui, facts);
+    prune(ui, shell, "Gegner", &mut d.beasts, draft::beast_text);
+    prune(ui, shell, "Fallen (verborgen)", &mut d.traps, |t| t.clone());
     prune(ui, shell, "Gegenstände", &mut d.objects, |o| format!("{} × {}", o.count, o.name));
     prune(ui, shell, "Kisten", &mut d.chests, |c| {
         let items: Vec<String> = c.items.iter().map(|(n, q)| if *q > 1 { format!("{q} {n}") } else { n.clone() }).collect();
@@ -388,16 +466,17 @@ fn preview_scene(ui: &mut Ui, shell: &mut Shell, s: &Session, d: &mut SceneDraft
         widgets::toggle(ui, &mut d.market, "Ein Händler zieht ein");
     }
     prune(ui, shell, "Monster", &mut d.monsters, |m| format!("{} × {}", m.count, m.name));
-    ui.horizontal(|ui| {
-        if btn("Szene bauen").icon("check-mark").primary().tip("Legt die Szene an; die Gruppe sieht sie erst mit „Für alle zeigen“").show(ui, &mut shell.art).clicked() {
-            let (_, actions) = draft::scene_actions(d, &s.state, pnp_core::util::now_ms() as u32);
-            out.extend(actions);
-            shell.toasts.info(format!("„{}“ ist angelegt – oben in der Szenenliste.", d.name));
-            keep = false;
-        }
-        if btn("Verwerfen").ghost().show(ui, &mut shell.art).clicked() {
-            keep = false;
-        }
-    });
-    keep
+}
+
+fn weather_name(id: &str) -> &'static str {
+    match id {
+        "rain" => "Regen",
+        "storm" => "Sturm",
+        "snow" => "Schnee",
+        "fog" => "Nebel",
+        "embers" => "Funken",
+        "leaves" => "Blätter",
+        "stars" => "Sterne",
+        _ => "",
+    }
 }

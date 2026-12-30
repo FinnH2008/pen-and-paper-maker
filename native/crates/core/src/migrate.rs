@@ -1,5 +1,6 @@
 //! Import: baut jeden bekannten Wert mit dem richtigen Typ neu auf (Dateien sind nicht vertrauenswürdig).
 use crate::dice::{Die, Fate, Group, RollResult, Sides};
+use crate::persona;
 use crate::state::*;
 use crate::util::{cut, fmt_num, is_art, is_color, jnum, safe_key, uid};
 use indexmap::IndexMap;
@@ -299,15 +300,28 @@ pub(crate) fn fix_char(id: &str, v: &Value) -> Char {
         ai: c.get("ai").is_object().then(|| {
             let a = In::of(c.get("ai"));
             let fx = a.s("voiceFx", 100);
+            let (mut gender, mut voice) = (a.e("gender", &["", "f", "m", "x"]), a.s("voice", 100));
+            // Ältere Figuren: Stimme, die dem Aussehen widerspricht, berichtigen
+            if gender.is_empty() {
+                let seen = persona::guess_gender(&[&c.s("name", 80), &c.s("desc", LONG)]);
+                let fixed = persona::voice_for(&voice, seen);
+                if fixed != voice {
+                    (gender, voice) = (seen.to_string(), fixed);
+                }
+            }
             Ai {
                 on: a.b("on", false),
                 persona: a.s("persona", LONG),
                 knows: a.s("knows", LONG),
                 goal: a.s("goal", LONG),
                 memory: a.s("memory", LONG),
-                voice: a.s("voice", 100),
+                voice,
                 voice_fx: if is_fx_id(&fx) { fx } else { String::new() },
                 story: a.s("story", LONG),
+                gender,
+                age: a.e("age", &["", "kind", "jung", "alt"]),
+                attitude: a.e("attitude", &["", "freundlich", "misstrauisch", "feindlich"]),
+                follow: a.b("follow", false),
             }
         }),
         talk: c.b("talk", false),
@@ -641,6 +655,7 @@ pub(crate) fn read_state(v: &Value) -> Campaign {
                 gm: q.s("gm", LONG),
                 state: if matches!(state.as_str(), "done" | "failed") { state } else { "open".into() },
                 shared: q.b("shared", false),
+                by: q.s("by", 100),
                 steps: q.get("steps").as_array().into_iter().flatten().take(40).map(|x| {
                     let x = In::of(x);
                     Step { text: x.s("text", 500), done: x.b("done", false), hidden: x.b("hidden", false) }

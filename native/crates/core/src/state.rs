@@ -195,6 +195,14 @@ record!(Ai {
     voice_fx: String,
     /// Lebensgeschichte
     #[serde(skip_serializing_if = "String::is_empty")] story: String,
+    /// "f", "m", "x" (egal); leer: noch nicht bestimmt
+    #[serde(skip_serializing_if = "String::is_empty")] gender: String,
+    /// "kind" | "jung" | "alt"; leer: erwachsen
+    #[serde(skip_serializing_if = "String::is_empty")] age: String,
+    /// Haltung zur Gruppe: "freundlich" | "misstrauisch" | "feindlich"; leer: neutral
+    #[serde(skip_serializing_if = "String::is_empty")] attitude: String,
+    /// zieht mit der Gruppe mit
+    #[serde(skip_serializing_if = "no")] follow: bool,
 });
 
 record_with!(Item {
@@ -590,6 +598,8 @@ record!(Quest {
     state: String,
     shared: bool,
     steps: Vec<Step>,
+    /// id der Figur, die die Aufgabe im Gespräch vergeben hat
+    #[serde(skip_serializing_if = "String::is_empty")] by: String,
 });
 record!(Step {
     text: String,

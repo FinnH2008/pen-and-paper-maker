@@ -6,6 +6,7 @@ use crate::ki::{draft, Job, Ki as Brain, Kind, NpcSeed, VOICES};
 use crate::session::Session;
 use crate::theme::{self, bold};
 use egui::{Context, RichText, Ui};
+use pnp_core::persona;
 use pnp_core::util::uid;
 use serde_json::{json, Value};
 
@@ -33,7 +34,7 @@ impl Editor {
         let ai = c.ai.clone().unwrap_or_default();
         let voice = if ai.voice.is_empty() { "m1".to_string() } else { ai.voice };
         e.cid = Some(cid.to_string());
-        e.seed = NpcSeed { name: c.name.clone(), desc: c.desc.clone(), persona: ai.persona, knows: ai.knows, goal: ai.goal, story: ai.story, voice, fx: ai.voice_fx };
+        e.seed = NpcSeed { name: c.name.clone(), desc: c.desc.clone(), persona: ai.persona, knows: ai.knows, goal: ai.goal, story: ai.story, voice, fx: ai.voice_fx, gender: ai.gender, age: ai.age };
         // Wer die Figur öffnet, will meist, dass man mit ihr reden kann
         e.shared = c.shared || c.ai.is_none();
         e.on = c.ai.as_ref().is_none_or(|a| a.on);
@@ -49,14 +50,15 @@ impl Editor {
                 vec![a]
             }
             Some(cid) => {
-                let memory = s.state.chars.get(cid).and_then(|c| c.ai.as_ref()).map(|a| a.memory.clone()).unwrap_or_default();
+                // Gedächtnis, Haltung und Gefolgschaft kommen aus dem Spiel, nicht aus dem Formular
+                let now = s.state.chars.get(cid).and_then(|c| c.ai.clone()).unwrap_or_default();
                 let n = &self.seed;
                 let set = |key: &str, v: Value| json!({ "type": "set", "path": ["chars", cid, key], "value": v });
                 vec![
                     set("name", name.into()),
                     set("desc", n.desc.clone().into()),
                     set("shared", self.shared.into()),
-                    set("ai", json!({ "on": self.on, "persona": n.persona, "knows": n.knows, "goal": n.goal, "story": n.story, "memory": memory, "voice": n.voice, "voiceFx": n.fx })),
+                    set("ai", json!({ "on": self.on, "persona": n.persona, "knows": n.knows, "goal": n.goal, "story": n.story, "memory": now.memory, "voice": n.voice, "voiceFx": n.fx, "gender": n.gender, "age": n.age, "attitude": now.attitude, "follow": now.follow })),
                 ]
             }
         }
@@ -109,7 +111,28 @@ impl Editor {
             area(ui, text, hint, rows);
         }
         widgets::section(ui, "Stimme");
-        let voices = VOICES();
+        ui.horizontal_wrapped(|ui| {
+            const GENDERS: [(&str, &str); 4] = [("", "nach Aussehen"), ("f", "Frau"), ("m", "Mann"), ("x", "egal")];
+            const AGES: [(&str, &str); 4] = [("", "erwachsen"), ("kind", "Kind"), ("jung", "jung"), ("alt", "alt")];
+            for (id, width, list, value) in [("geschlecht", 160.0, GENDERS, &mut self.seed.gender), ("alter", 130.0, AGES, &mut self.seed.age)] {
+                let label = list.iter().find(|x| x.0 == value.as_str()).map_or("", |x| x.1);
+                widgets::combo(ui, id, width, label, |ui| {
+                    for (key, name) in list {
+                        ui.selectable_value(value, key.to_string(), name);
+                    }
+                });
+            }
+        });
+        // Die Stimme passt zur Figur: Wer als Frau zu sehen ist, bekommt eine Frauenstimme
+        let gender = match self.seed.gender.as_str() {
+            "" => persona::guess_gender(&[&self.seed.name, &self.seed.desc]),
+            "f" => "f",
+            "m" => "m",
+            _ => "",
+        };
+        self.seed.voice = persona::voice_for(&self.seed.voice, gender);
+        let mut voices = VOICES();
+        voices.retain(|v| v.0.starts_with(gender));
         let (id, speed) = draft::split_voice(&self.seed.voice);
         let (mut id, mut percent) = (id.to_string(), (speed * 100.0).round() as u32);
         let current = voices.iter().find(|v| v.0 == id).map_or_else(|| id.clone(), |v| v.1.clone());
@@ -178,7 +201,10 @@ fn remembered(s: &Session, memory: &str) -> Vec<(String, String)> {
         out.retain(|l| !l.is_empty());
         out.join("\n")
     };
-    let name = |pid: &str| s.state.players.get(pid).map_or("Spielleitung".to_string(), |p| p.name.clone());
+    let name = |pid: &str| match pid.strip_prefix("gm:").and_then(|cid| s.state.chars.get(cid)) {
+        Some(c) => format!("{} (Spielleitung)", c.name),
+        None => s.state.players.get(pid).map_or("Unbekannten".to_string(), |p| p.name.clone()),
+    };
     let mut list = vec![("Am Tisch".to_string(), text(&v["general"]))];
     if let Some(players) = v["players"].as_object() {
         list.extend(players.iter().map(|(pid, t)| (format!("Mit {}", name(pid)), text(t))));

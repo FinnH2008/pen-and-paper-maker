@@ -1,7 +1,10 @@
 //! Die lokale KI in der App. Sie läuft nur beim Host auf eigenen Fäden (`motor`); ohne das Cargo-Feature `ki`
 //! übernimmt `leer.rs`. Alles andere – Rederecht, Gesprächsreihenfolge, Entwürfe – ist ohne Modell prüfbar.
 #![cfg_attr(not(feature = "ki"), allow(dead_code))]
+mod around;
+pub mod deeds;
 pub mod draft;
+pub mod story_scenes;
 mod floor;
 mod hall;
 #[cfg(all(test, feature = "ki"))]
@@ -11,6 +14,7 @@ mod motor;
 #[cfg(not(feature = "ki"))]
 #[path = "leer.rs"]
 mod motor;
+mod walk;
 
 pub use draft::{Adventure, NpcSeed, SceneDraft};
 pub use floor::Floor;
@@ -89,13 +93,26 @@ pub struct ReplyJob {
     pub knows: String,
     pub goal: String,
     pub memory: String,
+    /// „ein alter Mann“ …
+    pub identity: String,
+    pub attitude: String,
+    /// was um die Figur herum ist
+    pub surroundings: String,
+    /// Aufträge, die sie vergeben hat
+    pub tasks: String,
+    /// was sie gerade tun kann
+    pub menu: deeds::Menu,
+    /// vor der Antwort kurz nachdenken
+    pub think: bool,
     /// (Name, Licht, Wetter) der Szene
     pub scene: Option<(String, String, String)>,
-    pub heroes: Vec<String>,
-    /// gezeigte Story-Karte
+    /// Story-Abschnitt, soweit die Figur davon weiß
     pub card: Option<(String, String)>,
-    /// id und Rollenname der sprechenden Person
+    /// Gedächtnis-Schlüssel der sprechenden Person
     pub player: String,
+    /// id der Person, ihre Heldenfigur (leer: unbekannt) und der Name, den die Figur kennt
+    pub pid: String,
+    pub hero: String,
     pub who: String,
     pub text: String,
     pub private: bool,
@@ -109,7 +126,8 @@ pub enum Job {
     Delete(String),
     Reply(Box<ReplyJob>),
     Adventure { topic: String, nodes: usize, context: String, skills: Vec<(String, String)> },
-    Scene { wish: String, context: String, taken: Vec<(String, String)> },
+    /// `must`: (Kartentyp, Thema), die die Eingabe nennt
+    Scene { wish: String, context: String, must: Option<(String, String)>, taken: Vec<(String, String)> },
     /// `others`: (Name, Beschreibung) der vorhandenen Figuren; `taken`: vergebene (Stimme, Filter)
     Npc { wish: String, context: String, others: Vec<(String, String)>, taken: Vec<(String, String)> },
     Chronicle { lines: Vec<String>, previous: String },
@@ -126,6 +144,8 @@ pub enum Out {
     /// Stand eines längeren Auftrags
     Step(String),
     Reply { id: u64, result: Result<(String, String), String>, audio: Option<Sound> },
+    /// was die Figur nach ihrer Antwort tun will (ungeprüft)
+    Deeds { npc: String, pid: String, hero: String, private: bool, raw: Vec<deeds::Raw> },
     /// verdichtetes Gedächtnis; gilt nur, wenn noch `before` gespeichert ist
     Memory { npc: String, before: String, text: String },
     Adventure(Result<Adventure, String>),
@@ -143,6 +163,8 @@ pub enum Kind {
     Scene,
     Npc,
     Chronicle,
+    /// Szene zu einem Story-Abschnitt
+    StoryScene,
 }
 
 /// Aufträge der Spielleitung und ihre Ergebnisse; bleiben liegen, bis die Oberfläche sie abholt.
@@ -152,6 +174,7 @@ pub struct Work {
     pub step: String,
     pub adventure: Option<Adventure>,
     pub scene: Option<SceneDraft>,
+    pub story_scene: Option<SceneDraft>,
     pub npc: Option<NpcSeed>,
     pub chronicle: Option<String>,
     pub error: Option<(Kind, String)>,
@@ -232,7 +255,7 @@ impl Ki {
         } else if self.loading.is_some() {
             Some("Das Modell wird noch geladen …")
         } else if self.info.loaded.is_none() {
-            Some("Dafür braucht es ein geladenes Modell: Reiter „KI“ → „Modell“ (einmal herunterladen, dann laden).")
+            Some("Dafür braucht es ein geladenes Modell: Reiter „KI“, Seite „Modell“ (einmal herunterladen, dann laden).")
         } else if self.work.busy.is_some() {
             Some("Die KI arbeitet noch an einem anderen Auftrag.")
         } else {
@@ -306,6 +329,7 @@ impl Ki {
                 },
                 Out::Step(text) => self.work.step = text,
                 Out::Adventure(r) => self.done(Kind::Adventure, r, |w, v| w.adventure = Some(v)),
+                Out::Scene(r) if self.work.busy == Some(Kind::StoryScene) => self.done(Kind::StoryScene, r, |w, v| w.story_scene = Some(v)),
                 Out::Scene(r) => self.done(Kind::Scene, r, |w, v| w.scene = Some(v)),
                 Out::Npc(r) => self.done(Kind::Npc, r, |w, v| w.npc = Some(v)),
                 Out::Chronicle(r) => self.done(Kind::Chronicle, r, |w, v| w.chronicle = Some(v)),

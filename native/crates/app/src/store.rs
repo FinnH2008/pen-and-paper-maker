@@ -31,6 +31,10 @@ pub struct Prefs {
     pub layout: crate::settings::Layout,
     pub guide: crate::settings::Guide,
     pub update: crate::settings::Update,
+    /// Figuren: harmlose Vorschläge gleich ausführen
+    pub npc_auto: bool,
+    /// Figuren: vor der Antwort kurz nachdenken
+    pub npc_think: bool,
     pub hosts: BTreeMap<String, HostPrefs>,
 }
 

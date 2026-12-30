@@ -139,6 +139,10 @@ pub struct MapView {
     pub opts: Options,
     /// wer gerade im Sprach-Chat spricht: ihre Figuren bekommen einen Ring
     pub talking: BTreeSet<String>,
+    /// Gefühlsregungen über Figuren (Figur → Kennung aus `deeds::MOODS`)
+    pub moods: std::collections::BTreeMap<String, String>,
+    /// wo Figuren gerade gezeichnet werden: sie gleiten ans Ziel
+    shown: HashMap<String, (f64, f64)>,
     pub selection: BTreeSet<String>,
     cam: Camera,
     scene_id: String,
@@ -214,6 +218,8 @@ impl MapView {
         MapView {
             opts: Options::default(),
             talking: BTreeSet::new(),
+            moods: Default::default(),
+            shown: HashMap::new(),
             selection: BTreeSet::new(),
             cam: Camera { center: Vec2::ZERO, s: 48.0 },
             scene_id: String::new(),
@@ -300,6 +306,58 @@ impl MapView {
         crate::design::keep_moving(ctx);
     }
 
+    /// Figuren gleiten Feld für Feld an ihren neuen Platz; weite Sprünge (Versetzen) bleiben Sprünge.
+    fn glide(&mut self, ctx: &egui::Context, sc: &Scene) {
+        const CELLS_PER_SECOND: f64 = 7.0;
+        let step = CELLS_PER_SECOND * f64::from(ctx.input(|i| i.stable_dt).min(0.1));
+        let still = crate::design::kit(ctx).reduced();
+        let mut moving = false;
+        for t in sc.tokens.values() {
+            // selbst Gezogenes steht sofort dort, wo man es hingelegt hat
+            let dragged = match &self.drag {
+                Some(Drag { kind: DragKind::Tokens { pos, .. }, moved: true, .. }) => pos.get(&t.id).copied(),
+                _ => None,
+            };
+            let held = dragged.or_else(|| self.pending.get(&t.id).map(|p| (p.0, p.1)));
+            let at = self.shown.entry(t.id.clone()).or_insert((t.x, t.y));
+            if let Some(held) = held {
+                *at = held;
+                continue;
+            }
+            let (dx, dy) = (t.x - at.0, t.y - at.1);
+            let far = dx.hypot(dy);
+            if still || far <= step || far > 3.5 || t.layer == "prop" {
+                *at = (t.x, t.y);
+            } else {
+                *at = (at.0 + dx / far * step, at.1 + dy / far * step);
+                moving = true;
+            }
+        }
+        if moving {
+            crate::design::keep_moving(ctx);
+        }
+    }
+
+    /// Kleine Blase mit dem Gefühl über der Figur.
+    fn draw_moods(&self, p: &egui::Painter, rect: Rect, v: &View) {
+        for t in self.tokens(v).into_iter().filter(|t| t.layer != "prop") {
+            let Some(mood) = self.moods.get(&t.char) else { continue };
+            let (mark, color) = match mood.as_str() {
+                "froh" => ("☺", crate::theme::MOSS),
+                "wuetend" => ("‼", crate::theme::EMBER),
+                "ueberrascht" => ("!?", crate::theme::BRASS_HI),
+                "angst" => ("…!", crate::theme::TEAL),
+                _ => continue,
+            };
+            let (x, y) = self.pos_of(t);
+            let r = t.size as f32 * self.cam.s * 0.5;
+            let size = (self.cam.s * 0.42).clamp(14.0, 30.0);
+            let c = self.to_screen(rect, vec2(x as f32, y as f32)) + vec2(r * 0.75, -r - size * 0.35);
+            p.circle(c, size * 0.75, egui::Color32::from_black_alpha(215), egui::Stroke::new(2.0, color));
+            p.text(c, egui::Align2::CENTER_CENTER, mark, crate::theme::bold(size * 0.9), color);
+        }
+    }
+
     fn zoom_at(&mut self, factor: f32, at: Pos2) {
         let rect = self.last_rect;
         let before = self.to_world(rect, at);
@@ -317,6 +375,7 @@ impl MapView {
             self.jobs.clear();
             self.selection.clear();
             self.pending.clear();
+            self.shown.clear();
             self.preview = None;
             self.drag = None;
             self.aim = None;
@@ -359,7 +418,7 @@ impl MapView {
                 return *p;
             }
         }
-        let (x, y) = self.pending.get(&t.id).map_or((t.x, t.y), |p| (p.0, p.1));
+        let (x, y) = self.pending.get(&t.id).map(|p| (p.0, p.1)).or_else(|| self.shown.get(&t.id).copied()).unwrap_or((t.x, t.y));
         let aside = if self.covered.contains(&t.id) { 0.32 } else { 0.0 };
         (x + aside, y + aside)
     }
@@ -490,8 +549,10 @@ impl MapView {
             self.cam = Camera { center: vec2(x as f32, y as f32), s: self.cam.s.max(40.0) };
         }
         self.input(ui, &resp, v, out);
+        self.glide(ui.ctx(), v.scene);
         self.draw(ui, rect, art, v);
         self.draw_talking(ui.ctx(), &ui.painter_at(rect), rect, v);
+        self.draw_moods(&ui.painter_at(rect), rect, v);
         self.draw_sketch(&ui.painter_at(rect), rect);
         self.draw_place(ui, rect, art, v);
         self.context_menu(&resp, art, v, out);

@@ -4,6 +4,7 @@ use super::dialoge::Dialoge;
 use super::handel::{Handel, Trade};
 use super::erzaehlt::Erzaehlt;
 use super::gespraech::Gespraech;
+use super::taten::Taten;
 use super::schatz::Schatz;
 use super::geben::{Geben, Wish as ItemWish};
 use crate::map::place::{Placing, Put};
@@ -91,6 +92,7 @@ pub struct Table {
     shop: super::laden::Laden,
     /// Gespräch mit einer Figur; Story-Karte und Handzettel für Mitspieler
     talk: Gespraech,
+    deeds: Taten,
     tale: Erzaehlt,
     figures: Figuren,
     fight: Kampf,
@@ -174,6 +176,7 @@ impl Table {
             trade: Handel::default(),
             shop: Default::default(),
             talk: Gespraech::default(),
+            deeds: Taten::default(),
             tale: Erzaehlt::default(),
             figures: Figuren::default(),
             fight: Kampf::default(),
@@ -243,6 +246,7 @@ impl Table {
             }
         }
         self.news(shell);
+        shell.ki.talk_setup(&self.talk.speak_as, shell.prefs.npc_auto, shell.prefs.npc_think);
         shell.ki.tick(&mut self.session, &shell.audio, &mut shell.toasts);
         if let Some(wait) = shell.ki.wait(&self.session) {
             ctx.request_repaint_after(wait);
@@ -439,6 +443,7 @@ impl Table {
             self.stage = Stage::Play;
         }
         let mut out = Vec::new();
+        self.story.builder.tick(&ctx, shell, &self.session, &mut out);
         self.play_sounds(&ctx, shell, &mut out);
         if self.stage != Stage::World {
             self.side(ui, shell, &mut out);
@@ -475,15 +480,15 @@ impl Table {
             self.reveal(&ctx, shell, place);
         }
         self.talk.show(&ctx, shell, &mut self.session, &mut out);
+        if let Some(shop) = self.talk.shop.take() {
+            self.shop.open(&shop);
+        }
+        self.deeds.show(&ctx, shell, &mut self.session);
         self.tale.show(&ctx, shell, &self.session, &mut out);
         self.handouts.overlay(&ctx, shell, &self.session);
-        if let Some(wish) = self.story.wish.take() {
-            self.ai.wish_scene(&wish);
-            if self.stage == Stage::Prepare {
-                self.prep = Panel::Ai;
-            } else {
-                self.tab = Panel::Ai;
-            }
+        if let Some(id) = self.story.builder.open.take() {
+            self.follow = id == self.session.state.scene;
+            self.view = id;
         }
         self.sheet.show(&ctx, shell, &self.session, &mut out);
         let wish = self.sheet.wish(&ctx);
@@ -1004,6 +1009,7 @@ impl Table {
             }
             let view = View { state: &self.session.state, scene: sc, me: self.session.me(), gm };
             self.map.talking.clone_from(&shell.voice.talking);
+            self.map.moods.clone_from(&self.session.lage.moods);
             let resp = self.map.show(ui, &mut shell.art, &view, out);
             self.area = resp.rect;
             super::fuehrung::mark(ui.ctx(), "karte", resp.rect);

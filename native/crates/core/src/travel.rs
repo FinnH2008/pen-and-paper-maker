@@ -52,6 +52,13 @@ pub(super) fn travel(s: &mut Campaign, c: &mut Ctx, exit: &str, tokens: Option<&
     if ids.is_empty() {
         return fail("Hier ist niemand, der gehen könnte.");
     }
+    // Wer der Gruppe folgt, kommt mit, sobald ein Held geht
+    let mut ids = ids;
+    if ids.iter().any(|id| from.tokens.get(id).is_some_and(hero)) {
+        let follows = |t: &Token| s.chars.get(&t.char).is_some_and(|c| c.kind != "pc" && c.ai.as_ref().is_some_and(|a| a.follow));
+        let more: Vec<String> = from.tokens.values().filter(|t| follows(t) && !ids.contains(&t.id)).map(|t| t.id.clone()).collect();
+        ids.extend(more);
+    }
     // Wer am Ziel schon steht (vom Generator aufgestellt), wird nicht verdoppelt.
     let chars: Vec<&str> = ids.iter().filter_map(|id| from.tokens.get(id)).map(|t| t.char.as_str()).filter(|c| s.chars.get(*c).is_some_and(|c| c.kind == "pc")).collect();
     let double = |t: &Token| chars.contains(&t.char.as_str()) && !(e.to == e.from && ids.contains(&t.id));

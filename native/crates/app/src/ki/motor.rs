@@ -2,8 +2,9 @@
 //! wartet nie; Ergebnisse kommen über [`Motor::poll`].
 use super::draft::{ChestD, ChoiceD, MonsterD, NodeD, Thing};
 use super::{Adventure, Fit, Info, Job, NpcSeed, Out, Progress, ReplyJob, Row, SceneDraft, Sound};
-use pnp_ai::prompts::{self, AdventureRequest, NpcDraft, NpcMemory, NpcProfile, PublicContext, PublicScene, Said, VoiceChoice};
+use pnp_ai::prompts::{self, AdventureRequest, DeedMenu, NpcDraft, NpcMemory, NpcProfile, PublicContext, PublicScene, Said, VoiceChoice};
 use pnp_ai::{Ai, DownloadState, Fits, Message, Request};
+use pnp_core::persona;
 use pnp_net::Wake;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -14,6 +15,7 @@ use std::sync::Arc;
 pub const VOICES: fn() -> Vec<(String, String)> = || pnp_ai::voices().into_iter().map(|v| (v.id, v.name)).collect();
 
 const REPLY_TOKENS: u32 = 220;
+const REPLY_TEMPERATURE: f32 = 0.7;
 /// So heißt der zuletzt geladene Stand im Modellordner; er wird beim nächsten Mal wieder geladen.
 const LAST: &str = "zuletzt.txt";
 
@@ -164,10 +166,17 @@ fn choices(taken: &[(String, String)]) -> Vec<VoiceChoice> {
 
 /// Schlichte Figur aus Story oder Szene, mit eigener Stimme
 fn seed(n: NpcDraft, taken: &mut Vec<VoiceChoice>) -> NpcSeed {
-    let v = prompts::pick_voice(n.gender, "", 1.0, "", taken);
+    let gender = persona::resolve_gender(n.gender, &n.name, &n.desc, &n.persona);
+    let age = persona::guess_age(&[&n.name, &n.desc]);
+    let (pitch, speed) = match age {
+        "kind" => ("hoch", 1.0),
+        "alt" => ("tief", 0.92),
+        _ => ("", 1.0),
+    };
+    let v = prompts::pick_voice(gender, pitch, speed, "", taken);
     taken.push(v.clone());
     let voice = super::draft::join_voice(&v.voice, v.speed);
-    NpcSeed { name: n.name, desc: n.desc, persona: n.persona, knows: n.knows, goal: n.goal, story: String::new(), voice, fx: v.fx }
+    NpcSeed { name: n.name, desc: n.desc, persona: n.persona, knows: n.knows, goal: n.goal, story: String::new(), voice, fx: v.fx, gender: gender.into(), age: age.into() }
 }
 
 impl Hand {
@@ -260,8 +269,9 @@ impl Hand {
                 let result = prompts::write_adventure(&req, |m, t| self.ask("werk", m, t), |s, of, w| self.step(s, of, w));
                 self.line.send(Out::Adventure(result.map(adventure)));
             }
-            Job::Scene { wish, context, taken } => {
-                let result = prompts::write_scene(&wish, &context, |m, t| self.ask("werk", m, t), |s, of, w| self.step(s, of, w));
+            Job::Scene { wish, context, must, taken } => {
+                let must = must.as_ref().map(|(k, t)| (k.as_str(), t.as_str()));
+                let result = prompts::write_scene(&wish, &context, must, |m, t| self.ask("werk", m, t), |s, of, w| self.step(s, of, w));
                 self.line.send(Out::Scene(result.map(|s| scene(s, choices(&taken)))));
             }
             Job::Npc { wish, context, others, taken } => self.line.send(Out::Npc(self.create(&wish, &context, &others, &choices(&taken)))),
@@ -285,26 +295,56 @@ impl Hand {
 
     fn reply(&self, job: ReplyJob) {
         let ctx = self.ctx.load(Ordering::SeqCst).max(4096);
-        let profile = NpcProfile { name: job.name.clone(), desc: job.desc.clone(), persona: job.persona.clone(), story: job.story.clone(), knows: job.knows.clone(), goal: job.goal.clone() };
+        let profile = NpcProfile {
+            name: job.name.clone(),
+            desc: job.desc.clone(),
+            persona: job.persona.clone(),
+            story: job.story.clone(),
+            knows: job.knows.clone(),
+            goal: job.goal.clone(),
+            identity: job.identity.clone(),
+            attitude: job.attitude.clone(),
+            surroundings: job.surroundings.clone(),
+            tasks: job.tasks.clone(),
+            think: job.think,
+        };
         let public = PublicContext {
             scene: job.scene.clone().map(|(name, tint, weather)| PublicScene { name, tint, weather }),
-            heroes: job.heroes.clone(),
+            heroes: Vec::new(),
             card: job.card.clone(),
         };
         let mut memory = NpcMemory::from_text(&job.memory);
         let said = Said { player: &job.player, who: &job.who, text: &job.text, reply: "", private: job.private };
-        let messages = prompts::remembering_messages(&profile, &public, &memory, said, ctx, REPLY_TOKENS);
-        let text = self.ask("antwort", messages, REPLY_TOKENS).map(|raw| prompts::clean_reply(&raw, &job.name, &[&job.who]));
-        let text = text.and_then(|t| if t.is_empty() { Err("Die Antwort blieb leer.".into()) } else { Ok(t) });
-        let text = match text {
-            Ok(t) => t,
+        // Nachdenken braucht Platz, bevor die Rede beginnt
+        let max = if job.think { REPLY_TOKENS + 120 } else { REPLY_TOKENS };
+        let messages = prompts::remembering_messages(&profile, &public, &memory, said, ctx, max);
+        let clean = |raw: &str| prompts::clean_reply(raw, &job.name, &[&job.who]);
+        let mut answer = Err("Die Antwort blieb leer.".to_string());
+        for _ in 0..2 {
+            match self.ai.generate("antwort", Request { messages: messages.clone(), max_tokens: max, temperature: REPLY_TEMPERATURE }, |_| {}) {
+                Ok(raw) if !clean(&raw).is_empty() => {
+                    answer = Ok(raw);
+                    break;
+                }
+                Ok(_) if !self.stop.load(Ordering::SeqCst) => {}
+                Ok(_) => break,
+                Err(e) => {
+                    answer = Err(e);
+                    break;
+                }
+            }
+        }
+        let raw = match answer {
+            Ok(raw) => raw,
             Err(e) => return self.line.send(Out::Reply { id: job.id, result: Err(e), audio: None }),
         };
+        let text = clean(&raw);
         memory.remember(&job.name, Said { reply: &text, ..said });
         let stored = memory.to_text();
         // ohne Sprachausgabe bleibt es beim Text
         let audio = self.speak(&text, &job.voice).ok();
         self.line.send(Out::Reply { id: job.id, result: Ok((text, stored.clone())), audio });
+        self.deeds(&job, messages, &raw);
         if let Some(key) = memory.due(ctx).map(str::to_string) {
             if let Some((messages, count)) = memory.condense_messages(&key, &job.name) {
                 if let Ok(answer) = self.ask("gedaechtnis", messages, 600) {
@@ -316,14 +356,39 @@ impl Hand {
         }
     }
 
+    /// Zweiter, kurzer Durchgang: Was die Figur nach diesem Wortwechsel tut. Er baut auf dem gelesenen Gespräch auf.
+    fn deeds(&self, job: &ReplyJob, talk: Vec<Message>, raw: &str) {
+        let m = &job.menu;
+        let menu = DeedMenu {
+            items: m.items.clone(),
+            silver: m.silver,
+            demand: m.demand,
+            quests: m.quests.clone(),
+            new_quest: m.new_quest,
+            targets: m.targets.clone(),
+            movable: m.movable,
+            door: m.door,
+            shop: m.shop,
+            checks: m.checks.clone(),
+            fight: m.fight,
+        };
+        let messages = prompts::deed_messages(talk, raw, &job.name, &menu);
+        let Ok(answer) = self.ai.generate("handlung", Request { messages, max_tokens: 120, temperature: 0.2 }, |_| {}) else { return };
+        let raw = prompts::parse_deeds(&answer).into_iter().map(|d| super::deeds::Raw { key: d.key, fields: d.fields }).collect();
+        self.line.send(Out::Deeds { npc: job.npc.clone(), pid: job.pid.clone(), hero: job.hero.clone(), private: job.private, raw });
+    }
+
     fn create(&self, wish: &str, context: &str, others: &[(String, String)], taken: &[VoiceChoice]) -> Result<NpcSeed, String> {
         self.step(1, 1, "Figur erfinden");
         for _ in 0..2 {
             let text = self.ask("werk", prompts::create_npc_messages(wish, context, others), 900)?;
             if let Some(n) = prompts::parse_npc_creation(&text, taken) {
                 let plain = n.draft();
-                let voice = super::draft::join_voice(&n.voice.voice, n.voice.speed);
-                return Ok(NpcSeed { name: plain.name, desc: plain.desc, persona: plain.persona, knows: plain.knows, goal: plain.goal, story: n.story, voice, fx: n.voice.fx });
+                // zählt, was man sieht: die Beschreibung geht vor der Angabe des Modells
+                let gender = persona::resolve_gender(plain.gender, &plain.name, &plain.desc, &plain.persona);
+                let age = persona::guess_age(&[&plain.name, &plain.desc]);
+                let voice = super::draft::join_voice(&persona::voice_for(&n.voice.voice, gender), n.voice.speed);
+                return Ok(NpcSeed { name: plain.name, desc: plain.desc, persona: plain.persona, knows: plain.knows, goal: plain.goal, story: n.story, voice, fx: n.voice.fx, gender: gender.into(), age: age.into() });
             }
             if self.stop.load(Ordering::SeqCst) {
                 return Err("Abgebrochen.".into());
@@ -385,5 +450,6 @@ fn scene(s: prompts::SceneSpec, mut taken: Vec<VoiceChoice>) -> SceneDraft {
         market: s.market,
         merchants: s.merchants.into_iter().map(|m| (pnp_rules::shop::kind_from(&m.kind).to_string(), seed(m.npc, &mut taken))).collect(),
         monsters: s.monsters.into_iter().map(|m| MonsterD { name: m.name, count: m.count, desc: m.desc, behaviour: m.behaviour }).collect(),
+        ..SceneDraft::default()
     }
 }

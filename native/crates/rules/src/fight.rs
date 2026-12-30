@@ -1490,6 +1490,9 @@ impl Run<'_, '_, '_> {
         let same = |n: &str| n == m.name || n.strip_prefix(&m.name).is_some_and(|r| r.trim().parse::<u32>().is_ok());
         let count = self.state.chars.values().filter(|c| same(&c.name)).count();
         let name = if count == 0 { m.name.clone() } else { format!("{} {}", m.name, count + 1) };
+        // eigener Name (z. B. aus einer erzeugten Szene), die Werte bleiben die des Gegners
+        let given: String = text(a, "name").chars().filter(|c| !c.is_control()).take(80).collect();
+        let name = if given.trim().is_empty() { name } else { given.trim().to_string() };
         let cid = uid("c", 10);
         let mut ch = Char { id: cid.clone(), name: name.clone(), kind: "monster".into(), art: m.art.clone(), color: m.color.clone(), desc: m.text.clone(), ..Char::default() };
         let bar = json!({ "cur": m.hp, "max": m.hp });
@@ -1508,7 +1511,8 @@ impl Run<'_, '_, '_> {
         if let Some(sc) = self.state.scenes.get_mut(&scene) {
             sc.tokens.insert(tid.clone(), token);
         }
-        if self.state.combat.on {
+        // in einen laufenden Kampf kommt nur, wer auf der bespielten Karte erscheint
+        if self.state.combat.on && scene == self.state.scene {
             self.turns("combat.add", &json!({ "type": "combat.add", "tokens": [tid] }))?;
         }
         self.result = Some(tid.into());

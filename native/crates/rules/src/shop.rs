@@ -6,6 +6,7 @@ use crate::fight::Run;
 use crate::pool;
 use crate::rng::Rng;
 use crate::trade::{set_silver, silver};
+use pnp_core::persona;
 use pnp_core::shop::{self, Shop, CLOSED, NEAR, OPEN};
 use pnp_core::state::{Ai, Char, Item, Token};
 use pnp_core::util::{fmt_num, uid};
@@ -410,7 +411,14 @@ impl Run<'_, '_, '_> {
         let person = if fresh.is_empty() { k.people[rng.below(k.people.len())] } else { *fresh[rng.below(fresh.len())] };
         let (given, desc, persona) = (line(a, "name", 80), line(a, "desc", 600), line(a, "persona", 1200));
         let or = |given: String, fallback: &str| if given.is_empty() { fallback.to_string() } else { given };
+        // Geschlecht: was am Händler zu sehen ist; ohne Angaben das der vorgeschlagenen Person
+        let said = line(a, "gender", 4);
+        let seen = persona::resolve_gender(&said, &given, &desc, &persona);
+        let fallback = if given.is_empty() && desc.is_empty() { if person.1 { "f" } else { "m" } } else { "" };
+        let gender = if said == "x" { "x" } else if seen.is_empty() { fallback } else { seen };
         let voice = or(line(a, "voice", 30), if person.1 { ["f1", "f2"][rng.below(2)] } else { ["m1", "m2"][rng.below(2)] });
+        let voice = persona::voice_for(&voice, gender);
+        let age = ["kind", "jung", "alt"].into_iter().find(|x| line(a, "age", 4) == *x).unwrap_or_else(|| persona::guess_age(&[&given, &desc]));
         let ai = Ai {
             on: true,
             persona: or(persona, k.persona),
@@ -418,6 +426,8 @@ impl Run<'_, '_, '_> {
             goal: or(line(a, "goal", 400), "Gute Geschäfte machen."),
             voice,
             voice_fx: line(a, "voiceFx", 30),
+            gender: gender.into(),
+            age: age.into(),
             ..Ai::default()
         };
         let existing = text(a, "char");

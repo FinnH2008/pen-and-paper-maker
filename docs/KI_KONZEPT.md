@@ -4,7 +4,7 @@ Grundsatz: **Das Modell entscheidet Absichten, die Spiellogik führt sie aus.** 
 bekommt kleine, klare Aufgaben und wählt aus angebotenen Möglichkeiten; Wege, Regeln, Würfel und Grenzen
 rechnet das Programm. Die Spielleitung behält das letzte Wort.
 
-## 1. NPCs handeln (in Arbeit)
+## 1. NPCs handeln (eingebaut, am Bildschirm noch ungeprüft)
 Ortskontext, eigenes Ziel, Aktionen aus dem Gespräch (Quest, geben/nehmen, Laden, Probe, Kampf),
 sichtbare Bewegung (gehen zu, folgen, fliehen, verstecken, Tür öffnen), Gefühlsanzeigen.
 

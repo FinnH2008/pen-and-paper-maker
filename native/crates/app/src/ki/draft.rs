@@ -17,6 +17,10 @@ pub struct NpcSeed {
     /// "f2-tief@1.10"
     pub voice: String,
     pub fx: String,
+    /// "f", "m", "x" (egal) oder ""
+    pub gender: String,
+    /// "kind", "jung", "alt" oder ""
+    pub age: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -43,6 +47,28 @@ pub struct MonsterD {
     pub behaviour: String,
 }
 
+/// Gegner mit Werten aus dem Bestiarium
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BeastD {
+    pub id: String,
+    /// eigener Name; leer = der aus dem Bestiarium
+    pub name: String,
+    pub count: u32,
+    /// steht am weitesten vom Eingang
+    pub boss: bool,
+}
+
+fn beast_size(id: &str) -> f64 {
+    pnp_rules::monsters::builtin().iter().find(|m| m.id == id).map_or(1.0, |m| m.size)
+}
+
+pub fn beast_text(b: &BeastD) -> String {
+    let base = pnp_rules::monsters::builtin().iter().find(|m| m.id == b.id).map_or(b.id.as_str(), |m| m.name.as_str());
+    let name = if b.name.is_empty() || b.name == base { base.to_string() } else { format!("{} (Werte: {base})", b.name) };
+    let boss = if b.boss { "Boss: " } else { "" };
+    format!("{boss}{} × {name}", b.count)
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SceneDraft {
     pub name: String,
@@ -61,6 +87,20 @@ pub struct SceneDraft {
     pub market: bool,
     /// (Art des Ladens, Figur)
     pub merchants: Vec<(String, NpcSeed)>,
+    // ── ab hier füllt `story_scenes::fit` ──
+    pub beasts: Vec<BeastD>,
+    /// Namen verborgener Fallen
+    pub traps: Vec<String>,
+    /// vorhandene Figuren (ids), die hier stehen
+    pub figures: Vec<String>,
+    /// vorbereitet: Die Gruppe kennt die neuen Figuren erst, wenn sie dort war
+    pub veiled: bool,
+    /// Atmosphäre
+    pub amb: String,
+    /// worauf die Szene beruht (Vorschau)
+    pub basis: Vec<String>,
+    /// Startwert der Karte; 0 = beim Bauen wählen
+    pub seed: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -199,13 +239,13 @@ fn monster_art(name: &str) -> &'static str {
 
 /// `{"type": "set", "path": ["chars", id], …}` für eine neue Figur mit KI.
 pub fn npc_action(seed: &NpcSeed, id: &str, shared: bool) -> Value {
-    let art = match seed.voice.chars().next() {
+    let art = match seed.gender.as_str().chars().next().filter(|g| *g != 'x').or_else(|| seed.voice.chars().next()) {
         Some('f') => "gi:witch-face",
         _ => "gi:hood",
     };
     json!({ "type": "set", "path": ["chars", id], "value": {
         "id": id, "name": seed.name, "kind": "npc", "art": art, "color": "#c9a227", "desc": seed.desc, "shared": shared,
-        "ai": { "on": true, "persona": seed.persona, "knows": seed.knows, "goal": seed.goal, "story": seed.story, "memory": "", "voice": seed.voice, "voiceFx": seed.fx },
+        "ai": { "on": true, "persona": seed.persona, "knows": seed.knows, "goal": seed.goal, "story": seed.story, "memory": "", "voice": seed.voice, "voiceFx": seed.fx, "gender": seed.gender, "age": seed.age },
     } })
 }
 
@@ -249,6 +289,25 @@ impl Spots {
         Some((x as f64 + 0.5, y as f64 + 0.5))
     }
 
+    /// Platz für eine Figur mit `size` Feldern Kantenlänge: mit `from` so weit davon weg wie möglich, sonst der
+    /// nächste in der gemischten Reihenfolge. Die ganze Fläche ist danach vergeben.
+    fn room(&mut self, size: f64, from: Option<(f64, f64)>) -> Option<(f64, f64)> {
+        let r = (size.round().max(1.0) as i64) / 2;
+        let free: HashSet<(usize, usize)> = self.cells.iter().copied().collect();
+        let fits = |c: &(usize, usize)| (-r..=r).all(|dy| (-r..=r).all(|dx| free.contains(&((c.0 as i64 + dx) as usize, (c.1 as i64 + dy) as usize))));
+        let dist = |c: &(usize, usize), p: (f64, f64)| (c.0 as f64 + 0.5 - p.0).powi(2) + (c.1 as f64 + 0.5 - p.1).powi(2);
+        let pick = |all: bool| {
+            let mut open = self.cells.iter().filter(|c| all || fits(c));
+            match from {
+                Some(p) => open.max_by(|a, b| dist(a, p).total_cmp(&dist(b, p))).copied(),
+                None => open.next().copied(),
+            }
+        };
+        let (x, y) = pick(false).or_else(|| pick(true))?;
+        self.cells.retain(|c| (c.0 as i64 - x as i64).abs() > r || (c.1 as i64 - y as i64).abs() > r);
+        Some((x as f64 + 0.5, y as f64 + 0.5))
+    }
+
     /// Das freie Feld, das `p` am nächsten liegt.
     fn near(&mut self, p: (f64, f64)) -> Option<(f64, f64)> {
         let dist = |c: &(usize, usize)| (c.0 as f64 + 0.5 - p.0).powi(2) + (c.1 as f64 + 0.5 - p.1).powi(2);
@@ -265,6 +324,7 @@ pub fn scene_actions(draft: &SceneDraft, state: &Campaign, seed: u32) -> (String
     let mut spots = Spots::new(&map, seed);
     let mut tokens = Map::new();
     let mut chars = Vec::new();
+    let mut put_trap = Vec::new();
     let mut put = |mut t: Value, at: (f64, f64)| {
         let id = uid("t", 10);
         t["id"] = id.clone().into();
@@ -281,9 +341,15 @@ pub fn scene_actions(draft: &SceneDraft, state: &Campaign, seed: u32) -> (String
     // Die Gruppe kommt am Eingang an
     let spawn = (map.spawn.x, map.spawn.y);
     let party = state.scenes.get(&state.scene).into_iter().flat_map(|s| s.tokens.values());
-    for t in party.filter(|t| state.chars.get(&t.char).is_some_and(|c| c.kind == "pc")) {
+    // mit den Helden kommen die Figuren, die ihnen folgen
+    for t in party.filter(|t| state.chars.get(&t.char).is_some_and(|c| c.kind == "pc" || c.ai.as_ref().is_some_and(|a| a.follow))) {
         let (Some(at), Ok(v)) = (spots.near(spawn), serde_json::to_value(t)) else { continue };
         put(v, at);
+    }
+    // zuerst der Boss, damit der fernste Platz frei ist
+    let mut bosses = Vec::new();
+    for b in draft.beasts.iter().filter(|b| b.boss) {
+        bosses.extend(spots.room(beast_size(&b.id), Some(spawn)).map(|at| (b, at)));
     }
     for o in &draft.objects {
         for _ in 0..o.count.clamp(1, 12) {
@@ -292,6 +358,7 @@ pub fn scene_actions(draft: &SceneDraft, state: &Campaign, seed: u32) -> (String
             put(json!({ "layer": "prop", "name": o.name, "art": art, "info": o.note }), at);
         }
     }
+    let pool = pnp_rules::pool::all(state);
     for c in &draft.chests {
         let Some(at) = spots.take(true) else { break };
         let items: Map<String, Value> = c
@@ -300,17 +367,33 @@ pub fn scene_actions(draft: &SceneDraft, state: &Campaign, seed: u32) -> (String
             .enumerate()
             .map(|(n, (name, qty))| {
                 let id = uid("i", 10);
-                (id.clone(), json!({ "id": id, "name": name, "qty": qty, "n": n + 1 }))
+                // aus dem Pool mit allen Werten
+                let pooled = pool.iter().find(|i| i.name == *name).and_then(|i| serde_json::to_value(i).ok());
+                let mut item = pooled.unwrap_or_else(|| json!({ "name": name }));
+                (item["id"], item["qty"], item["n"]) = (id.clone().into(), (*qty).into(), (n + 1).into());
+                (id, item)
             })
             .collect();
         let art = if c.art.is_empty() { "gi:chest" } else { &c.art };
         let lid = if c.locked { "locked" } else { "closed" };
         put(json!({ "layer": "prop", "name": c.name, "art": art, "loot": { "state": lid, "items": items } }), at);
     }
+    for c in draft.figures.iter().filter_map(|id| state.chars.get(id)) {
+        let Some(at) = spots.take(false) else { break };
+        put(json!({ "layer": "token", "name": c.name, "art": c.art, "color": c.color, "char": c.id }), at);
+        // bisher unbekannte Figuren werden ansprechbar, sobald die Gruppe hier ist
+        let elsewhere = state.scenes.values().any(|s| s.tokens.values().any(|t| t.char == c.id));
+        if draft.veiled && !c.shared && !elsewhere {
+            chars.push(json!({ "type": "merge", "path": ["chars", c.id], "value": { "shared": true, "ort": sid } }));
+        }
+    }
     for n in &draft.npcs {
         let Some(at) = spots.take(false) else { break };
         let cid = uid("c", 10);
-        let action = npc_action(n, &cid, true);
+        let mut action = npc_action(n, &cid, true);
+        if draft.veiled {
+            action["value"]["ort"] = sid.clone().into();
+        }
         put(json!({ "layer": "token", "name": n.name, "art": action["value"]["art"], "color": "#c9a227", "char": cid }), at);
         chars.push(action);
     }
@@ -328,24 +411,69 @@ pub fn scene_actions(draft: &SceneDraft, state: &Campaign, seed: u32) -> (String
             chars.push(json!({ "type": "set", "path": ["chars", cid], "value": { "id": cid, "name": m.name, "kind": "monster", "art": art, "color": "#c2452d", "desc": m.desc, "gm": m.behaviour } }));
         }
     }
-    let tint = if draft.tint.is_empty() { map.tint.clone() } else { draft.tint.clone() };
-    let weather = if draft.weather.is_empty() { map.weather.clone() } else { draft.weather.clone() };
-    let name = if draft.name.is_empty() { "Neue Szene" } else { &draft.name };
-    let scene = json!({ "id": sid, "name": name, "w": map.w, "h": map.h, "rows": map.rows, "tint": tint, "weather": weather, "tokens": tokens });
-    let mut actions = chars;
-    actions.push(json!({ "type": "set", "path": ["scenes", sid], "value": scene }));
-    let mut out = vec![json!({ "type": "batch", "actions": actions })];
-    // Händler stellt der Gastgeber samt Laden auf
+    // Händler: Figur und Platz; den Laden richtet der Gastgeber danach ein
     let mut traders: Vec<(String, NpcSeed)> = draft.merchants.clone();
     if traders.is_empty() && draft.market {
         let art = pnp_rules::shop::merchants_for(&draft.kind, u64::from(seed)).first().copied().unwrap_or("kraemer");
         traders.push((art.into(), NpcSeed::default()));
     }
+    let mut shops = Vec::new();
     for (art, n) in traders {
         let Some((x, y)) = spots.take(false) else { break };
-        out.push(json!({ "type": "shop.add", "scene": sid, "x": x, "y": y, "art": art,
-            "name": n.name, "desc": n.desc, "persona": n.persona, "knows": n.knows, "goal": n.goal, "voice": n.voice, "voiceFx": n.fx }));
+        let mut shop = json!({ "type": "shop.add", "scene": sid, "x": x, "y": y, "art": art,
+            "name": n.name, "desc": n.desc, "persona": n.persona, "knows": n.knows, "goal": n.goal, "voice": n.voice, "voiceFx": n.fx, "gender": n.gender, "age": n.age });
+        if draft.veiled {
+            let cid = uid("c", 10);
+            let kind = pnp_rules::shop::kind(&art);
+            let name = if n.name.is_empty() { kind.name.to_string() } else { n.name.clone() };
+            put(json!({ "layer": "token", "name": name, "art": kind.icon, "color": "#c9a227", "char": cid }), (x, y));
+            let mut value = json!({ "id": cid, "name": name, "kind": "npc", "art": kind.icon, "color": "#c9a227", "desc": n.desc, "shared": true, "ort": sid });
+            if !n.persona.is_empty() {
+                value["ai"] = npc_action(&n, &cid, true)["value"]["ai"].clone();
+            }
+            chars.push(json!({ "type": "set", "path": ["chars", cid], "value": value }));
+            shop["char"] = cid.into();
+        }
+        shops.push(shop);
     }
+    // Gegner mit Werten aus dem Bestiarium
+    let mut foes = Vec::new();
+    let mut foe = |b: &BeastD, at: (f64, f64)| foes.push(json!({ "type": "fight.spawn", "monster": b.id, "name": b.name, "scene": sid, "point": [at.0, at.1] }));
+    for (b, at) in bosses {
+        foe(b, at);
+    }
+    for b in draft.beasts.iter().filter(|b| !b.boss) {
+        for _ in 0..b.count.clamp(1, 12) {
+            let Some(at) = spots.room(beast_size(&b.id), None) else { break };
+            foe(b, at);
+        }
+    }
+    // Fallen: verborgene Stellen abseits vom Eingang
+    let mut traps = Vec::new();
+    for name in draft.traps.iter().take(4) {
+        let Some(at) = spots.take(false) else { break };
+        let id = uid("t", 10);
+        put_trap.push((id.clone(), json!({ "id": id, "x": at.0, "y": at.1, "layer": "prop", "name": name, "art": "gi:mantrap", "hidden": true })));
+        traps.push(json!({ "type": "probe.lock", "scene": sid, "token": id, "trap": true, "damage": "1d8", "save": "reflex" }));
+    }
+    tokens.extend(put_trap);
+    let tint = if draft.tint.is_empty() { map.tint.clone() } else { draft.tint.clone() };
+    let weather = if draft.weather.is_empty() { map.weather.clone() } else { draft.weather.clone() };
+    let name = if draft.name.is_empty() { "Neue Szene" } else { &draft.name };
+    let mut scene = json!({ "id": sid, "name": name, "w": map.w, "h": map.h, "rows": map.rows, "tint": tint, "weather": weather, "tokens": tokens });
+    // der Vorlesetext: daraus wissen Figuren, wo sie sind
+    if !draft.description.trim().is_empty() {
+        scene["about"] = draft.description.clone().into();
+    }
+    if !draft.amb.is_empty() {
+        scene["sound"] = json!({ "amb": { draft.amb.clone(): 0.6 } });
+    }
+    let mut actions = chars;
+    actions.push(json!({ "type": "set", "path": ["scenes", sid], "value": scene }));
+    let mut out = vec![json!({ "type": "batch", "actions": actions })];
+    out.extend(shops);
+    out.extend(foes);
+    out.extend(traps);
     (sid, out)
 }
 
@@ -388,6 +516,9 @@ pub fn adventure_actions(a: &Adventure, state: &Campaign, replace: bool) -> Vec<
             "text": n.text, "gm": n.gm, "choices": choices, "fx": fx });
         if !n.place.is_empty() {
             node["place"] = n.place.clone().into();
+        }
+        if !n.npcs.is_empty() {
+            node["npcs"] = n.npcs.iter().map(|p| p.name.clone()).collect::<Vec<_>>().into();
         }
         nodes.insert(id, node);
     }

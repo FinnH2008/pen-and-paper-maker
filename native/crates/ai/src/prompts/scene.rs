@@ -169,7 +169,9 @@ pub fn scene_place_messages(wish: &str, context: &str) -> Vec<Message> {
          BESCHREIBUNG: 2-3 Sätze zum Vorlesen\n\
          OBJEKT: Gegenstand | Anzahl | was man dabei entdeckt\n\
          KISTE: Name | offen oder verschlossen | Inhalt, durch Kommas getrennt, mit Anzahl\n\
-         Gib 3 bis 8 OBJEKT-Zeilen und 1 bis 3 KISTE-Zeilen an.",
+         Gib 3 bis 8 OBJEKT-Zeilen und 1 bis 3 KISTE-Zeilen an.\n\
+         Wichtig: Der Wunsch hinter „Baue:“ hat immer Vorrang. Name, Typ, Thema und Beschreibung richten sich nach ihm. \
+         Der Hintergrund gibt nur Farbe; passt er nicht zum Wunsch, lass ihn weg.",
         types.join("\n"),
         objects.join(", "),
         tints.join(", "),
@@ -177,7 +179,8 @@ pub fn scene_place_messages(wish: &str, context: &str) -> Vec<Message> {
     );
     let wish = if wish.trim().is_empty() { "ein spannender Ort für ein Abenteuer".into() } else { clip(wish, 800) };
     let context = clip(context, 1500);
-    vec![msg(Role::System, system), msg(Role::User, format!("{context}\n\nBaue: {wish}").trim().to_string())]
+    let background = if context.trim().is_empty() { String::new() } else { format!("Hintergrund (nur Farbe):\n{context}\n\n") };
+    vec![msg(Role::System, system), msg(Role::User, format!("{background}Baue: {wish}"))]
 }
 
 /// Ob hier gehandelt wird: immer, wenn es gewünscht ist, sonst in etwa 8 von 10 Dörfern und Städten.
@@ -400,10 +403,12 @@ pub fn parse_scene_beings(text: &str, spec: &mut SceneSpec) {
 }
 
 /// Beide Schritte. `ask(nachrichten, max_tokens)` ruft das Modell; `progress(schritt, von, was)`
-/// gibt `false` zurück, um abzubrechen.
+/// gibt `false` zurück, um abzubrechen. `must` = (Kartentyp, Thema), die der Wunsch eindeutig nennt:
+/// Sie stehen in der Frage und gelten auch, wenn das Modell etwas anderes antwortet.
 pub fn write_scene(
     wish: &str,
     context: &str,
+    must: Option<(&str, &str)>,
     mut ask: impl FnMut(Vec<Message>, u32) -> Result<String, String>,
     mut progress: impl FnMut(usize, usize, &str) -> bool,
 ) -> Result<SceneSpec, String> {
@@ -413,7 +418,11 @@ pub fn write_scene(
     }
     let mut spec = None;
     for _ in 0..2 {
-        spec = parse_scene_place(&ask(scene_place_messages(wish, context), 600)?, wish);
+        let mut messages = scene_place_messages(wish, context);
+        if let (Some((kind, theme)), Some(last)) = (must, messages.last_mut()) {
+            last.content.push_str(&format!("\nVorgabe: TYP: {kind}, THEMA: {theme}"));
+        }
+        spec = parse_scene_place(&ask(messages, 600)?, wish);
         if spec.is_some() || !progress(1, 2, "Ort und Kisten (neuer Versuch)") {
             break;
         }
@@ -421,6 +430,9 @@ pub fn write_scene(
     let mut spec = spec.ok_or("Das Modell hat keine brauchbare Szene geliefert. Bitte erneut versuchen.")?;
     if !progress(2, 2, "Figuren und Monster") {
         return Err(aborted());
+    }
+    if let Some((kind, theme)) = must {
+        (spec.kind, spec.theme) = pick_map(kind, theme, "");
     }
     spec.market = market(&spec.kind, wish, &spec.name);
     let answer = ask(scene_being_messages(wish, &spec, context), 600)?;
@@ -474,16 +486,30 @@ mod tests {
     }
 
     #[test]
+    fn der_wunsch_geht_vor() {
+        let mut asked = Vec::new();
+        let answers = ["NAME: Moor des Fluches\nTYP: forest\nTHEMA: swamp\nOBJEKT: Schilf | 3", "MONSTER: Drache | 1"];
+        let ask = |m: Vec<Message>, _| {
+            asked.push(m);
+            Ok(answers[asked.len() - 1].to_string())
+        };
+        let s = write_scene("eine alte Höhle", "Kapitel 2: Der Weg zum Sumpf", Some(("cave", "natural")), ask, |_, _, _| true).unwrap();
+        assert_eq!((s.kind.as_str(), s.theme.as_str()), ("cave", "natural"));
+        assert!(asked[0][0].content.contains("Vorrang") && asked[0][1].content.ends_with("Vorgabe: TYP: cave, THEMA: natural"));
+        assert!(asked[0][1].content.find("Sumpf") < asked[0][1].content.find("Baue: eine alte Höhle"));
+    }
+
+    #[test]
     fn writes_scene_in_two_steps() {
         let mut answers = vec![
             "NPC: Ilse | graue Kutte | mürrisch | kennt den Geheimgang | Ruhe | w\nMONSTER: Skelett | 3 | klappernd | greift an\nMONSTER: 2x Ratte",
             PLACE,
             "Entschuldigung?",
         ];
-        let s = write_scene("Gruft", "", |_, _| Ok(answers.pop().unwrap().into()), |_, _, _| true).unwrap();
+        let s = write_scene("Gruft", "", None, |_, _| Ok(answers.pop().unwrap().into()), |_, _, _| true).unwrap();
         assert_eq!((s.npcs[0].name.as_str(), s.npcs[0].gender, s.npcs[0].goal.as_str()), ("Ilse", "f", "Ruhe"));
         let m: Vec<_> = s.monsters.iter().map(|m| (m.name.as_str(), m.count)).collect();
         assert_eq!(m, [("Skelett", 3), ("Ratte", 2)]);
-        assert!(write_scene("x", "", |_, _| Ok(String::new()), |_, _, _| false).is_err());
+        assert!(write_scene("x", "", None, |_, _| Ok(String::new()), |_, _, _| false).is_err());
     }
 }

@@ -15,6 +15,10 @@ pub struct Gespraech {
     private: bool,
     /// die Sprechtaste gilt nur dem Sprach-Chat
     key_off: bool,
+    /// Spielleitung: als welche Heldenfigur sie spricht, leer: als unbekannte Person
+    pub speak_as: String,
+    /// Wunsch an den Tisch: diesen Laden öffnen
+    pub shop: Option<String>,
 }
 
 /// Wer hinter einer Kennung am Tisch steckt.
@@ -144,6 +148,12 @@ impl Gespraech {
                 }
             }
         });
+        if pnp_core::shop::get(&s.state, cid).is_some() && btn("Zum Laden").icon("knapsack").small().show(ui, &mut shell.art).clicked() {
+            self.shop = Some(cid.to_string());
+        }
+        if s.is_gm() {
+            self.gm_setup(ui, shell, s);
+        }
         widgets::toggle(ui, &mut self.private, "Leise (die anderen hören weder mich noch die Antwort)");
         ui.add_enabled_ui(free, |ui| {
             let resp = widgets::field(ui, widgets::input(&mut self.text, "Was sagst du?").char_limit(600));
@@ -151,7 +161,11 @@ impl Gespraech {
             ui.horizontal(|ui| {
                 let send = btn("Sagen").icon("conversation").small().primary().enabled(!self.text.trim().is_empty()).show(ui, &mut shell.art).clicked();
                 if (send || enter) && !self.text.trim().is_empty() {
-                    out.push(json!({ "type": "npc.say", "char": cid, "text": self.text.trim(), "private": self.private }));
+                    let mut say = json!({ "type": "npc.say", "char": cid, "text": self.text.trim(), "private": self.private });
+                    if s.is_gm() {
+                        say["as"] = self.speak_as.as_str().into();
+                    }
+                    out.push(say);
                     self.text.clear();
                     resp.request_focus();
                 }
@@ -186,6 +200,31 @@ impl Gespraech {
         }
         if !ears {
             widgets::hint(ui, "Zum Sprechen fehlt bei der Spielleitung die Spracherkennung.");
+        }
+    }
+
+    /// Als wen die Spielleitung spricht und wie sich die Figur dabei verhält.
+    fn gm_setup(&mut self, ui: &mut Ui, shell: &mut Shell, s: &Session) {
+        const UNKNOWN: &str = "Unbekannte Person";
+        let mut heroes: Vec<(&str, &str)> = s.state.chars.values().filter(|c| c.kind == "pc").map(|c| (c.id.as_str(), c.name.as_str())).collect();
+        heroes.sort_by_key(|h| h.1);
+        let current = heroes.iter().find(|h| h.0 == self.speak_as).map(|h| h.1);
+        if current.is_none() {
+            self.speak_as.clear();
+        }
+        ui.horizontal(|ui| {
+            widgets::label(ui, "Du sprichst als");
+            widgets::combo(ui, "sprechen-als", 210.0, current.unwrap_or(UNKNOWN), |ui| {
+                ui.selectable_value(&mut self.speak_as, String::new(), UNKNOWN);
+                for (id, name) in &heroes {
+                    ui.selectable_value(&mut self.speak_as, id.to_string(), *name);
+                }
+            });
+        });
+        let think = widgets::toggle(ui, &mut shell.prefs.npc_think, "Gründlich nachdenken (Antwort kommt etwas später)");
+        let auto = widgets::toggle(ui, &mut shell.prefs.npc_auto, "Harmlose Vorschläge gleich ausführen");
+        if think || auto {
+            shell.save_prefs();
         }
     }
 }

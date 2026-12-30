@@ -249,7 +249,7 @@ pub enum Action {
     #[serde(rename = "player.set")]
     PlayerSet { #[serde(default)] name: Option<String>, #[serde(default)] color: Option<String> },
     #[serde(rename = "npc.say")]
-    NpcSay { char: String, text: String, #[serde(default)] private: bool },
+    NpcSay { char: String, text: String, #[serde(default)] private: bool, #[serde(default, rename = "as")] as_char: Option<String> },
     #[serde(rename = "voice.set")]
     VoiceSet { peer: String, #[serde(default)] muted: bool },
     #[serde(rename = "voice.leave")]
@@ -1647,7 +1647,7 @@ fn run(s: &mut Campaign, a: &Action, c: &mut Ctx) -> R {
                 p.color = color_str(color)?;
             }
         }
-        A::NpcSay { char, text, private } => {
+        A::NpcSay { char, text, private, as_char } => {
             if !c.gm() && !s.settings.npc_chat {
                 return fail("Gespräche mit KI-Figuren sind gerade ausgeschaltet.");
             }
@@ -1655,7 +1655,8 @@ fn run(s: &mut Campaign, a: &Action, c: &mut Ctx) -> R {
                 return fail("Mit dieser Figur kannst du gerade nicht reden.");
             }
             let text = body(text, "Schreib erst etwas.")?;
-            let mut e = c.speaker(s, None)?;
+            // „sprechen als“: als eine der eigenen Figuren (die Spielleitung: als jede)
+            let mut e = c.speaker(s, as_char.as_deref())?;
             (e.text, e.to, e.to_npc) = (text, private.then(|| Flags::from([(c.from(), true)])), char.clone());
             let (_, n) = add_log(s, e, c.env.now);
             let from = c.from();
