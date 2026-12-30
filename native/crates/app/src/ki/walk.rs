@@ -56,7 +56,11 @@ struct Reach {
 
 impl Reach {
     fn new(scene: &Scene, mover: &Token, max: usize) -> Reach {
-        let busy = taken(scene, &mover.id);
+        Reach::avoiding(scene, mover, max, taken(scene, &mover.id))
+    }
+
+    /// Wie `new`, aber mit eigener Liste gesperrter Felder
+    fn avoiding(scene: &Scene, mover: &Token, max: usize, busy: HashSet<Cell>) -> Reach {
         let start = cell_of(mover);
         let free = |c: Cell| floor(scene, c) && !busy.contains(&c);
         let mut out = Reach { order: vec![start], from: HashMap::new() };
@@ -97,6 +101,29 @@ pub fn towards(scene: &Scene, mover: &Token, goal: Cell, onto: bool) -> Option<V
     let there = |c: &&Cell| if onto { **c == goal } else { steps(**c, goal) == 1 };
     let found = reach.order.iter().find(there).or_else(|| reach.order.iter().find(|c| steps(**c, goal) <= 1))?;
     Some(reach.path(*found))
+}
+
+/// Felder, die beim gemütlichen Umhergehen tabu sind: Figuren, Möbel und Türrahmen.
+fn cluttered(scene: &Scene, mover: &str) -> HashSet<Cell> {
+    let mut out = taken(scene, mover);
+    out.extend(scene.tokens.values().filter(|t| t.layer == "prop").map(cell_of));
+    for (y, row) in scene.rows.iter().enumerate() {
+        out.extend(row.chars().enumerate().filter(|(_, c)| terrain().get(c).is_some_and(|t| t.door.is_some())).map(|(x, _)| (x as i64, y as i64)));
+    }
+    out
+}
+
+/// Wege eines Spaziergangs: alle in höchstens `max` Schritten erreichbaren, freien Felder mit dem Weg dorthin.
+pub fn strolls(scene: &Scene, mover: &Token, max: usize) -> Vec<Vec<Cell>> {
+    let reach = Reach::avoiding(scene, mover, max, cluttered(scene, &mover.id));
+    reach.order.iter().skip(1).map(|c| reach.path(*c)).collect()
+}
+
+/// Gemütlich zu `goal` oder direkt daneben. Leer: steht schon dort oder es gibt keinen Weg.
+pub fn stroll_to(scene: &Scene, mover: &Token, goal: Cell) -> Vec<Cell> {
+    let reach = Reach::avoiding(scene, mover, FAR, cluttered(scene, &mover.id));
+    let found = reach.order.iter().find(|c| **c == goal).or_else(|| reach.order.iter().find(|c| steps(**c, goal) <= 1));
+    found.map_or_else(Vec::new, |c| reach.path(*c))
 }
 
 /// Ein paar Schritte weg von `threats`; `max` Felder weit.

@@ -141,6 +141,11 @@ pub struct MapView {
     pub talking: BTreeSet<String>,
     /// Gefühlsregungen über Figuren (Figur → Kennung aus `deeds::MOODS`)
     pub moods: std::collections::BTreeMap<String, String>,
+    /// Sprechblasen über Figuren und wohin sie schauen (Figur → Punkt in Feldern)
+    pub says: std::collections::BTreeMap<String, crate::ki::Say>,
+    pub looks: std::collections::BTreeMap<String, (f32, f32)>,
+    /// wo die Blasen zuletzt standen: ein Klick darauf spricht die Figur an
+    bubbles: Vec<(Rect, String)>,
     /// wo Figuren gerade gezeichnet werden: sie gleiten ans Ziel
     shown: HashMap<String, (f64, f64)>,
     pub selection: BTreeSet<String>,
@@ -219,6 +224,9 @@ impl MapView {
             opts: Options::default(),
             talking: BTreeSet::new(),
             moods: Default::default(),
+            says: Default::default(),
+            looks: Default::default(),
+            bubbles: Vec::new(),
             shown: HashMap::new(),
             selection: BTreeSet::new(),
             cam: Camera { center: Vec2::ZERO, s: 48.0 },
@@ -365,6 +373,85 @@ impl MapView {
                 p.text(c, egui::Align2::CENTER_CENTER, mark, crate::theme::bold(size * 0.9), color);
             }
         }
+    }
+
+    /// Kleine Spitze am Rand der Figur: dorthin schaut sie.
+    fn draw_looks(&self, p: &egui::Painter, rect: Rect, v: &View) {
+        for t in self.tokens(v).into_iter().filter(|t| t.layer != "prop") {
+            let Some(&(tx, ty)) = self.looks.get(&t.char) else { continue };
+            let (x, y) = self.pos_of(t);
+            let dir = vec2(tx - x as f32, ty - y as f32).normalized();
+            if dir == Vec2::ZERO {
+                continue;
+            }
+            let r = t.size as f32 * self.cam.s * 0.5;
+            let c = self.to_screen(rect, vec2(x as f32, y as f32));
+            let side = vec2(-dir.y, dir.x) * (r * 0.3);
+            let base = c + dir * (r * 0.98);
+            let points = vec![base + side, c + dir * (r * 1.45), base - side];
+            p.add(egui::Shape::convex_polygon(points, crate::theme::BRASS_HI, egui::Stroke::new(1.0, egui::Color32::from_black_alpha(200))));
+        }
+    }
+
+    /// Sprechblasen; sie weichen einander nach oben aus.
+    fn draw_bubbles(&mut self, p: &egui::Painter, rect: Rect, v: &View) {
+        let mut placed: Vec<(Rect, String)> = Vec::new();
+        let size = (self.cam.s * 0.27).clamp(13.0, 17.0);
+        for t in self.tokens(v).into_iter().filter(|t| t.layer != "prop") {
+            let Some(say) = self.says.get(&t.char) else { continue };
+            let (x, y) = self.pos_of(t);
+            let c = self.to_screen(rect, vec2(x as f32, y as f32));
+            let r = t.size as f32 * self.cam.s * 0.5;
+            if !rect.expand(r).contains(c) {
+                continue;
+            }
+            let color = if say.stage { crate::theme::INK_2 } else { crate::theme::INK };
+            let text = if say.stage { format!("{} {}", t.name, say.text) } else { say.text.clone() };
+            let galley = p.layout(text, crate::theme::body(if say.stage { size - 1.0 } else { size }), color, 230.0);
+            let pad = vec2(10.0, 6.0);
+            let wide = galley.size() + pad * 2.0;
+            let lift = if self.moods.contains_key(&t.char) { size * 1.4 } else { 0.0 };
+            let left = (c.x - wide.x * 0.5).min(rect.right() - wide.x - 4.0).max(rect.left() + 4.0);
+            let mut bubble = Rect::from_min_size(egui::pos2(left, c.y - r - 12.0 - lift - wide.y), wide);
+            // oben kein Platz: unter die Figur
+            let below = bubble.top() < rect.top() + 4.0;
+            if below {
+                bubble = Rect::from_min_size(egui::pos2(left, c.y + r + 12.0), wide);
+            }
+            while let Some(other) = placed.iter().find(|o| o.0.expand(3.0).intersects(bubble)) {
+                let y = if below { other.0.bottom() + 6.0 } else { other.0.top() - 6.0 - wide.y };
+                bubble = Rect::from_min_size(egui::pos2(left, y), wide);
+            }
+            let edge = if say.stage { crate::theme::INK_2.gamma_multiply(0.45) } else { crate::theme::BRASS_HI };
+            let fill = egui::Color32::from_rgba_unmultiplied(0x0d, 0x12, 0x12, if say.stage { 200 } else { 238 });
+            p.rect(bubble, 11.0, fill, egui::Stroke::new(1.5, edge), egui::StrokeKind::Inside);
+            if !say.stage {
+                let (from, tip) = if below { (bubble.top() + 1.0, c.y + r + 2.0) } else { (bubble.bottom() - 1.0, c.y - r - 2.0 - lift) };
+                let x = c.x.clamp(bubble.left() + 14.0, bubble.right() - 14.0);
+                let tail = [egui::pos2(x - 7.0, from), egui::pos2(c.x, tip.clamp(from - 14.0, from + 14.0)), egui::pos2(x + 7.0, from)];
+                p.add(egui::Shape::convex_polygon(tail.to_vec(), fill, egui::Stroke::NONE));
+                p.add(egui::Shape::line(tail.to_vec(), egui::Stroke::new(1.5, edge)));
+            }
+            p.galley(bubble.min + pad, galley, color);
+            placed.push((bubble, t.char.clone()));
+        }
+        self.bubbles = placed;
+    }
+
+    /// Spielsteine, die man gerade angefasst hat: (ausgewählt, gezogen)
+    pub fn held(&self) -> (BTreeSet<String>, BTreeSet<String>) {
+        let dragged = match &self.drag {
+            Some(Drag { kind: DragKind::Tokens { items, .. }, .. }) => items.iter().map(|t| t.0.clone()).collect(),
+            _ => BTreeSet::new(),
+        };
+        (self.selection.clone(), dragged)
+    }
+
+    /// Die Figur, deren Sprechblase unter dem Zeiger liegt und die man ansprechen kann.
+    fn bubble_at(&self, v: &View, p: Pos2) -> Option<String> {
+        let cid = &self.bubbles.iter().rev().find(|b| b.0.contains(p))?.1;
+        let ch = v.state.chars.get(cid)?;
+        (ch.talk || (v.gm && crate::ki::talkable(v.state, cid))).then(|| cid.clone())
     }
 
     fn zoom_at(&mut self, factor: f32, at: Pos2) {
@@ -561,7 +648,9 @@ impl MapView {
         self.glide(ui.ctx(), v.scene);
         self.draw(ui, rect, art, v);
         self.draw_talking(ui.ctx(), &ui.painter_at(rect), rect, v);
+        self.draw_looks(&ui.painter_at(rect), rect, v);
         self.draw_moods(&ui.painter_at(rect), rect, v);
+        self.draw_bubbles(&ui.painter_at(rect), rect, v);
         self.draw_sketch(&ui.painter_at(rect), rect);
         self.draw_place(ui, rect, art, v);
         self.context_menu(&resp, art, v, out);
@@ -679,7 +768,8 @@ impl MapView {
                 },
                 _ => CursorIcon::Crosshair,
             };
-            ui.ctx().set_cursor_icon(cursor);
+            let talks = self.drag.is_none() && self.opts.tool == Tool::Select && pos.is_some_and(|p| self.bubble_at(v, p).is_some());
+            ui.ctx().set_cursor_icon(if talks { CursorIcon::PointingHand } else { cursor });
         }
     }
 
@@ -725,6 +815,10 @@ impl MapView {
             match self.opts.tool {
                 Tool::Pan => {}
                 Tool::Select => {
+                    if let Some(cid) = self.bubble_at(v, p) {
+                        self.requests.push(Request::Talk { char: cid });
+                        return;
+                    }
                     let hit = self.hit(v, w);
                     if alt && hit.is_none() {
                         out.push(json!({ "type": "ping", "x": w.x, "y": w.y }));

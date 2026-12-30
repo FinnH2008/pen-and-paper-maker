@@ -1,5 +1,6 @@
 //! Reiter „Tisch“: Einladung, Mitspieler, Regeln und die angeschaute Szene. Grafik und Ton: Einstellungsmenü.
 use super::Shell;
+use crate::ki::{life_data, Ki};
 use crate::session::{Session, Side};
 use crate::theme::{self, body, bold};
 use crate::design::{self as widgets, btn};
@@ -59,6 +60,47 @@ fn choose(ui: &mut Ui, id: &str, label: &str, current: &str, items: &[(&'static 
         }
     });
     pick
+}
+
+/// Schalter der lebendigen Welt: gehen, rufen, reagieren.
+fn living_world(ui: &mut Ui, shell: &mut Shell, s: &Session, out: &mut Vec<Value>) {
+    widgets::section(ui, "Lebendige Welt");
+    let mut rules = life_data::rules(&s.state);
+    let before = rules.clone();
+    let mut on = !rules.aus;
+    widgets::toggle(ui, &mut on, "Figuren leben von selbst");
+    rules.aus = !on;
+    if on {
+        widgets::hint(ui, "NPCs gehen umher, schauen zur Gruppe, rufen und reagieren auf das, was sie sehen. Im Kampf und solange du eine Figur ausgewählt hast, rührt sich nichts.");
+        widgets::toggle(ui, &mut rules.pause, "Angehalten");
+        let mut times = vec![("", "wie das Licht der Szene")];
+        times.extend(life_data::TIMES);
+        if let Some(v) = choose(ui, "tageszeit", "Tageszeit", &rules.zeit, &times) {
+            rules.zeit = v.into();
+        }
+    }
+    if rules != before {
+        out.push(life_data::set_rules(&rules));
+    }
+    if !on || !Ki::AVAILABLE {
+        return;
+    }
+    let waiting = shell.ki.lives_waiting();
+    if waiting > 0 {
+        widgets::hint(ui, format!("Die KI schreibt nebenbei Zurufe: noch {waiting}."));
+        if btn("Aufhören").ghost().small().show(ui, &mut shell.art).clicked() {
+            shell.ki.stop_lives();
+        }
+        return;
+    }
+    let lacking = crate::ki::lacking(&s.state);
+    if !lacking.is_empty() {
+        widgets::hint(ui, format!("{} Figuren rufen noch allgemeine Sätze.", lacking.len()));
+        let ready = shell.ki.info.loaded.is_some();
+        if btn("Eigene Zurufe schreiben lassen").icon("crystal-ball").small().enabled(ready).tip("Die KI schreibt für jede Figur Zurufe und einen Tagesablauf; braucht ein geladenes Modell.").show(ui, &mut shell.art).clicked() {
+            shell.ki.write_lives(lacking);
+        }
+    }
 }
 
 pub(super) fn scene_settings(draft: &mut Draft, ui: &mut Ui, sc: &Scene, out: &mut Vec<Value>) {
@@ -167,6 +209,9 @@ impl Tabletop {
                             out.push(json!({ "type": "set", "path": ["settings", key], "value": v }));
                         }
                     }
+                    ui.add_space(8.0);
+                    widgets::divider(ui);
+                    living_world(ui, shell, s, out);
                     if let Some(sc) = s.state.scenes.get(view) {
                         ui.add_space(8.0);
                         widgets::divider(ui);

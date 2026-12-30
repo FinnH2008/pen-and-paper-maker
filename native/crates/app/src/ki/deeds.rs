@@ -439,7 +439,9 @@ pub fn plan(state: &Campaign, deed: &Deed) -> Result<Plan, String> {
         }
         Act::Check { kind, what, dc, name } => {
             let h = need_hero()?;
-            plan.actions.push(json!({ "type": "probe.ask", "chars": [h.id], "kind": kind, "what": what, "dc": dc, "reason": format!("{name} bei {}", ch.name) }));
+            // gelingt sie, merkt sich die Figur das (Vertrauen, Geheimnis)
+            let goal = json!({ "art": "vertrauen", "token": deed.npc, "scene": state.scene });
+            plan.actions.push(json!({ "type": "probe.ask", "chars": [h.id], "kind": kind, "what": what, "dc": dc, "reason": format!("{name} bei {}", ch.name), "goal": goal }));
         }
         Act::Secret { title, text } => {
             if title.trim().is_empty() || text.trim().is_empty() {

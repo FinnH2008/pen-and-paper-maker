@@ -2,7 +2,8 @@
 use super::ki::{area, para, status};
 use super::Shell;
 use crate::design::{self as widgets, btn};
-use crate::ki::{draft, Job, Ki as Brain, Kind, NpcSeed, VOICES};
+use crate::ki::life_data::{self as data, Cause, NpcLife};
+use crate::ki::{draft, Job, Ki as Brain, Kind, LifeJob, NpcSeed, VOICES};
 use crate::session::Session;
 use crate::theme::{self, bold};
 use egui::{Context, RichText, Ui};
@@ -19,13 +20,29 @@ pub struct Editor {
     wish: String,
     /// Löschen des Gedächtnisses erst beim zweiten Klick
     sure: bool,
+    /// lebendige Welt: Zurufe, Tagesablauf, Geheimnis
+    life: NpcLife,
+    calls: String,
+    friend: String,
+    /// dieses Fenster wartet auf Zurufe von der KI
+    asked: bool,
+}
+
+fn lines(text: &str) -> Vec<String> {
+    text.lines().map(str::trim).filter(|l| !l.is_empty()).take(12).map(String::from).collect()
 }
 
 const SAMPLE: &str = "Seid gegrüßt. Setzt euch ans Feuer – die Nacht ist lang, und ich habe manches zu erzählen.";
 
 impl Editor {
     pub fn new() -> Editor {
-        Editor { cid: None, seed: NpcSeed { voice: "m1".into(), ..NpcSeed::default() }, shared: true, on: true, wish: String::new(), sure: false }
+        Editor { cid: None, seed: NpcSeed { voice: "m1".into(), ..NpcSeed::default() }, shared: true, on: true, wish: String::new(), sure: false, life: NpcLife { tun: vec![String::new(); 4], ..NpcLife::default() }, calls: String::new(), friend: String::new(), asked: false }
+    }
+
+    fn take_life(&mut self, mut life: NpcLife) {
+        life.tun.resize(4, String::new());
+        (self.calls, self.friend) = (life.rufe.join("\n"), life.freund.join("\n"));
+        self.life = life;
     }
 
     pub fn open(s: &Session, cid: &str) -> Editor {
@@ -38,28 +55,42 @@ impl Editor {
         // Wer die Figur öffnet, will meist, dass man mit ihr reden kann
         e.shared = c.shared || c.ai.is_none();
         e.on = c.ai.as_ref().is_none_or(|a| a.on);
+        e.take_life(data::npc(c));
         e
+    }
+
+    /// Was zur lebendigen Welt zu speichern ist; `None`: nichts geändert
+    fn life_action(&self, s: &Session, cid: &str) -> Option<Value> {
+        let now = s.state.chars.get(cid).map(data::npc).unwrap_or_default();
+        let mut life = NpcLife { rufe: lines(&self.calls), freund: lines(&self.friend), heim: now.heim.clone(), ..self.life.clone() };
+        if life.tun.iter().all(|t| t.trim().is_empty()) {
+            life.tun.clear();
+        }
+        (life != now).then(|| data::set_npc(cid, &life))
     }
 
     fn actions(&self, s: &Session) -> Vec<Value> {
         let name = self.seed.name.trim();
         match &self.cid {
             None => {
-                let mut a = draft::npc_action(&NpcSeed { name: name.into(), ..self.seed.clone() }, &uid("c", 10), self.shared);
+                let cid = uid("c", 10);
+                let mut a = draft::npc_action(&NpcSeed { name: name.into(), ..self.seed.clone() }, &cid, self.shared);
                 a["value"]["ai"]["on"] = self.on.into();
-                vec![a]
+                std::iter::once(a).chain(self.life_action(s, &cid)).collect()
             }
             Some(cid) => {
                 // Gedächtnis, Haltung und Gefolgschaft kommen aus dem Spiel, nicht aus dem Formular
                 let now = s.state.chars.get(cid).and_then(|c| c.ai.clone()).unwrap_or_default();
                 let n = &self.seed;
                 let set = |key: &str, v: Value| json!({ "type": "set", "path": ["chars", cid, key], "value": v });
-                vec![
+                let mut list = vec![
                     set("name", name.into()),
                     set("desc", n.desc.clone().into()),
                     set("shared", self.shared.into()),
                     set("ai", json!({ "on": self.on, "persona": n.persona, "knows": n.knows, "goal": n.goal, "story": n.story, "memory": now.memory, "voice": n.voice, "voiceFx": n.fx, "gender": n.gender, "age": n.age, "attitude": now.attitude, "follow": now.follow })),
-                ]
+                ];
+                list.extend(self.life_action(s, cid));
+                list
             }
         }
     }
@@ -68,6 +99,10 @@ impl Editor {
     pub fn show(&mut self, ctx: &Context, shell: &mut Shell, s: &Session, out: &mut Vec<Value>) -> bool {
         if let Some(n) = shell.ki.work.npc.take() {
             self.seed = n;
+        }
+        if let Some(l) = shell.ki.work.life.take().filter(|_| self.asked) {
+            self.asked = false;
+            self.take_life(crate::ki::merge(self.life.clone(), l));
         }
         let mut close = false;
         let banner = if self.cid.is_some() { "Figur mit Stimme" } else { "Neue Figur" };
@@ -104,7 +139,8 @@ impl Editor {
             ("Aussehen (sehen alle)", &mut self.seed.desc, "Was man auf den ersten Blick sieht", 2),
             ("Charakter und Sprechweise", &mut self.seed.persona, "Mürrisch, spricht in Sprichwörtern …", 3),
             ("Geschichte", &mut self.seed.story, "Woher sie kommt, was sie erlebt hat", 3),
-            ("Das weiß sie (auch Geheimnisse)", &mut self.seed.knows, "Der Müller lügt. Der Schlüssel liegt im Brunnen.", 3),
+            ("Das weiß sie (erzählt sie auch Fremden)", &mut self.seed.knows, "Der Müller mahlt nachts. Im Wald gehen Wölfe um.", 3),
+            ("Geheimnis (erst ab Vertrauen oder gelungener Probe)", &mut self.life.geheim, "Der Schlüssel liegt im Brunnen.", 2),
             ("Ziel", &mut self.seed.goal, "Was sie will", 1),
         ] {
             widgets::label(ui, label);
@@ -164,7 +200,58 @@ impl Editor {
         widgets::section(ui, "Gespräche");
         widgets::toggle(ui, &mut self.on, "Figur antwortet selbst (KI)");
         widgets::toggle(ui, &mut self.shared, "Spieler sehen sie und dürfen sie ansprechen");
+        self.living(ui, shell, s);
         self.memory(ui, shell, s, out);
+    }
+
+    /// Was die Figur von selbst tut und ruft; leere Felder zeigen, was ohne eigenen Text passiert.
+    fn living(&mut self, ui: &mut Ui, shell: &mut Shell, s: &Session) {
+        widgets::section(ui, "Lebendige Welt");
+        let mut on = !self.life.aus;
+        widgets::toggle(ui, &mut on, "Geht umher, ruft und reagiert von selbst");
+        self.life.aus = !on;
+        if !on {
+            return;
+        }
+        widgets::label(ui, "Bei Gefahr");
+        let chosen = data::DANGER.iter().find(|d| d.0 == self.life.gefahr).map_or("", |d| d.1);
+        widgets::combo(ui, "gefahr", ui.available_width(), chosen, |ui| {
+            for (key, name) in data::DANGER {
+                ui.selectable_value(&mut self.life.gefahr, key.to_string(), name);
+            }
+        });
+        if Brain::AVAILABLE && status(ui, shell, Kind::Life) {
+            let named = !self.seed.name.trim().is_empty();
+            if btn("Zurufe & Tagesablauf schreiben lassen").icon("crystal-ball").small().enabled(named).show(ui, &mut shell.art).clicked() {
+                let place = s.state.scenes.get(&s.state.scene).map_or_else(String::new, |sc| sc.name.clone());
+                let job = LifeJob { cid: String::new(), name: self.seed.name.clone(), desc: self.seed.desc.clone(), persona: self.seed.persona.clone(), place };
+                self.asked = true;
+                shell.ki.start(Kind::Life, Job::Life(Box::new(job)));
+            }
+        }
+        // so klingt die Figur ohne eigenen Text
+        let ai = pnp_core::Ai { persona: self.seed.persona.clone(), age: self.seed.age.clone(), ..Default::default() };
+        let plain = pnp_core::Char { id: self.cid.clone().unwrap_or_default(), name: self.seed.name.clone(), desc: self.seed.desc.clone(), ai: Some(ai), ..Default::default() };
+        widgets::label(ui, "Zurufe an Vorbeikommende (einer je Zeile)");
+        area(ui, &mut self.calls, &format!("{}\n{}", data::call(&plain, None, 0), data::call(&plain, None, 1)), 3);
+        widgets::label(ui, "An Vertraute ({name} = Gegenüber)");
+        area(ui, &mut self.friend, &data::call(&plain, Some((data::Trust { w: 80, offen: false }, "{name}")), 0), 2);
+        widgets::label(ui, "Tagesablauf");
+        self.life.tun.resize(4, String::new());
+        for (i, (_, when)) in data::TIMES.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.add_sized([92.0, 20.0], egui::Label::new(RichText::new(*when).font(theme::body(13.5)).color(theme::INK_2)));
+                widgets::field(ui, widgets::input(&mut self.life.tun[i], &data::doing(&plain, i)).char_limit(80));
+            });
+        }
+        widgets::label(ui, "Was sie ruft, wenn …");
+        let l = &mut self.life;
+        for (when, text, cause) in [("Waffe", &mut l.waffe, Cause::Weapon), ("Diebstahl", &mut l.dieb, Cause::Theft), ("Kampf", &mut l.kampf, Cause::Fight), ("Verletzte", &mut l.wunde, Cause::Hurt)] {
+            ui.horizontal(|ui| {
+                ui.add_sized([92.0, 20.0], egui::Label::new(RichText::new(when).font(theme::body(13.5)).color(theme::INK_2)));
+                widgets::field(ui, widgets::input(text, &data::remark(&plain, cause, 0)).char_limit(120));
+            });
+        }
     }
 
     fn memory(&mut self, ui: &mut Ui, shell: &mut Shell, s: &Session, out: &mut Vec<Value>) {

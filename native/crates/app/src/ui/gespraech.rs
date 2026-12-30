@@ -2,7 +2,7 @@
 use super::ki::para;
 use super::Shell;
 use crate::design::{self as widgets, btn};
-use crate::ki::Spot;
+use crate::ki::{life_data, Spot};
 use crate::session::Session;
 use crate::theme::{self, body, bold, head};
 use egui::{vec2, Align, Context, Layout, RichText, Ui};
@@ -19,6 +19,8 @@ pub struct Gespraech {
     pub speak_as: String,
     /// Wunsch an den Tisch: diesen Laden öffnen
     pub shop: Option<String>,
+    /// womit die Figur einen eben angesprochen hat (ihre Sprechblase)
+    called: String,
 }
 
 /// Wer hinter einer Kennung am Tisch steckt.
@@ -30,6 +32,7 @@ impl Gespraech {
     pub fn open(&mut self, cid: &str) {
         self.cid = Some(cid.to_string());
         self.text.clear();
+        self.called.clear();
     }
 
     pub fn show(&mut self, ctx: &Context, shell: &mut Shell, s: &mut Session, out: &mut Vec<Value>) {
@@ -60,6 +63,9 @@ impl Gespraech {
                             ui.set_width(260.0);
                             ui.label(RichText::new(&name).font(head(21.0)).color(theme::BRASS_HI));
                             para(ui, &desc.chars().take(140).collect::<String>(), theme::INK_2);
+                            if let Some(level) = s.lage.trust.get(s.me()).filter(|_| !s.is_gm()).and_then(|t| t.get(&cid)) {
+                                para(ui, &format!("{name} {}.", life_data::level_text(usize::from(*level))), theme::MOSS);
+                            }
                         });
                         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                             if btn("").icon("cross-mark").ghost().small().tip("Gespräch beenden").show(ui, &mut shell.art).clicked() {
@@ -67,6 +73,9 @@ impl Gespraech {
                             }
                         });
                     });
+                    if let Some(say) = s.lage.says.get(&cid).filter(|say| !say.stage) {
+                        self.called.clone_from(&say.text);
+                    }
                     self.history(ui, s, &cid, &name);
                     if talk {
                         self.speak(ui, shell, s, &cid, &name, out);
@@ -91,7 +100,9 @@ impl Gespraech {
         let mut lines: Vec<_> = s.state.log.values().filter(|e| e.kind == "chat" && (e.to_npc == cid || e.as_char == cid)).collect();
         lines.sort_by_key(|e| e.n);
         egui::ScrollArea::vertical().id_salt("verlauf").max_height(230.0).min_scrolled_height(120.0).stick_to_bottom(true).auto_shrink([false, true]).show(ui, |ui| {
-            if lines.is_empty() {
+            // Antworten stehen schon im Verlauf; Zurufe nur hier
+            let called = !self.called.is_empty() && !lines.iter().any(|e| e.text.starts_with(self.called.trim_end_matches('…')));
+            if lines.is_empty() && !called {
                 widgets::hint(ui, format!("Sprich {name} an."));
             }
             for e in lines.iter().skip(lines.len().saturating_sub(40)) {
@@ -99,6 +110,10 @@ impl Gespraech {
                 let whisper = if e.to.is_some() { " (leise)" } else { "" };
                 ui.label(RichText::new(format!("{}{whisper}", e.name)).font(bold(13.0)).color(if own { theme::BRASS_HI } else { theme::TEAL }));
                 ui.add(egui::Label::new(RichText::new(&e.text).font(body(15.0)).color(theme::INK)).wrap());
+            }
+            if called {
+                ui.label(RichText::new(format!("{name} ruft")).font(bold(13.0)).color(theme::BRASS_HI));
+                ui.add(egui::Label::new(RichText::new(&self.called).font(body(15.0)).color(theme::INK)).wrap());
             }
         });
     }
@@ -153,6 +168,7 @@ impl Gespraech {
         }
         if s.is_gm() {
             self.gm_setup(ui, shell, s);
+            self.gm_trust(ui, shell, s, cid, out);
         }
         widgets::toggle(ui, &mut self.private, "Leise (die anderen hören weder mich noch die Antwort)");
         ui.add_enabled_ui(free, |ui| {
@@ -200,6 +216,48 @@ impl Gespraech {
         }
         if !ears {
             widgets::hint(ui, "Zum Sprechen fehlt bei der Spielleitung die Spracherkennung.");
+        }
+    }
+
+    /// Wie sehr die Figur wem traut; die Spielleitung darf nachhelfen.
+    fn gm_trust(&self, ui: &mut Ui, shell: &mut Shell, s: &Session, cid: &str, out: &mut Vec<Value>) {
+        let Some(ch) = s.state.chars.get(cid).filter(|c| c.ai.is_some()) else { return };
+        let knows = ch.ai.as_ref().map_or("", |a| a.knows.as_str());
+        let secret = !life_data::npc(ch).geheim.trim().is_empty() || !life_data::split_knows(knows).1.trim().is_empty();
+        let me = match self.speak_as.as_str() {
+            "" => "gm".to_string(),
+            hero => format!("gm:{hero}"),
+        };
+        let mut people = life_data::trusted(ch);
+        if !people.iter().any(|p| p.0 == me) {
+            people.push((me.clone(), life_data::trust(ch, &me)));
+        }
+        people.sort_by_key(|p| (p.0 != me, p.0.clone()));
+        widgets::label(ui, "Vertrauen");
+        for (who, trust) in people.into_iter().take(8) {
+            let name = match who.strip_prefix("gm:") {
+                Some(hero) => s.state.chars.get(hero).map_or("?", |c| c.name.as_str()).to_string(),
+                None if who == "gm" => "Unbekannte Person".into(),
+                None => s.state.players.get(&who).map_or("?", |p| p.name.as_str()).to_string(),
+            };
+            ui.horizontal(|ui| {
+                ui.add_sized([150.0, 20.0], egui::Label::new(RichText::new(name).font(body(14.0)).color(theme::INK)).truncate());
+                let word = ["misstraut", "fremd", "vertraut", "verbunden"][trust.level()];
+                ui.add_sized([96.0, 20.0], egui::Label::new(RichText::new(format!("{word} ({})", trust.w)).font(body(13.0)).color(theme::INK_2)));
+                for (label, step) in [(" − ", -10), (" + ", 10)] {
+                    if btn(label).small().ghost().show(ui, &mut shell.art).clicked() {
+                        out.push(life_data::set_trust(cid, &who, life_data::Trust { w: trust.w + step, ..trust }));
+                    }
+                }
+                if secret {
+                    let tip = if trust.secret() { "Diese Person darf das Geheimnis erfahren" } else { "Geheimnis für diese Person freigeben" };
+                    if btn("Geheimnis").small().on(trust.secret()).tip(tip).show(ui, &mut shell.art).clicked() {
+                        // schon durch Vertrauen offen? dann nimmt der Knopf auch das zurück
+                        let w = if trust.secret() { trust.w.min(life_data::SECRET_AT - 1) } else { trust.w };
+                        out.push(life_data::set_trust(cid, &who, life_data::Trust { w, offen: !trust.secret() }));
+                    }
+                }
+            });
         }
     }
 

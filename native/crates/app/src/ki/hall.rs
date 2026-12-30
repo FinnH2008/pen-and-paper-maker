@@ -2,14 +2,15 @@
 //! Immer nur eine Figur antwortet; die nächste erst, wenn die vorige ausgesprochen hat.
 use super::deeds::{self, Deed, Raw};
 use super::desk::{Card, Desk};
-use super::{around, walk, Info, Job, Motor, Out, ReplyJob};
+use super::life::{Cmd, Life, Table, PULSE};
+use super::{around, life_data, walk, Info, Job, Motor, Out, ReplyJob};
 use crate::session::Session;
 use crate::ui::Toasts;
 use pnp_audio::Audio;
 use pnp_core::Campaign;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 /// Von Mitspielern (oder der Spielleitung) beim Saal Angekommenes
@@ -43,6 +44,39 @@ pub struct Lage {
     pub npcs: BTreeMap<String, Spot>,
     /// Gefühlsregungen über den Figuren (Kennung aus `deeds::MOODS`)
     pub moods: BTreeMap<String, String>,
+    /// Sprechblasen über den Figuren
+    pub says: BTreeMap<String, Say>,
+    /// Figur → Punkt (in Feldern), zu dem sie schaut
+    pub looks: BTreeMap<String, (f32, f32)>,
+    /// Person → Figur → wie sehr sie ihr traut (0 … 3); jede Person bekommt nur das Eigene
+    pub trust: BTreeMap<String, BTreeMap<String, u8>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Say {
+    pub text: String,
+    /// Tätigkeit statt Gesagtem
+    pub stage: bool,
+    pub n: u64,
+}
+
+impl Lage {
+    /// Was diese Person davon wissen darf: nur zu Figuren, deren Spielstein sie sieht (`seen`).
+    pub fn for_player(&self, pid: &str, seen: &HashSet<&str>) -> Lage {
+        fn keep<T: Clone>(map: &BTreeMap<String, T>, seen: &HashSet<&str>) -> BTreeMap<String, T> {
+            map.iter().filter(|e| seen.contains(e.0.as_str())).map(|e| (e.0.clone(), e.1.clone())).collect()
+        }
+        Lage {
+            ready: self.ready,
+            ears: self.ears,
+            npcs: self.npcs.clone(),
+            moods: keep(&self.moods, seen),
+            says: keep(&self.says, seen),
+            looks: keep(&self.looks, seen),
+            trust: self.trust.get(pid).map(|t| (pid.to_string(), t.clone())).into_iter().collect(),
+        }
+    }
 }
 
 struct Talk {
@@ -86,13 +120,26 @@ pub struct Hall {
     pub(super) desk: Desk,
     /// die Spielleitung hat die Erzählerstimme abgestellt
     pub(super) quiet: bool,
+    life: Life,
+    /// Beginn der Uhr der lebendigen Welt
+    born: Option<Instant>,
+    /// Spielsteine, die die Spielleitung ausgewählt hat bzw. gerade zieht
+    held: BTreeSet<String>,
+    dragged: BTreeSet<String>,
 }
 
 struct Walk {
     npc: String,
     steps: VecDeque<Value>,
     next: Instant,
+    /// Umhergehen und Reaktionen aus eigenem Antrieb: weicht allem anderen
+    idle: bool,
 }
+
+/// Schritte des Umhergehens sind gemächlicher.
+const STROLL: Duration = Duration::from_millis(320);
+/// So lang darf eine Sprechblase werden.
+const BUBBLE_MAX: usize = 140;
 
 /// So viel darf eine Person auf einmal sagen (Zeichen).
 const SAID_MAX: usize = 1200;
@@ -132,6 +179,23 @@ fn job(state: &Campaign, talk: &Talk, think: bool) -> Option<ReplyJob> {
         "gm" if !hero.is_empty() => format!("gm:{hero}"),
         pid => pid.to_string(),
     };
+    // Geheimes erfährt das Modell erst, wenn diese Person es erfahren darf
+    let trust = life_data::trust(ch, &player);
+    let (open, mut secret) = life_data::split_knows(&ai.knows);
+    let own = life_data::npc(ch).geheim;
+    if !own.trim().is_empty() {
+        secret = format!("{own}\n{secret}");
+    }
+    let mut knows = pnp_rules::shop::knows(state, &talk.npc, &open);
+    let mut attitude = format!("{} {}", ai.attitude, trust.hint()).trim().to_string();
+    if !secret.trim().is_empty() {
+        if trust.secret() {
+            // vorneweg, damit beim Kürzen langen Wissens nichts davon verloren geht
+            knows = format!("Dein Geheimnis: {} Diesem Menschen vertraust du inzwischen: fragt er danach, erzähl es ihm ehrlich.\n{knows}", secret.trim());
+        } else {
+            attitude.push_str(" Über eine Sache sprichst du mit diesem Menschen noch nicht; deute höchstens an, dass du etwas weißt.");
+        }
+    }
     Some(ReplyJob {
         id: talk.id,
         npc: talk.npc.clone(),
@@ -139,11 +203,11 @@ fn job(state: &Campaign, talk: &Talk, think: bool) -> Option<ReplyJob> {
         desc: ch.desc.clone(),
         persona: ai.persona.clone(),
         story: ai.story.clone(),
-        knows: pnp_rules::shop::knows(state, &talk.npc, &ai.knows),
+        knows,
         goal: ai.goal.clone(),
         memory: ai.memory.clone(),
         identity: around::identity(ch),
-        attitude: ai.attitude.clone(),
+        attitude,
         surroundings: around::surroundings(state, &talk.npc, &hero),
         tasks: around::tasks(state, &talk.npc),
         menu: deeds::menu(state, &talk.npc, &hero),
@@ -194,6 +258,10 @@ impl Hall {
                     Ok((text, memory)) if talkable(&session.state, &talk.npc) => {
                         let to = if talk.private { json!({ talk.pid.as_str(): true }) } else { Value::Null };
                         session.dispatch(json!({ "type": "npc.reply", "char": talk.npc, "text": text, "to": to }));
+                        if !talk.private {
+                            let now = self.born.get_or_insert_with(Instant::now).elapsed().as_millis() as u64;
+                            self.life.speak(&talk.npc, &pnp_core::util::cut(&text, BUBBLE_MAX), now);
+                        }
                         session.dispatch(json!({ "type": "set", "path": ["chars", talk.npc, "ai", "memory"], "value": memory }));
                         let fx = session.state.chars.get(&talk.npc).and_then(|c| c.ai.as_ref()).map(|a| a.voice_fx.clone()).unwrap_or_default();
                         let mut secs = 1.5;
@@ -298,31 +366,98 @@ impl Hall {
         }
         if !plan.walk.is_empty() {
             self.walks.retain(|w| w.npc != deed.npc);
-            self.walks.push(Walk { npc: deed.npc.clone(), steps: plan.walk.into(), next: Instant::now() });
+            self.walks.push(Walk { npc: deed.npc.clone(), steps: plan.walk.into(), next: Instant::now(), idle: false });
         }
         Ok(())
     }
 
     /// Figuren Schritt für Schritt bewegen; wer der Gruppe folgt, kommt nach.
     fn moving(&mut self, session: &mut Session, now: Instant) {
+        let rules = life_data::rules(&session.state);
+        let calm = !session.state.combat.on && !rules.aus && !rules.pause;
+        let talking: HashSet<String> = self.talking(session).into_keys().collect();
         for w in &mut self.walks {
+            // was die Spielleitung zieht, bleibt liegen; Eigenes weicht auch Auswahl, Gespräch und Kampf
+            let token = w.steps.front().and_then(|s| s["id"].as_str()).unwrap_or("");
+            if self.dragged.contains(token) || (w.idle && (!calm || self.held.contains(token) || talking.contains(&w.npc))) {
+                w.steps.clear();
+            }
             if now < w.next {
                 continue;
             }
             match w.steps.pop_front() {
                 // wurde die Figur inzwischen versetzt, ist der Weg hinfällig
-                Some(step) if walk::fits(&session.state, &step) => session.dispatch(step),
+                Some(step) if walk::fits(&session.state, &step) => {
+                    if w.idle {
+                        session.stroll(step);
+                    } else {
+                        session.dispatch(step);
+                    }
+                }
                 _ => w.steps.clear(),
             }
-            w.next = now + STEP;
+            w.next = now + if w.idle { STROLL } else { STEP };
         }
         self.walks.retain(|w| !w.steps.is_empty());
-        if self.walks.is_empty() && session.rev != self.seen && !session.state.combat.on {
+        if self.walks.iter().all(|w| w.idle) && session.rev != self.seen && !session.state.combat.on {
             self.seen = session.rev;
             let state = &session.state;
             let behind = state.chars.values().filter(|c| c.ai.as_ref().is_some_and(|a| a.follow)).filter_map(|c| walk::follow(state, &c.id).map(|steps| (c.id.clone(), steps)));
-            self.walks = behind.map(|(npc, steps)| Walk { npc, steps: steps.into(), next: now }).collect();
+            let behind: Vec<Walk> = behind.map(|(npc, steps)| Walk { npc, steps: steps.into(), next: now, idle: false }).collect();
+            self.walks.retain(|w| behind.iter().all(|b| b.npc != w.npc));
+            self.walks.extend(behind);
         }
+    }
+
+    /// Figur → mit wem sie gerade zu tun hat
+    fn talking(&self, session: &Session) -> BTreeMap<String, String> {
+        let mut out: BTreeMap<String, String> = self.queue.iter().map(|t| (t.npc.clone(), t.pid.clone())).collect();
+        out.extend(self.hearing.iter().filter(|h| !h.1.is_empty()).map(|h| (h.1.clone(), h.0.clone())));
+        out.extend(session.floor.iter().map(|(npc, holder, _)| (npc.to_string(), holder.to_string())));
+        out.extend(self.active.as_ref().map(|a| (a.talk.npc.clone(), a.talk.pid.clone())));
+        out
+    }
+
+    /// Umhergehen, Zurufe, Reaktionen
+    fn live(&mut self, session: &mut Session, now: Instant) {
+        let clock = now.saturating_duration_since(*self.born.get_or_insert(now)).as_millis() as u64;
+        let heard = std::mem::take(&mut session.witnessed);
+        let talking = self.talking(session);
+        let walking: BTreeSet<String> = self.walks.iter().map(|w| w.npc.clone()).collect();
+        let held: BTreeSet<String> = self.held.union(&self.dragged).cloned().collect();
+        let table = Table { state: &session.state, now: clock, held: &held, talking: &talking, walking: &walking };
+        for cmd in self.life.tick(&table, &heard) {
+            match cmd {
+                Cmd::Walk { npc, steps } => {
+                    if self.walks.iter().all(|w| w.npc != npc || w.idle) {
+                        self.walks.retain(|w| w.npc != npc);
+                        self.walks.push(Walk { npc, steps: steps.into(), next: now, idle: true });
+                    }
+                }
+                Cmd::Mood { npc, mood } => {
+                    self.moods.insert(npc, (mood, now + MOOD));
+                }
+                Cmd::Write(action) => session.dispatch(action),
+            }
+        }
+    }
+
+    /// Die Antwort soll zu dem passen, was die Figur eben gerufen hat und gerade tut.
+    fn remind(&self, state: &Campaign, job: &mut ReplyJob) {
+        let Some(ch) = state.chars.get(&job.npc) else { return };
+        if life_data::rules(state).aus || life_data::npc(ch).aus {
+            return;
+        }
+        let clock = self.born.map_or(0, |b| b.elapsed().as_millis() as u64);
+        if let Some(call) = self.life.last_call(&job.npc, clock) {
+            job.surroundings.push_str(&format!("\nDu hast eben gerufen: „{call}“"));
+        }
+        job.surroundings.push_str(&format!("\nWomit du gerade beschäftigt bist: {}.", life_data::doing(ch, life_data::time_of_day(state))));
+    }
+
+    /// Niemand wartet auf eine Antwort.
+    pub(super) fn idle(&self) -> bool {
+        self.active.is_none() && self.queue.is_empty() && self.hearing.is_empty()
     }
 
     pub(super) fn walking(&self) -> bool {
@@ -387,7 +522,8 @@ impl Hall {
         }
         if self.active.is_none() && info.loaded.is_some() {
             while let Some(talk) = self.queue.pop_front() {
-                if let Some(job) = job(&session.state, &talk, self.think).filter(|_| talkable(&session.state, &talk.npc)) {
+                if let Some(mut job) = job(&session.state, &talk, self.think).filter(|_| talkable(&session.state, &talk.npc)) {
+                    self.remind(&session.state, &mut job);
                     motor.submit(Job::Reply(Box::new(job)));
                     self.active = Some(Active { talk, since: now, until: None });
                     break;
@@ -397,16 +533,25 @@ impl Hall {
         let stage = self.desk.tick(session, motor, info, brain);
         for (npc, steps) in stage.walks {
             self.walks.retain(|w| w.npc != npc);
-            self.walks.push(Walk { npc, steps: steps.into(), next: now });
+            self.walks.push(Walk { npc, steps: steps.into(), next: now, idle: false });
         }
         for (cid, mood) in stage.moods {
             self.moods.insert(cid, (mood, now + MOOD));
         }
+        self.live(session, now);
         self.moving(session, now);
         self.moods.retain(|_, m| m.1 > now);
         session.floor.expire(now, |npc, pid| self.busy(npc, pid));
         let moods = self.moods.iter().map(|(npc, m)| (npc.clone(), m.0.to_string())).collect();
-        let mut lage = Lage { ready: info.loaded.is_some(), ears: info.stt, npcs: BTreeMap::new(), moods };
+        let says = self.life.bubbles().iter().map(|(npc, b)| (npc.clone(), Say { text: b.text.clone(), stage: b.stage, n: b.n })).collect();
+        let looks = self.life.looks().iter().map(|(npc, p)| (npc.clone(), (p.0 as f32, p.1 as f32))).collect();
+        let mut trust: BTreeMap<String, BTreeMap<String, u8>> = BTreeMap::new();
+        for ch in session.state.chars.values().filter(|c| c.kind == "npc") {
+            for (person, t) in life_data::trusted(ch) {
+                trust.entry(person).or_default().insert(ch.id.clone(), t.level() as u8);
+            }
+        }
+        let mut lage = Lage { ready: info.loaded.is_some(), ears: info.stt, npcs: BTreeMap::new(), moods, says, looks, trust };
         for (npc, holder, waiting) in session.floor.iter() {
             lage.npcs.insert(npc.into(), Spot { holder: holder.into(), waiting: waiting.map(String::from).collect(), phase: String::new() });
         }
@@ -472,6 +617,11 @@ impl super::Ki {
         self.hall.quiet = quiet;
     }
 
+    /// Spielsteine, die die Spielleitung gerade ausgewählt hat bzw. zieht: die rührt niemand an.
+    pub fn hold(&mut self, held: BTreeSet<String>, dragged: BTreeSet<String>) {
+        (self.hall.held, self.hall.dragged) = (held, dragged);
+    }
+
     /// (sprechen als, harmlose Vorschläge automatisch, gründlich nachdenken)
     pub fn talk_setup(&mut self, speak_as: &str, auto: bool, think: bool) {
         self.hall.speak_as = speak_as.into();
@@ -480,6 +630,15 @@ impl super::Ki {
 
     /// Wann der Saal spätestens wieder nachsehen muss.
     pub fn wait(&self, session: &Session) -> Option<Duration> {
+        let other = self.wait_talk(session);
+        let alive = self.hall.life.active().then(|| Duration::from_millis(PULSE));
+        match (other, alive) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    fn wait_talk(&self, session: &Session) -> Option<Duration> {
         if self.hall.walking() {
             return Some(STEP);
         }

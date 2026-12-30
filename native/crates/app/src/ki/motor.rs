@@ -1,6 +1,7 @@
 //! Die KI auf zwei eigenen Fäden: einer schreibt (Sprachmodell), einer hört und spricht. Die Oberfläche
 //! wartet nie; Ergebnisse kommen über [`Motor::poll`].
 use super::draft::{ChestD, ChoiceD, MonsterD, NodeD, Thing};
+use super::life_data::NpcLife;
 use super::{Adventure, Fit, Info, Job, NpcSeed, Out, Progress, ReplyJob, Row, SceneDraft, Sound, WishJob};
 use pnp_ai::prompts::{self, AdventureRequest, DeedMenu, NpcDraft, NpcMemory, NpcProfile, PublicContext, PublicScene, Said, VoiceChoice};
 use pnp_ai::{Ai, DownloadState, Fits, Message, Request};
@@ -94,7 +95,7 @@ impl Motor {
     }
 
     pub fn submit(&mut self, job: Job) {
-        if matches!(job, Job::Adventure { .. } | Job::Scene { .. } | Job::Npc { .. } | Job::Chronicle { .. }) {
+        if matches!(job, Job::Adventure { .. } | Job::Scene { .. } | Job::Npc { .. } | Job::Chronicle { .. } | Job::Life(_)) {
             self.stop.store(false, Ordering::SeqCst);
         }
         let Some(live) = self.live() else { return };
@@ -283,6 +284,10 @@ impl Hand {
                 self.line.send(Out::Transcript { pid, npc, private, act, text });
             }
             Job::Wish(job) => self.wish(*job),
+            Job::Life(job) => {
+                let result = self.life(&job).map(Box::new);
+                self.line.send(Out::Life { cid: job.cid, result });
+            }
             // ohne Sprachausgabe bleibt es beim Text
             Job::Tell { text } => {
                 if let Ok(audio) = self.speak(&text, NARRATOR) {
@@ -401,6 +406,21 @@ impl Hand {
         let Ok(answer) = self.ai.generate("handlung", Request { messages, max_tokens: 120, temperature: 0.2 }, |_| {}) else { return };
         let raw = prompts::parse_deeds(&answer).into_iter().map(|d| super::deeds::Raw { key: d.key, fields: d.fields }).collect();
         self.line.send(Out::Deeds { npc: job.npc.clone(), pid: job.pid.clone(), hero: job.hero.clone(), private: job.private, raw });
+    }
+
+    /// Zurufe und Tagesablauf auf Vorrat
+    fn life(&self, job: &super::LifeJob) -> Result<NpcLife, String> {
+        let ask = prompts::LifeAsk { name: job.name.clone(), desc: job.desc.clone(), persona: job.persona.clone(), place: job.place.clone() };
+        for _ in 0..2 {
+            let text = self.ai.generate("werk", Request { messages: prompts::life_messages(&ask), max_tokens: 360, temperature: 0.6 }, |_| {})?;
+            if let Some(l) = prompts::parse_life(&text, &job.name) {
+                return Ok(NpcLife { rufe: l.calls, freund: l.friend, tun: l.doing.to_vec(), waffe: l.weapon, dieb: l.theft, kampf: l.fight, wunde: l.hurt, ..NpcLife::default() });
+            }
+            if self.stop.load(Ordering::SeqCst) {
+                return Err("Abgebrochen.".into());
+            }
+        }
+        Err("Das Modell hat keine brauchbaren Zurufe geliefert. Bitte erneut versuchen.".into())
     }
 
     fn create(&self, wish: &str, context: &str, others: &[(String, String)], taken: &[VoiceChoice]) -> Result<NpcSeed, String> {

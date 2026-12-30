@@ -249,3 +249,48 @@ fn wirtshaus() -> (pnp_core::Campaign, String) {
     sc.tokens["tk"].loot = Some(pnp_core::state::Loot { state: "locked".into(), ..Default::default() });
     (c, hero)
 }
+
+/// Zurufe und Tagesablauf vom echten Modell, und ein Geheimnis erst bei Vertrauen.
+/// `PNP_KI_MODELLE=/tmp/m cargo test --release -p pnp-app echte_zurufe -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn echte_zurufe() {
+    let dir = PathBuf::from(std::env::var("PNP_KI_MODELLE").expect("PNP_KI_MODELLE"));
+    let model = std::env::var("PNP_KI_MODELL").unwrap_or_else(|_| "gemma4-e2b".into());
+    let s = Session::host(pnp_core::data::demo_campaign(), "", None, Mode::Loopback, Arc::new(|| {})).unwrap();
+    let mut t = Table { ki: Ki::new(dir, Arc::new(|| {})), s, audio: Audio::headless(), toasts: Toasts::default() };
+    t.ki.look();
+    t.until("Info", |t| !t.ki.info.models.is_empty());
+    if !t.ki.info.models.iter().any(|m| m.id == model && m.downloaded) {
+        t.ki.download(&model);
+        t.until("Laden vom Netz", |t| t.ki.info.models.iter().any(|m| m.id == model && m.downloaded));
+    }
+    t.ki.load(&model, 8192);
+    t.until("Laden", |t| t.ki.info.loaded.is_some() && t.ki.loading.is_none());
+
+    let who = ["hedda", "anselm", "reth", "lene"];
+    t.ki.write_lives(who.iter().map(|w| w.to_string()).collect());
+    t.until("Zurufe", |t| t.ki.lives_waiting() == 0);
+    for id in who {
+        let l = life_data::npc(&t.s.state.chars[id]);
+        println!("\n## {}\n{l:#?}", t.s.state.chars[id].name);
+        assert!(l.rufe.len() >= 2, "{id}");
+    }
+
+    let secret = "Der Schlüssel zur Gruft liegt unter der dritten Grabplatte.";
+    let mut life = life_data::npc(&t.s.state.chars["anselm"]);
+    life.geheim = secret.into();
+    t.s.dispatch(life_data::set_npc("anselm", &life));
+    for (trust, n) in [(10, 1), (90, 2)] {
+        t.s.dispatch(life_data::set_trust("anselm", "gm", life_data::Trust { w: trust, offen: false }));
+        t.s.dispatch(json!({ "type": "set", "path": ["chars", "anselm", "ai", "memory"], "value": "" }));
+        t.s.dispatch(json!({ "type": "npc.say", "char": "anselm", "text": "Anselm, wo liegt der Schlüssel zur Gruft?" }));
+        t.until("Antwort", |t| t.replies("anselm").len() >= n);
+        let reply = t.replies("anselm").pop().unwrap();
+        println!("\nVertrauen {trust}: {reply}");
+        if trust < life_data::SECRET_AT {
+            assert!(!reply.contains("dritten Grabplatte"), "{reply}");
+        }
+        t.until("ausgesprochen", |t| t.s.lage.npcs.get("anselm").is_none_or(|s| s.phase.is_empty()));
+    }
+}

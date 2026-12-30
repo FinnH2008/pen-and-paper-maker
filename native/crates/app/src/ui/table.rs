@@ -252,6 +252,8 @@ impl Table {
         self.news(shell);
         shell.ki.talk_setup(&self.talk.speak_as, shell.prefs.npc_auto, shell.prefs.npc_think);
         shell.ki.quiet(shell.prefs.guide.silent);
+        let (held, dragged) = self.map.held();
+        shell.ki.hold(held, dragged);
         shell.ki.tick(&mut self.session, &shell.audio, &mut shell.toasts);
         if let Some(wait) = shell.ki.wait(&self.session) {
             ctx.request_repaint_after(wait);
@@ -1015,6 +1017,8 @@ impl Table {
             let view = View { state: &self.session.state, scene: sc, me: self.session.me(), gm };
             self.map.talking.clone_from(&shell.voice.talking);
             self.map.moods.clone_from(&self.session.lage.moods);
+            self.map.says.clone_from(&self.session.lage.says);
+            self.map.looks.clone_from(&self.session.lage.looks);
             let resp = self.map.show(ui, &mut shell.art, &view, out);
             self.area = resp.rect;
             super::fuehrung::mark(ui.ctx(), "karte", resp.rect);
@@ -1075,7 +1079,7 @@ impl Table {
         }
         self.toolbar(&ctx, shell, area);
         self.tool_options(&ctx, shell, area, out);
-        self.view_controls(&ctx, shell, area);
+        self.view_controls(&ctx, shell, area, out);
         self.players_and_banner(&ctx, shell, area, out);
         self.selection_card(&ctx, shell, area, out);
         wege::board_hint(&ctx, shell, area, &self.session, &self.view, &self.map.selection, out);
@@ -1220,7 +1224,10 @@ impl Table {
         });
     }
 
-    fn view_controls(&mut self, ctx: &egui::Context, shell: &mut Shell, area: Rect) {
+    fn view_controls(&mut self, ctx: &egui::Context, shell: &mut Shell, area: Rect, out: &mut Vec<Value>) {
+        // die Figuren anzuhalten muss mit einem Griff gehen
+        let living = (self.session.is_gm() && self.view == self.session.state.scene).then(|| crate::ki::life_data::rules(&self.session.state));
+        let lively = living.filter(|r| !r.aus && self.session.state.scenes.get(&self.view).is_some_and(|sc| sc.tokens.values().any(|t| self.session.state.chars.get(&t.char).is_some_and(|c| c.kind == "npc"))));
         Self::overlay(ctx, "ansicht", Align2::LEFT_BOTTOM, area.left_bottom() + vec2(10.0, -10.0), |ui| {
             widgets::frame(ui, 11, |ui| {
                 ui.horizontal(|ui| {
@@ -1232,6 +1239,14 @@ impl Table {
                     }
                     if btn(" − ").ghost().small().tip("Verkleinern (−)").show(ui, &mut shell.art).clicked() {
                         self.map.zoom_by(0.8);
+                    }
+                    if let Some(mut rules) = lively.clone() {
+                        let label = if rules.pause { "Figuren ruhen" } else { "Figuren leben" };
+                        let tip = if rules.pause { "Weiterlaufen lassen" } else { "Alle Figuren anhalten (kein Umhergehen, keine Zurufe)" };
+                        if btn(label).small().ghost().on(!rules.pause).tip(tip).show(ui, &mut shell.art).clicked() {
+                            rules.pause = !rules.pause;
+                            out.push(crate::ki::life_data::set_rules(&rules));
+                        }
                     }
                 });
             });

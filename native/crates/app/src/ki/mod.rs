@@ -8,6 +8,9 @@ pub mod draft;
 pub mod story_scenes;
 mod floor;
 mod hall;
+mod life;
+pub mod life_data;
+mod scribe;
 #[cfg(all(test, feature = "ki"))]
 mod echt;
 #[cfg(feature = "ki")]
@@ -21,8 +24,9 @@ pub mod wish;
 pub use desk::Card;
 pub use draft::{Adventure, NpcSeed, SceneDraft};
 pub use floor::Floor;
-pub use hall::{talkable, Incoming, Lage, Spot};
+pub use hall::{talkable, Incoming, Lage, Say, Spot};
 pub use motor::{Motor, VOICES};
+pub use scribe::{lacking, merge, LifeJob};
 
 use crate::session::Session;
 use crate::ui::Toasts;
@@ -146,6 +150,8 @@ pub enum Job {
     /// `others`: (Name, Beschreibung) der vorhandenen Figuren; `taken`: vergebene (Stimme, Filter)
     Npc { wish: String, context: String, others: Vec<(String, String)>, taken: Vec<(String, String)> },
     Chronicle { lines: Vec<String>, previous: String },
+    /// Zurufe und Tagesablauf einer Figur
+    Life(Box<LifeJob>),
     /// Vorschlag zu einem freien Vorhaben
     Wish(Box<WishJob>),
     /// Erzählerstimme: was gerade geschehen ist
@@ -171,6 +177,7 @@ pub enum Out {
     Scene(Result<SceneDraft, String>),
     Npc(Result<NpcSeed, String>),
     Chronicle(Result<String, String>),
+    Life { cid: String, result: Result<Box<life_data::NpcLife>, String> },
     Transcript { pid: String, npc: String, private: bool, act: Option<Value>, text: Result<String, String> },
     /// Vorschlag des Modells zu einem Vorhaben (ungeprüft)
     Wish { id: String, raw: Option<wish::Raw> },
@@ -187,6 +194,8 @@ pub enum Kind {
     Chronicle,
     /// Szene zu einem Story-Abschnitt
     StoryScene,
+    /// Zurufe und Tagesablauf für das offene Figurenfenster
+    Life,
 }
 
 /// Aufträge der Spielleitung und ihre Ergebnisse; bleiben liegen, bis die Oberfläche sie abholt.
@@ -199,6 +208,7 @@ pub struct Work {
     pub story_scene: Option<SceneDraft>,
     pub npc: Option<NpcSeed>,
     pub chronicle: Option<String>,
+    pub life: Option<life_data::NpcLife>,
     pub error: Option<(Kind, String)>,
 }
 
@@ -220,6 +230,7 @@ pub struct Ki {
     pub work: Work,
     pub recording: Option<Recording>,
     hall: hall::Hall,
+    scribe: scribe::Scribe,
 }
 
 impl Ki {
@@ -235,6 +246,7 @@ impl Ki {
             work: Work::default(),
             recording: None,
             hall: hall::Hall::default(),
+            scribe: Default::default(),
         }
     }
 
@@ -367,6 +379,12 @@ impl Ki {
                 Out::Scene(r) => self.done(Kind::Scene, r, |w, v| w.scene = Some(v)),
                 Out::Npc(r) => self.done(Kind::Npc, r, |w, v| w.npc = Some(v)),
                 Out::Chronicle(r) => self.done(Kind::Chronicle, r, |w, v| w.chronicle = Some(v)),
+                Out::Life { cid, result } if cid.is_empty() => self.done(Kind::Life, result, |w, v| w.life = Some(*v)),
+                Out::Life { cid, result } => {
+                    if let Some(action) = self.scribe.done(&session.state, &cid, result.ok().map(|l| *l)) {
+                        session.dispatch(action);
+                    }
+                }
                 Out::Preview(Ok((sound, fx))) => audio.play_speech(&sound.samples, sound.rate, &fx),
                 Out::Preview(Err(e)) => toasts.error(e),
                 Out::Error(e) => {
@@ -379,6 +397,27 @@ impl Ki {
         // Während des Ladens sammeln sich Ansprachen schon an
         let brain = self.info.loaded.is_some() || self.loading.is_some();
         self.hall.tick(session, &mut self.motor, &self.info, brain, toasts);
+        self.scribe.watch(&session.state, session.rev, Self::AVAILABLE && brain);
+        // Vorräte schreibt die KI nebenbei: nie, während jemand auf eine Antwort wartet
+        if self.info.loaded.is_some() && self.loading.is_none() && self.work.busy.is_none() && self.hall.idle() {
+            if let Some(job) = self.scribe.next(&session.state) {
+                self.motor.submit(Job::Life(Box::new(job)));
+            }
+        }
+    }
+
+    /// Zurufe und Tagesablauf für diese Figuren schreiben lassen (im Hintergrund).
+    pub fn write_lives(&mut self, cids: Vec<String>) {
+        self.scribe.add(cids);
+    }
+
+    /// Wie viele Figuren noch auf ihre Zurufe warten
+    pub fn lives_waiting(&self) -> usize {
+        self.scribe.waiting()
+    }
+
+    pub fn stop_lives(&mut self) {
+        self.scribe.clear();
     }
 
     fn done<T>(&mut self, kind: Kind, result: Result<T, String>, keep: impl FnOnce(&mut Work, T)) {
@@ -393,6 +432,7 @@ impl Ki {
     pub fn leave(&mut self, audio: &Audio) {
         self.drop_recording(audio);
         self.hall = hall::Hall::default();
+        self.scribe = Default::default();
         if self.work.busy.is_some() {
             self.motor.cancel_work();
         }

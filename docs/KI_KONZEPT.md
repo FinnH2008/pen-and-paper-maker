@@ -26,11 +26,26 @@ im Chat und vorgelesen (abschaltbar mit der Erzählerstimme).
   Grafikkarte (4 Kerne) dauert ein Vorschlag 25–90 s. Mit Grafikkarte noch nicht gemessen.
 - Noch offen: Probe aller Stimmen mit echtem Mikrofon und Vorlesen mit dem Sprachmodell.
 
-## 3. Lebendige Welt, ohne ständig zu rechnen
-- Beim Erschaffen je NPC einige Zurufe und eine Tagesroutine vorab erzeugen (ohne Wartezeit abspielbar).
-- Untätiges Umhergehen, Blick zur Gruppe, Sprechblasen.
-- Vertrauen je Spieler; Geheimnisse erst ab Vertrauen oder gelungener Probe.
-- Reaktionen auf Ereignisse (Waffe gezogen, Diebstahl, Kampf in der Nähe).
+## 3. Lebendige Welt, ohne ständig zu rechnen (eingebaut)
+NPCs der aktiven Szene streifen um ihren Platz und ihren Arbeitsort, schauen zur Gruppe, grüßen und rufen in
+Sprechblasen; dazu je Tageszeit eine kleine Beschäftigung. Während des Spiels rechnet dafür kein Modell.
+
+- **Zurufe und Tagesablauf:** handgeschriebene Vorgaben je Art der Figur; eigene schreibt die KI einmal je neuer
+  Figur oder auf Knopfdruck (im Charakterfenster oder für alle im Reiter „Tisch“). Alles ist von Hand änderbar.
+- **Vertrauen** je Person und Figur: steigt durch freundliches Reden, Geschenke, erledigte Aufträge und eine
+  gelungene Probe, sinkt durch Grobheit, Waffe, Diebstahl und Angriff. Das Geheimnis (eigenes Feld oder Zeilen
+  „Geheim: …“ im Wissen) steht erst ab Vertrauen 60 oder nach der Probe in der Anfrage ans Modell; die
+  Spielleitung kann beides von Hand setzen.
+- **Reaktionen** auf Waffe, Diebstahl, Kampf und Verletzte, nur wer es sehen kann: kommentieren, zurückweichen,
+  verstecken, fliehen, hingehen, Wache rufen.
+- **Ruhe:** höchstens drei Blasen und zwei Läufer zugleich, Pausen zwischen Zurufen; im Kampf steht alles; was die
+  Spielleitung ausgewählt hat oder zieht, bleibt unberührt. Abschaltbar ganz und je Figur, „Anhalten“ unten auf der
+  Karte. Mitspieler sehen nur Blasen und Blicke von Figuren, die sie selbst sehen.
+- **Geprüft:** feste Tests mit eigener Uhr (`ki/life_tests.rs`); am Bildschirm Umhergehen, Zurufe, Reaktion auf eine
+  Waffe (bei Spielleitung und Mitspieler), Gesprächsfenster, Charakterfenster, Schalter. Mit E2B: Zurufe für vier
+  Figuren in etwa 90 s ohne Grafikkarte; das Geheimnis kam bei Vertrauen 90 und nicht bei 10.
+- **Schwächen:** Die Sätze von E2B sind oft hölzern oder wiederholen eine Anrede (vor dem Spiel durchsehen lohnt);
+  Waffe und Diebstahl werden an Wörtern in Chat und Rede erkannt; nur die aktive Szene lebt.
 
 ## 4. Regiehilfe für die Spielleitung
 „Was passiert jetzt?“ mit drei Vorschlägen, Gespräch zwischen NPCs, Zwischenfall, Zusammenfassung.

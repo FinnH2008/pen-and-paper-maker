@@ -7,6 +7,7 @@
 mod adventure;
 mod create;
 mod deeds;
+mod life;
 mod lines;
 mod memory;
 mod parse;
@@ -18,6 +19,7 @@ pub use adventure::{
 };
 pub use deeds::{deed_messages, parse_deeds, DeedMenu, RawDeed};
 pub use wish::{parse_wish, wish_messages, RawWish, WishAsk};
+pub use life::{life_messages, parse_life, LifeAsk, RawLife};
 pub use create::{create_npc_messages, parse_npc_creation, pick_voice, NpcCreation, VoiceChoice, VOICE_FILTERS};
 pub use memory::{remembering_messages, Line, NpcMemory, NpcProfile, Said, Thread, STRANGER};
 pub use parse::{json_objects, parse_ensemble, parse_story, NpcDraft, StoryDraft};

@@ -34,6 +34,8 @@ pub struct HostSide {
     pub password: String,
     dirty: Option<(Instant, Instant)>,
     pub save_failed: bool,
+    /// zuletzt geschickter Stand der Figuren je Mitspieler
+    told: HashMap<String, Lage>,
 }
 
 /// (Bildkennung, Upload)
@@ -76,6 +78,8 @@ pub struct Session {
     pub lage: Lage,
     /// Was beim Saal angekommen ist (nur beim Host)
     pub ki_in: Vec<Incoming>,
+    /// Was Leute eben getan haben (Person, Aktion) – darauf reagieren die Figuren (nur beim Host)
+    pub witnessed: Vec<(String, Value)>,
 }
 
 impl Session {
@@ -85,15 +89,15 @@ impl Session {
         }
         state.vc.clear();
         let host = Host::start(HostConfig { password: password.to_string(), secret_key, mode, wake: Some(wake), ..Default::default() }).map_err(|e| e.to_string())?;
-        let mut side = HostSide { host, views: HashMap::new(), uploads: HashMap::new(), released: Default::default(), ticket: String::new(), relay: false, password: password.to_string(), dirty: None, save_failed: false };
+        let mut side = HostSide { host, views: HashMap::new(), uploads: HashMap::new(), released: Default::default(), ticket: String::new(), relay: false, password: password.to_string(), dirty: None, save_failed: false, told: HashMap::new() };
         side.dirty = Some((Instant::now(), Instant::now()));
-        Ok(Session { side: Side::Host(Box::new(side)), state, ready: true, rev: 1, assets: Assets::default(), sounds: Default::default(), notes: Vec::new(), floor: Floor::default(), lage: Lage::default(), ki_in: Vec::new() })
+        Ok(Session { side: Side::Host(Box::new(side)), state, ready: true, rev: 1, assets: Assets::default(), sounds: Default::default(), notes: Vec::new(), floor: Floor::default(), lage: Lage::default(), ki_in: Vec::new(), witnessed: Vec::new() })
     }
 
     pub fn join(ticket: &str, profile: Profile, password: &str, mode: Mode, wake: Wake) -> Result<Session, String> {
         let client = Client::connect(ClientConfig { ticket: ticket.trim().to_string(), profile, password: password.to_string(), mode, wake: Some(wake) }).map_err(|e| e.to_string())?;
         let side = ClientSide { client, json: Value::Null, me: String::new(), status: Status::Connecting, pending: Vec::new(), version: None, held: Vec::new(), sent: Vec::new() };
-        Ok(Session { side: Side::Client(Box::new(side)), state: Campaign::default(), ready: false, rev: 0, assets: Assets::default(), sounds: Default::default(), notes: Vec::new(), floor: Floor::default(), lage: Lage::default(), ki_in: Vec::new() })
+        Ok(Session { side: Side::Client(Box::new(side)), state: Campaign::default(), ready: false, rev: 0, assets: Assets::default(), sounds: Default::default(), notes: Vec::new(), floor: Floor::default(), lage: Lage::default(), ki_in: Vec::new(), witnessed: Vec::new() })
     }
 
     pub fn is_gm(&self) -> bool {
@@ -140,6 +144,7 @@ impl Session {
                         }
                     }
                     h.sync(&self.state);
+                    witness(&mut self.witnessed, "gm", &action);
                     heard(&mut self.ki_in, &applied.events);
                     send_events(h, applied.events, &mut self.notes);
                 }
@@ -174,10 +179,22 @@ impl Session {
                     h.touch();
                 }
                 h.sync(&self.state);
+                witness(&mut self.witnessed, pid, &action);
                 heard(&mut self.ki_in, &applied.events);
                 send_events(h, applied.events, &mut self.notes);
             }
             Err(e) => self.notes.push(Note::Error(e)),
+        }
+    }
+
+    /// Ein Schritt beim Umhergehen: alle sehen ihn, aber deswegen wird nicht gleich gespeichert.
+    pub fn stroll(&mut self, step: Value) {
+        let Side::Host(h) = &mut self.side else { return };
+        if let Ok(applied) = crate::fight::apply(&mut self.state, &step, &Actor::Gm, &mut Env::new()) {
+            if applied.changed {
+                self.rev += 1;
+                h.sync(&self.state);
+            }
         }
     }
 
@@ -222,10 +239,8 @@ impl Session {
     /// Host: neuen Stand der Gespräche merken und allen sagen.
     pub fn tell_lage(&mut self, lage: Lage) {
         if let Side::Host(h) = &mut self.side {
-            if lage != self.lage {
-                h.host.send(To::All, &json!({ "t": "ki", "lage": lage }));
-                self.lage = lage;
-            }
+            self.lage = lage;
+            h.tell(&self.lage);
         }
     }
 
@@ -347,11 +362,13 @@ impl Session {
                     // erst jetzt erreichbar: voller Stand
                     let view = serde_json::to_value(view_for(&self.state, &pid)).unwrap_or(Value::Null);
                     h.host.send(To::Player(&pid), &json!({ "t": "state", "state": view }));
-                    h.host.send(To::Player(&pid), &json!({ "t": "ki", "lage": self.lage }));
+                    h.told.remove(&pid);
                     h.views.insert(pid, view);
+                    h.tell(&self.lage);
                 }
                 HostEvent::Leave { pid } => {
                     h.views.remove(&pid);
+                    h.told.remove(&pid);
                     self.floor.drop_player(&pid, Instant::now());
                     if let Some(p) = self.state.players.get_mut(&pid) {
                         p.online = false;
@@ -388,6 +405,7 @@ impl Session {
                                 h.touch();
                             }
                             h.sync(&self.state); // erst die Änderung, dann die Antwort
+                            witness(&mut self.witnessed, &pid, &action);
                             heard(&mut self.ki_in, &applied.events);
                             send_events(h, applied.events, &mut self.notes);
                             reply.send(Ok(applied.result.unwrap_or(Value::Null)));
@@ -598,6 +616,20 @@ impl HostSide {
         self.dirty = Some((self.dirty.map_or(now, |d| d.0), now));
     }
 
+    /// Sprechblasen, Blicke und Gefühle: jedem nur zu Figuren, die er auf der Karte sieht.
+    fn tell(&mut self, lage: &Lage) {
+        for (pid, view) in &self.views {
+            let scene = view["scene"].as_str().unwrap_or("");
+            let tokens = view["scenes"][scene]["tokens"].as_object();
+            let seen = tokens.into_iter().flatten().filter_map(|t| t.1["char"].as_str()).collect();
+        let own = lage.for_player(pid, &seen);
+            if self.told.get(pid) != Some(&own) {
+                self.host.send(To::Player(pid), &json!({ "t": "ki", "lage": own }));
+                self.told.insert(pid.clone(), own);
+            }
+        }
+    }
+
     /// Jedem nur seine Sicht, und davon nur die Änderungen.
     fn sync(&mut self, state: &Campaign) {
         for (pid, last) in &mut self.views {
@@ -608,6 +640,14 @@ impl HostSide {
                 *last = next;
             }
         }
+    }
+}
+
+/// Gesagtes und Getanes, auf das Figuren reagieren können, für den Saal vormerken.
+fn witness(list: &mut Vec<(String, Value)>, pid: &str, action: &Value) {
+    const WORTH: [&str; 6] = ["npc.say", "chat", "item.give", "loot.take", "fight.attack", "fight.cast"];
+    if list.len() < 64 && action["type"].as_str().is_some_and(|t| WORTH.contains(&t)) {
+        list.push((pid.to_string(), action.clone()));
     }
 }
 
@@ -784,6 +824,51 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
         host.stop();
         client.stop();
+    }
+
+    #[test]
+    fn sprechblasen_nur_zu_sichtbaren_figuren_und_nur_eigenes_vertrauen() {
+        use crate::ki::Say;
+        let wake: Wake = Arc::new(|| {});
+        let mut demo = pnp_core::data::demo_campaign();
+        let sid = demo.scene.clone();
+        demo.scenes[&sid].tokens.clear();
+        for (id, hidden) in [("hedda", false), ("anselm", true)] {
+            let t = pnp_core::Token { id: format!("t{id}"), char: id.into(), x: 2.5, y: 2.5, hidden, ..pnp_core::Token::new() };
+            demo.scenes[&sid].tokens.insert(t.id.clone(), t);
+        }
+        let mut host = Session::host(demo, "", None, Mode::Loopback, wake.clone()).unwrap();
+        for _ in 0..600 {
+            host.poll();
+            if matches!(&host.side, Side::Host(h) if !h.ticket.is_empty()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let Side::Host(h) = &host.side else { unreachable!() };
+        let profile = Profile { name: "Ada".into(), color: "#5b9bd5".into(), secret: "geheim-ada".into() };
+        let mut a = Session::join(&h.ticket.clone(), profile, "", Mode::Loopback, wake).unwrap();
+        pump(&mut host, &mut a, |_, c| c.ready);
+        let me = a.me().to_string();
+        let say = |t: &str| Say { text: t.into(), stage: false, n: 1 };
+        let lage = Lage {
+            says: [("hedda".to_string(), say("Hallo!")), ("anselm".to_string(), say("Pst!"))].into(),
+            moods: [("anselm".to_string(), "angst".to_string())].into(),
+            looks: [("hedda".to_string(), (1.0, 1.0)), ("anselm".to_string(), (1.0, 1.0))].into(),
+            trust: [(me.clone(), [("hedda".to_string(), 2u8)].into()), ("jemand".to_string(), [("hedda".to_string(), 3u8)].into())].into(),
+            ..Default::default()
+        };
+        host.tell_lage(lage.clone());
+        pump(&mut host, &mut a, |_, c| !c.lage.says.is_empty());
+        assert_eq!(a.lage.says.keys().collect::<Vec<_>>(), ["hedda"]);
+        assert!(a.lage.moods.is_empty() && a.lage.looks.len() == 1);
+        assert_eq!(a.lage.trust.keys().collect::<Vec<_>>(), [&me]);
+        // wird die Figur sichtbar, kommt ihre Blase nach
+        host.dispatch(json!({ "type": "set", "path": ["scenes", sid, "tokens", "tanselm", "hidden"], "value": false }));
+        host.tell_lage(lage);
+        pump(&mut host, &mut a, |_, c| c.lage.says.len() == 2);
+        host.stop();
+        a.stop();
     }
 
     #[test]

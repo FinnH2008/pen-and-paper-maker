@@ -117,6 +117,16 @@ Handzettel der Mitspieler. Ganzer Weg mit echten Modellen: `ki/echt.rs` (`--igno
 daraus gewöhnliche Aktionen. Nach dem Wurf (Probe mit `once`, kein zweiter Versuch) folgt `wish.done` mit der
 Erzählung. Die KI-Probe mit echtem Modell: `ki/echt.rs`, `echte_vorhaben`.
 
+## Lebendige Welt
+
+`ki/life.rs` läuft beim Host mit (alle 400 ms aus `hall.rs`, ohne Modell, mit Uhr und Zufall von außen, daher prüfbar:
+`life_tests.rs`): NPCs streifen um ihren Platz, schauen zur Gruppe, rufen ihr etwas zu und reagieren auf Waffe,
+Diebstahl, Kampf und Verletzte. Grenzen stehen als Konstanten oben in der Datei. `ki/life_data.rs` legt Zurufe und
+Tagesablauf, Vertrauen und Schalter in `extra` ab (alte Spielstände laden, Spieler-Sichten enthalten nichts davon) und
+hat die handgeschriebenen Vorgaben. Eigene Zurufe schreibt das Modell einmal je Figur (`ki/scribe.rs`,
+`prompts/life.rs`); echt geprüft mit `ki/echt.rs`, `echte_zurufe`. Sprechblasen und Blicke gehen als `{"t":"ki"}`
+an jeden Mitspieler einzeln, gefiltert auf die Figuren in seiner Sicht.
+
 ## Szenen zu Story-Abschnitten
 
 `ui/story_szenen.rs` (Knöpfe, Vorschau, „Alle Szenen erstellen“, `tick` in jedem Bild) und `ki/story_scenes.rs` (ohne
