@@ -29,3 +29,6 @@
 - Eigene Items mit Einstellungen (Werte, Wirkung, Seltenheit …); eigene Bilder hochladen und in der App zuschneiden (Ausschnitt, rund/eckig, drehen, Hintergrund entfernen).
 - Sprach-Chat: alle reden frei. Mit einem NPC spricht immer nur eine Person zur Zeit (Rederecht); nur ihre Stimme geht an den NPC, die anderen hören sie weiterhin.
 - KI-Modell: Gemma 4 E4B (oder E2B) mit großem Kontext; NPCs mit Gedächtnis, eigenem Charakter, Geschichte und eigener live erzeugter Stimme; mit KI-Hilfe erstellbar.
+- Spieler können Items vorschlagen; die Spielleitung genehmigt, ändert (abschwächt) oder lehnt mit Kommentar ab. Gilt sinnvollerweise auch für eigene Zauber und Talente.
+- Einstellungsmenü für alle: Sprach-Chat (Mikrofon, Ausgabe, Lautstärken, Sprechtaste), Grafik (Vollbild, VSync, FPS-Grenze, Effekte, Animationen, Oberflächengröße). Die Spielleitung hat zusätzlich Spiel- und KI-Einstellungen.
+- Idee für später (nicht jetzt): Stimmen von Mitspielern nachbilden, nur mit deren ausdrücklicher Zustimmung.
