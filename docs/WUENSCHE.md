@@ -32,3 +32,6 @@
 - Spieler können Items vorschlagen; die Spielleitung genehmigt, ändert (abschwächt) oder lehnt mit Kommentar ab. Gilt sinnvollerweise auch für eigene Zauber und Talente.
 - Einstellungsmenü für alle: Sprach-Chat (Mikrofon, Ausgabe, Lautstärken, Sprechtaste), Grafik (Vollbild, VSync, FPS-Grenze, Effekte, Animationen, Oberflächengröße). Die Spielleitung hat zusätzlich Spiel- und KI-Einstellungen.
 - Idee für später (nicht jetzt): Stimmen von Mitspielern nachbilden, nur mit deren ausdrücklicher Zustimmung.
+- Jeder hat eigene private Notizen.
+- Charakterbogen als alte Schriftrolle/Papyrus: darauf baut man den Charakter bei der Erstellung zusammen, und genau dieser Bogen bleibt dauerhaft ansehbar (mit Avatar; Grafik assets/ui/pergament.jpg).
+- Spielleitung kann sich jederzeit die Spielersicht einblenden (als Fenster auf dem Bildschirm oder abgelöst), am besten wählbar je Spieler.
