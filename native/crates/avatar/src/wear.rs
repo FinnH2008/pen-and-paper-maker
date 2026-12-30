@@ -1,6 +1,7 @@
 //! Körper, Kleidung und Rüstung.
 
 use crate::appearance::*;
+use crate::beast::BRASS;
 use crate::canvas::*;
 use crate::rig::*;
 
@@ -89,10 +90,11 @@ impl Ctx<'_> {
         self.a.race == Race::Skelett
     }
     pub fn skin_mat(&self, round: f32) -> Mat {
-        let m = if self.bony() { Mat::bone(round) } else { Mat::skin(round) };
+        let m = if self.bony() { Mat::bone(round) } else if self.a.race == Race::Uhrwerk { Mat::wood(round) } else { Mat::skin(round) };
         match self.a.skin_detail {
             SkinDetail::Schuppen => m.tex(Tex::Scale(9.0)),
             SkinDetail::Fell => m.tex(Tex::Fur),
+            SkinDetail::Federn => m.tex(Tex::Scale(15.0)),
             SkinDetail::Rinde => Mat::wood(round).tex(Tex::Fur),
             _ => m,
         }
@@ -136,7 +138,7 @@ impl Ctx<'_> {
         let bare = s.pants == Pants::Bare || (matches!(s.boots, Boots::Barfuss | Boots::Sandalen) && s.pants != Pants::Loose);
         if bare || s.boots == Boots::Barfuss {
             self.foot(cv, g);
-            self.bare_limb(cv, &c, &widths, 0.12);
+            self.bare_limb(cv, &c, &widths, 0.12, None);
         }
         match s.pants {
             Pants::Bare => {}
@@ -178,7 +180,7 @@ impl Ctx<'_> {
     }
 
     /// Nackte Gliedmaße oder Knochen.
-    fn bare_limb(&self, cv: &mut Cv, c: &[P], w: &[f32], round: f32) {
+    fn bare_limb(&self, cv: &mut Cv, c: &[P], w: &[f32], round: f32, seam: Option<(P, P)>) {
         let u = self.r.u;
         if self.bony() {
             let half = c.len() / 2;
@@ -202,8 +204,13 @@ impl Ctx<'_> {
             }
             return;
         }
+        if self.a.race == Race::Uhrwerk {
+            return self.clock_limb(cv, c, w);
+        }
         let skin = self.q.skin;
-        cv.part(&limb(c, w), skin, self.skin_mat(round * u), |l| {
+        let mut mat = self.skin_mat(round * u);
+        mat.fade = seam;
+        cv.part(&limb(c, w), skin, mat, |l| {
             // Muskelandeutung
             let m = along(c, 0.28);
             l.soft(m.0 - 0.03 * u, m.1, w[0] * 0.55, w[0] * 1.6, skin.light(0.5), 0.25);
@@ -233,8 +240,8 @@ impl Ctx<'_> {
         let (a, t) = (g.ankle, g.toe);
         let big = if self.a.race == Race::Halbling { 1.25 } else { 1.0 };
         let w = 0.15 * u * big;
-        let skin = self.q.skin;
-        let clawed = matches!(self.a.race, Race::Echse | Race::Drachenblut | Race::Katzenwesen);
+        let skin = self.paw_col();
+        let clawed = matches!(self.a.race, Race::Echse | Race::Drachenblut | Race::Katzenwesen | Race::Kraehenvolk | Race::Fuchsvolk);
         let p = edges(&[&[(a.0 - 0.09 * u, a.1 - 0.05 * u), (a.0 - 0.10 * u, a.1 + 0.05 * u), (t.0 - w, t.1 - 0.05 * u), (t.0 - w * 0.8, t.1 + 0.01 * u), (t.0, t.1 + 0.025 * u), (t.0 + w * 0.85, t.1 + 0.005 * u), (t.0 + w, t.1 - 0.06 * u), (a.0 + 0.11 * u, a.1 + 0.05 * u), (a.0 + 0.09 * u, a.1 - 0.05 * u)]]);
         cv.part(&p, skin, self.skin_mat(0.07 * u), |l| {
             for i in 0..4 {
@@ -377,9 +384,9 @@ impl Ctx<'_> {
         vec![
             (0.0, -0.10),
             (r.neck_w + g, -0.24),
-            (r.sw * 0.55, -0.08 - g),
-            (r.sw * 0.88 + g, 0.02),
-            (r.sw * 0.97 + g, 0.16),
+            (r.sw * 0.55, -0.095 - g),
+            (r.sw * 0.84 + g, -0.02),
+            (r.sw * 0.98 + g, 0.14),
             (r.chest + 0.02 + g, 0.50),
             (lerp(r.chest, r.waist, 0.7) + g + b * 0.10, r.waist_y * 0.82),
             (r.waist + g + b * 0.04, r.waist_y),
@@ -670,6 +677,14 @@ impl Ctx<'_> {
             for i in 0..5 {
                 let k = r.p(0.0, -0.5 + i as f32 * 0.11);
                 cv.plain(&oval(k.0, k.1, 0.095 * u, 0.055 * u), self.q.skin, Mat::bone(0.04 * u));
+            }
+            return;
+        }
+        if self.a.race == Race::Uhrwerk {
+            for i in 0..6 {
+                let k = r.p(0.0, -0.5 + i as f32 * 0.085);
+                let w = r.neck_w * if i % 2 == 0 { 0.95 } else { 0.78 };
+                cv.plain(&oval(k.0, k.1, w * u, 0.06 * u), BRASS.mul(if i % 2 == 0 { 1.0 } else { 0.6 }), Mat::metal(0.05 * u));
             }
             return;
         }
@@ -1132,16 +1147,24 @@ impl Ctx<'_> {
         let (r, q, s) = (self.r, self.q, self.s);
         let (u, m) = (r.u, r.mu);
         let bulge = 0.02 * u * g.s;
-        let c = [g.sh, { let p = lp(g.sh, g.el, 0.45); (p.0 + bulge, p.1) }, g.el, { let p = lp(g.el, g.ha, 0.35); (p.0 + bulge, p.1) }, g.ha];
-        let w = [0.165 * m * u, 0.155 * m * u, 0.115 * m * u, 0.125 * m * u, 0.074 * m.powf(0.6) * u];
+        // breite Arme tiefer ansetzen, damit die Rundung nicht über die Schulterlinie ragt
+        let top = (g.sh.0, g.sh.1 + (0.152 * m * 1.14 - 0.125).max(0.0) * u);
+        let c = [top, { let p = lp(g.sh, g.el, 0.45); (p.0 + bulge, p.1) }, g.el, { let p = lp(g.el, g.ha, 0.35); (p.0 + bulge, p.1) }, g.ha];
+        let w = [0.152 * m * u, 0.150 * m * u, 0.106 * m * u, 0.117 * m * u, 0.064 * m.powf(0.6) * u];
+        // Übergang in die Schulter: innen oben ausgeblendet statt mit rundem Gelenk abgesetzt
+        let seam = ((g.sh.0 - g.s * 0.13 * u, g.sh.1 - 0.07 * u), (g.sh.0 + g.s * 0.01 * u, g.sh.1 + 0.10 * u));
+        if self.a.race == Race::Kraehenvolk {
+            self.arm_feathers(cv, g, &c);
+        }
         let bare = matches!(s.sleeve, Sleeve::Bare | Sleeve::Short | Sleeve::Rolled) || self.bony() && s.sleeve == Sleeve::Wide;
         if bare {
-            self.bare_limb(cv, &c, &w, 0.11);
+            self.bare_limb(cv, &c, &w, 0.11, Some(seam));
         }
         let part = |t0: f32, t1: f32, f: f32, o: f32| -> (Vec<P>, Vec<f32>) {
-            let t = |i: usize| lerp(t0, t1, i as f32 / 5.0);
+            const N: usize = 9;
+            let t = |i: usize| lerp(t0, t1, i as f32 / (N - 1) as f32);
             let ww = w.map(|v| (v, 0.0));
-            ((0..6).map(|i| along(&c, t(i))).collect(), (0..6).map(|i| along(&ww, t(i)).0 * f + o * u).collect())
+            ((0..N).map(|i| along(&c, t(i))).collect(), (0..N).map(|i| along(&ww, t(i)).0 * f + o * u).collect())
         };
         let folds = |l: &mut Layer, n: usize| {
             for i in 0..n {
@@ -1160,18 +1183,18 @@ impl Ctx<'_> {
             Sleeve::Bare => {
                 if s.top == Top::Wrap {
                     let (p, w) = part(0.0, 0.2, 1.12, 0.02);
-                    cv.plain(&limb(&p, &w), s.c_top, Mat::cloth(0.1 * u));
+                    cv.plain(&limb(&p, &w), s.c_top, Mat::cloth(0.1 * u).fade(seam.0, seam.1));
                 }
             }
             Sleeve::Short => {
                 let (p, w) = part(0.0, 0.36, 1.12, 0.02);
                 if g.s > 0.0 || s.top != Top::Rags {
-                    cv.part(&limb(&p, &w), s.c_sleeve, Mat::cloth(0.1 * u), |l| folds(l, 6));
+                    cv.part(&limb(&p, &w), s.c_sleeve, Mat::cloth(0.1 * u).fade(seam.0, seam.1), |l| folds(l, 6));
                 }
             }
             Sleeve::Rolled => {
                 let (p, w) = part(0.0, 0.56, 1.14, 0.02);
-                cv.part(&limb(&p, &w), s.c_sleeve, Mat::cloth(0.1 * u), |l| folds(l, 7));
+                cv.part(&limb(&p, &w), s.c_sleeve, Mat::cloth(0.1 * u).fade(seam.0, seam.1), |l| folds(l, 7));
                 let (p, w) = part(0.53, 0.60, 1.18, 0.03);
                 cv.plain(&taper(&p, &w), s.c_sleeve.mul(1.06), Mat::cloth(0.05 * u));
             }
@@ -1183,7 +1206,7 @@ impl Ctx<'_> {
                     Sleeve::Plate => (q.metal.mul(0.5), Mat::metal(0.11 * u).tex(Tex::Chain)),
                     _ => (s.c_sleeve, Mat::cloth(0.11 * u)),
                 };
-                cv.part(&limb(&p, &w2), col, mat, |l| {
+                cv.part(&limb(&p, &w2), col, mat.fade(seam.0, seam.1), |l| {
                     if matches!(s.sleeve, Sleeve::Tight | Sleeve::Leather) {
                         folds(l, 9);
                     }
@@ -1242,7 +1265,7 @@ impl Ctx<'_> {
                 cv.plain(&mo, s.c_sleeve.mul(0.38), Mat::cloth(0.05 * u).shade(0.3));
                 self.arm_front(cv, g, &c, &w);
                 let t = s.trim;
-                cv.part(&sleeve, s.c_sleeve, Mat::cloth(0.13 * u), |l| {
+                cv.part(&sleeve, s.c_sleeve, Mat::cloth(0.13 * u).fade(seam.0, seam.1), |l| {
                     for i in 0..5 {
                         let f = i as f32 / 4.0;
                         let a = lp(g.sh, g.el, 0.25 + f * 0.6);
@@ -1257,6 +1280,15 @@ impl Ctx<'_> {
                 });
                 return;
             }
+        }
+        if s.top == Top::Vest {
+            // Armloch der Weste liegt über dem Ärmelansatz
+            let p = |x: f32, y: f32| r.p(g.s * x, y);
+            let k = r.sw;
+            let path = edges(&[&[p(k * 0.45, -0.12), p(k * 0.62, -0.10), p(k * 0.80, -0.045)], &[p(k * 0.80, -0.045), p(k * 0.83, 0.10), p(k * 0.80, 0.26), p(r.chest * 0.93, 0.44)], &[p(r.chest * 0.93, 0.44), p(k * 0.6, 0.46), p(k * 0.45, 0.2), p(k * 0.45, -0.12)]]);
+            cv.part(&path, s.c_top, Mat::leather(0.10 * u).fade(p(k * 0.52, 0.0), p(k * 0.70, 0.0)), |l| {
+                l.stroke(&line(&[p(k * 0.80, -0.045), p(k * 0.83, 0.10), p(k * 0.80, 0.26), p(r.chest * 0.93, 0.44)]), 0.05 * u, s.c_top.mul(0.65), 0.7);
+            });
         }
         self.arm_front(cv, g, &c, &w);
     }
@@ -1328,13 +1360,14 @@ impl Ctx<'_> {
         match self.s.gloves {
             Gloves::Leder => (self.q.leather.mul(0.8), Mat::leather(0.045 * u)),
             Gloves::Platte => (self.q.metal, Mat::metal(0.045 * u)),
-            _ => (self.q.skin, self.skin_mat(0.045 * u)),
+            _ => (self.paw_col(), self.skin_mat(0.045 * u)),
         }
     }
     /// Faust um einen Griff; `deg` = Neigung des Griffs (0 = senkrecht).
     pub fn fist(&self, cv: &mut Cv, g: &Arm, deg: f32) {
-        let u = self.r.u * lerp(1.0, self.r.mu, 0.4);
+        let u = self.r.u * lerp(1.0, self.r.mu, 0.4) * 1.08;
         let (c, m) = self.hand_look();
+        let m = m.line(0.6);
         cv.at(g.ha, deg, g.s, 1.0, |cv| {
             // Handrücken außen, Finger greifen nach innen herum
             let back = blob(&[(0.10 * u, -0.13 * u), (0.115 * u, 0.02 * u), (0.08 * u, 0.15 * u), (-0.05 * u, 0.15 * u), (-0.09 * u, 0.0), (-0.05 * u, -0.14 * u)]);
@@ -1352,35 +1385,64 @@ impl Ctx<'_> {
     }
     /// Offene Hand; `deg` 0 = Finger nach unten, `cast` = gespreizt.
     pub fn open_hand(&self, cv: &mut Cv, g: &Arm, deg: f32, cast: bool) {
-        let u = self.r.u * lerp(1.0, self.r.mu, 0.4);
+        let u = self.r.u * lerp(1.0, self.r.mu, 0.4) * 1.14;
         let (c, m) = self.hand_look();
-        let claw = matches!(self.a.race, Race::Echse | Race::Drachenblut | Race::Goblin);
+        let claw = matches!(self.a.race, Race::Echse | Race::Drachenblut | Race::Goblin | Race::Kraehenvolk | Race::Fuchsvolk) && !matches!(self.s.gloves, Gloves::Leder | Gloves::Platte);
+        let bare = !matches!(self.s.gloves, Gloves::Leder | Gloves::Platte);
+        // nackte Handgelenke gehen ohne Naht in den Unterarm über
+        let wrist = |m: Mat| if bare { m.fade((0.0, -0.07 * u), (0.0, 0.035 * u)) } else { m };
         cv.at(g.ha, deg, -g.s, 1.0, |cv| {
-            let sp = if cast { 1.0 } else { 0.32 };
-            let k = if cast { 0.75 } else { 1.0 };
-            // x positiv = Daumenseite (zum Körper)
-            for (i, x) in [-0.075f32, -0.028, 0.02, 0.066].into_iter().enumerate() {
-                let ln = [0.15, 0.19, 0.205, 0.18][i] * k * u;
-                let b = (x * u, 0.19 * u);
-                let a = (x * 5.5 * sp + if cast { 0.0 } else { 0.12 }) * 1.0;
-                let e = (b.0 + a.sin() * ln, b.1 + a.cos() * ln);
-                let mid = ((b.0 + e.0) * 0.5 - if cast { 0.0 } else { 0.012 * u }, (b.1 + e.1) * 0.5);
-                cv.part(&limb(&[b, mid, e], &[0.032 * u, 0.028 * u, 0.02 * u]), c, m, |l| {
-                    l.stroke(&line(&[(mid.0 - 0.03 * u, mid.1), (mid.0 + 0.03 * u, mid.1)]), 1.0, c.dark(0.7), 0.4);
-                });
-                if claw {
-                    cv.plain(&taper(&[e, (e.0 + a.sin() * 0.07 * u, e.1 + a.cos() * 0.07 * u)], &[0.018 * u, 0.0]), C(0.15, 0.13, 0.12), Mat::bone(2.0));
+            // x positiv = Daumenseite (zum Körper); Finger und Handfläche bilden eine Silhouette
+            let mut b = Pb::new();
+            let palm = blob(&[(-0.056 * u, -0.07 * u), (-0.095 * u, 0.06 * u), (-0.088 * u, 0.18 * u), (0.0, 0.21 * u), (0.084 * u, 0.18 * u), (0.086 * u, 0.06 * u), (0.052 * u, -0.07 * u)]);
+            b.add(&palm);
+            let fingers: Vec<[P; 4]> = [-0.068f32, -0.024, 0.022, 0.064]
+                .into_iter()
+                .enumerate()
+                .map(|(i, x)| {
+                    let ln = [0.145, 0.19, 0.205, 0.175][i] * if cast { 0.85 } else { 1.0 };
+                    // gespreizt beim Zaubern, sonst locker nebeneinander und leicht gekrümmt
+                    let a = if cast { x * 6.0 } else { x * 0.7 - 0.05 };
+                    let curl = if cast { 0.0 } else { 0.10 + 0.05 * (3 - i) as f32 };
+                    let at = |t: f32| ((x + (a * t + curl * t * t).sin() * ln * t) * u, (0.165 + (a * t).cos() * ln * t) * u);
+                    [at(0.0), at(0.4), at(0.75), at(1.0)]
+                })
+                .collect();
+            for f in &fingers {
+                b.limb(f, &[0.030 * u, 0.029 * u, 0.025 * u, 0.017 * u]);
+            }
+            let th: [P; 4] = if cast { [(0.04, 0.03), (0.105, 0.075), (0.165, 0.10), (0.215, 0.10)] } else { [(0.04, 0.03), (0.092, 0.10), (0.108, 0.17), (0.094, 0.235)] }.map(|p| (p.0 * u, p.1 * u));
+            b.limb(&th, &[0.036 * u, 0.036 * u, 0.029 * u, 0.018 * u]);
+            cv.part(&b.done(), c, wrist(m.line(0.0)), |l| {
+                for i in 0..3 {
+                    // Fugen zwischen den Fingern
+                    let (f, h) = (&fingers[i], &fingers[i + 1]);
+                    let v: Vec<P> = (0..4).map(|j| lp(f[j], h[j], 0.5)).collect();
+                    if !cast {
+                        l.fill(&taper(&v, &[0.2, 0.007 * u, 0.008 * u, 0.006 * u]), c.dark(0.85), 0.75);
+                    }
+                    l.soft(v[0].0, v[0].1 + 0.01 * u, 0.012 * u, 0.03 * u, c.dark(0.7), 0.6);
+                }
+                for f in &fingers {
+                    // Knöchel, Glieder, Nägel
+                    l.soft(f[0].0 - 0.004 * u, f[0].1 - 0.005 * u, 0.022 * u, 0.018 * u, c.light(0.5), 0.45);
+                    l.stroke(&line(&[(f[1].0 - 0.02 * u, f[1].1), (f[1].0 + 0.02 * u, f[1].1 + 0.003 * u)]), 1.0, c.dark(0.7), 0.4);
+                    if !claw && !matches!(self.s.gloves, Gloves::Leder | Gloves::Platte) {
+                        l.fill(&oval(f[3].0, f[3].1 - 0.001 * u, 0.010 * u, 0.014 * u), c.light(0.45), 0.6);
+                    }
+                }
+                l.fill(&taper(&[lp(th[0], th[1], 0.6), (0.066 * u, 0.13 * u), (0.074 * u, 0.19 * u)], &[0.2, 0.008 * u, 0.3]), c.dark(0.8), 0.6);
+            });
+            if claw {
+                for f in fingers.iter().chain([&th]) {
+                    let (e, q) = (f[3], f[2]);
+                    let d = ((e.0 - q.0).powi(2) + (e.1 - q.1).powi(2)).sqrt().max(0.01);
+                    let n = ((e.0 - q.0) / d, (e.1 - q.1) / d);
+                    cv.plain(&taper(&[e, (e.0 + n.0 * 0.075 * u, e.1 + n.1 * 0.075 * u)], &[0.018 * u, 0.0]), C(0.13, 0.11, 0.11), Mat::bone(2.0));
                 }
             }
-            let t = if cast { (0.22, 0.13) } else { (0.125, 0.23) };
-            cv.plain(&limb(&[(0.05 * u, 0.05 * u), (0.10 * u, 0.11 * u), (t.0 * u, t.1 * u)], &[0.04 * u, 0.034 * u, 0.022 * u]), c, m);
-            let palm = blob(&[(-0.06 * u, -0.04 * u), (0.06 * u, -0.04 * u), (0.095 * u, 0.10 * u), (0.08 * u, 0.21 * u), (-0.09 * u, 0.20 * u), (-0.095 * u, 0.08 * u)]);
-            cv.part(&palm, c, m, |l| {
-                l.soft(0.0, 0.19 * u, 0.10 * u, 0.04 * u, c.dark(0.6), 0.3);
-            });
         });
     }
-    /// Handfläche nach oben, trägt etwas.
     pub fn palm_up(&self, cv: &mut Cv, g: &Arm) {
         let u = self.r.u * lerp(1.0, self.r.mu, 0.4);
         let (c, m) = self.hand_look();

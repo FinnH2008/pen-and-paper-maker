@@ -20,7 +20,7 @@ impl Appearance {
     /// Wer nur das Feld `race` ändert, behält alle übrigen Einstellungen.
     pub fn set_race(&mut self, r: Race) {
         let a = self;
-        let special = |r| matches!(r, Race::Echse | Race::Drachenblut | Race::Skelett);
+        let special = |r| matches!(r, Race::Echse | Race::Drachenblut | Race::Skelett | Race::Kraehenvolk | Race::Fuchsvolk | Race::Uhrwerk);
         let was_bald = special(a.race);
         a.race = r;
         set!(a; ears: Ears::Rund, horns: Horns::Keine, tail: Tail::Keiner, wings: Wings::Keine, teeth: Teeth::Keine,
@@ -64,6 +64,22 @@ impl Appearance {
                 hair: Hair::Glatze, beard: Beard::Keiner, build: Build::Schmaechtig),
             Race::Untoter => set!(a; skin: hx(0xa9b09a), eye_style: EyeStyle::Blind, eyes: EyeShape::Muede, face: FaceShape::Hager,
                 build: Build::Schmaechtig),
+            Race::Kraehenvolk => set!(a; ears: Ears::Keine, tail: Tail::Federn, skin: hx(0x343844), skin_detail: SkinDetail::Federn,
+                eye_color: hx(0xe0a030), hair: Hair::Glatze, beard: Beard::Keiner, build: Build::Schmaechtig, wing_color: hx(0x23262f),
+                height: 0.45),
+            Race::Fuchsvolk => set!(a; ears: Ears::Katze, tail: Tail::Fuchs, skin: hx(0xc06a2c), skin_detail: SkinDetail::Fell,
+                eye_style: EyeStyle::Schlitz, eye_color: hx(0xe0a030), eyes: EyeShape::Schraeg, hair: Hair::Glatze,
+                hair_color: hx(0xc06a2c), beard: Beard::Keiner, build: Build::Schlank),
+            Race::Uhrwerk => set!(a; ears: Ears::Keine, skin: hx(0xa8713f), eye_style: EyeStyle::Leuchtend, eye_color: hx(0x6fd8d0),
+                hair: Hair::Glatze, beard: Beard::Keiner),
+            Race::Moorwesen => {
+                set!(a; ears: Ears::Keine, skin: hx(0x66523a), skin_detail: SkinDetail::Rinde, eye_style: EyeStyle::Leuchtend,
+                    eye_color: hx(0xc0cc48), hair: Hair::Maehne, hair_color: hx(0x5c6b30), build: Build::Staemmig,
+                    nose: Nose::Knollig, boots: Boots::Barfuss, horn_color: hx(0x5a4630), beard: Beard::Keiner);
+                if a.figure != Figure::Feminin {
+                    set!(a; beard: Beard::Lang, beard_color: hx(0x6a5a38));
+                }
+            }
         }
     }
 
@@ -78,7 +94,7 @@ impl Appearance {
     /// Unbekannte Klassen bekommen Reisekleidung (Rückgabe `false`).
     pub fn dress(&mut self, class: &str) -> bool {
         let a = self;
-        let barefoot = a.race == Race::Halbling;
+        let barefoot = matches!(a.race, Race::Halbling | Race::Moorwesen);
         set!(a; shoulders: Shoulders::Passend, gloves: Gloves::Passend, boots: Boots::Passend, belt: Belt::Schlicht,
             headgear: Headgear::Keine, cloak: Cloak::Keiner, jewelry: Jewelry::Keiner, hand_right: Item::Leer, hand_left: Item::Leer,
             aura: Aura::Keine, metal: MetalTone::Stahl, leather: hx(0x6a4428), pose: Pose::Ruhig, wear: 0.35);

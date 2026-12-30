@@ -74,14 +74,15 @@ choices! {
         Halbork = "Halbork", Ork = "Ork", Goblin = "Goblin", Echse = "Echsenwesen",
         Drachenblut = "Drachenblütiger", Tiefling = "Tiefling", Himmelsblut = "Himmelsgeborener",
         Katzenwesen = "Katzenwesen", Feenwesen = "Feenwesen", Waldwesen = "Waldwesen",
-        Skelett = "Skelett", Untoter = "Untoter" }
+        Skelett = "Skelett", Untoter = "Untoter",
+        Kraehenvolk = "Krähenvolk", Fuchsvolk = "Fuchsvolk", Uhrwerk = "Uhrwerkwesen", Moorwesen = "Moorwesen" }
     Figure { Neutral = "Neutral", Feminin = "Feminin", Maskulin = "Maskulin" }
     Build { Schlank = "Schlank", Schmaechtig = "Schmächtig", Athletisch = "Athletisch",
         Kraeftig = "Kräftig", Staemmig = "Stämmig", Fuellig = "Füllig", Huenenhaft = "Hünenhaft" }
     Pose { Ruhig = "Ruhig stehend", Heroisch = "Heroisch", Kampfbereit = "Kampfbereit",
         Zaubernd = "Zaubernd", Laessig = "Lässig", Wachsam = "Wachsam" }
     SkinDetail { Glatt = "Glatt", Sommersprossen = "Sommersprossen", Wettergegerbt = "Wettergegerbt",
-        Schuppen = "Schuppen", Fell = "Fell", Rinde = "Rinde", Adern = "Leuchtende Adern" }
+        Schuppen = "Schuppen", Fell = "Fell", Rinde = "Rinde", Adern = "Leuchtende Adern", Federn = "Gefieder" }
     FaceShape { Oval = "Oval", Rund = "Rund", Kantig = "Kantig", Herz = "Herzförmig",
         Schmal = "Schmal", Breit = "Breit", Hager = "Hager" }
     EyeShape { Mandel = "Mandelförmig", Rund = "Rund", Schmal = "Schmal", Muede = "Müde",
@@ -105,7 +106,7 @@ choices! {
         Flossen = "Flossen", Katze = "Katzenohren", Keine = "Keine" }
     Horns { Keine = "Keine", Kurz = "Kurz", Widder = "Widderhörner", Geschwungen = "Lang geschwungen",
         Teufel = "Teufelshörner", Geweih = "Geweih", Einhorn = "Einzelnes Horn", Kranz = "Hornkranz", Zweige = "Zweige" }
-    Tail { Keiner = "Keiner", Teufel = "Teufelsschwanz", Echse = "Echsenschwanz", Katze = "Katzenschwanz", Fuchs = "Fuchsschwanz" }
+    Tail { Keiner = "Keiner", Teufel = "Teufelsschwanz", Echse = "Echsenschwanz", Katze = "Katzenschwanz", Fuchs = "Fuchsschwanz", Federn = "Schwanzfedern" }
     Wings { Keine = "Keine", Federn = "Federflügel", Drache = "Drachenflügel", Fledermaus = "Fledermausflügel",
         Fee = "Feenflügel", Knochen = "Knochenflügel", Licht = "Lichtschwingen" }
     Hair { Kurz = "Kurz", Glatze = "Glatze", Stoppeln = "Stoppeln", Wuschelig = "Wuschelig",

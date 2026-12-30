@@ -374,10 +374,12 @@ pub struct Mat {
     pub evenodd: bool,
     /// zusätzliche Abdunklung (z. B. für Innenseiten)
     pub shade: f32,
+    /// Einblenden von Punkt a (unsichtbar) nach b (voll): nahtloser Übergang in das Teil darunter
+    pub fade: Option<(P, P)>,
 }
 impl Mat {
     const fn new(kind: Kind, round: f32) -> Mat {
-        Mat { kind, round, tex: Tex::Plain, ao: 0.45, outline: 1.3, evenodd: false, shade: 0.0 }
+        Mat { kind, round, tex: Tex::Plain, ao: 0.45, outline: 1.3, evenodd: false, shade: 0.0, fade: None }
     }
     pub fn skin(r: f32) -> Mat {
         Self::new(Kind::Skin, r)
@@ -414,6 +416,10 @@ impl Mat {
     }
     pub fn hole(mut self) -> Mat {
         self.evenodd = true;
+        self
+    }
+    pub fn fade(mut self, a: P, b: P) -> Mat {
+        self.fade = Some((a, b));
         self
     }
     pub fn shade(mut self, s: f32) -> Mat {
@@ -667,6 +673,18 @@ impl Cv {
             Kind::Wood => (0.14, 0.06, 1.0),
         };
         let dim = 1.0 - m.shade;
+        // Einblendung als lineare Funktion der Pixel: f = x * fgx + y * fgy + fg0
+        let ramp = m.fade.map(|(a, b)| {
+            let map = |p: P| {
+                let mut q = tiny_skia::Point::from_xy(p.0, p.1);
+                self.ts.map_point(&mut q);
+                (q.x - org.0 as f32, q.y - org.1 as f32)
+            };
+            let (a, b) = (map(a), map(b));
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let q = 1.0 / (dx * dx + dy * dy).max(1e-3);
+            (dx * q, dy * q, -(a.0 * dx + a.1 * dy) * q)
+        });
         let ofx = (off.0 * ik, off.1 * ik);
         dst.chunks_exact_mut(cw * 4).enumerate().for_each(|(y, line)| {
             let fy = (y as f32 + 0.5) * ik - 0.5;
@@ -793,12 +811,23 @@ impl Cv {
                 let s = &row[x * 4..x * 4 + 4];
                 let d = &mut drow[x * 4..x * 4 + 4];
                 let a = s[3];
+                let vis = match ramp {
+                    None => 256,
+                    Some((gx, gy, g0)) => {
+                        let t = (x as f32 * gx + y as f32 * gy + g0).clamp(0.0, 1.0);
+                        (t * t * (3.0 - 2.0 * t) * 256.0) as u32
+                    }
+                };
+                if vis == 0 {
+                    continue;
+                }
                 if a < 255 && d[3] > 0 && m.ao > 0.0 {
                     if q_x != x / 2 {
                         q_x = x / 2;
                         let fx = (x as f32 + 0.5) * ik - 0.5;
                         q = ((1.0 - sample_h(&hf, lw, lh, fx - ofx.0, fy - ofx.1) * m.ao) * 256.0) as u32;
                     }
+                    let q = 256 - (((256 - q.min(256)) * vis) >> 8);
                     if q < 255 {
                         d[0] = ((d[0] as u32 * q) >> 8) as u8;
                         d[1] = ((d[1] as u32 * q) >> 8) as u8;
@@ -828,6 +857,11 @@ impl Cv {
                     (s[1] as f32 * vg + sp * 0.95 * af).min(a as f32),
                     (s[2] as f32 * vb + sp * 0.86 * af).min(a as f32),
                 ];
+                let (o, a) = if vis < 256 {
+                    (o.map(|v| v * vis as f32 / 256.0), ((a as u32 * vis) >> 8) as u8)
+                } else {
+                    (o, a)
+                };
                 if a == 255 {
                     d[0] = o[0].max(0.0) as u8;
                     d[1] = o[1].max(0.0) as u8;

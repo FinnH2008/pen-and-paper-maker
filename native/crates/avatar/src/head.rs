@@ -51,7 +51,7 @@ impl Ctx<'_> {
         cv.at((r.head.0, r.head.1 + 90.0 * k), r.tilt, k, k, |cv| cv.at((0.0, -90.0), 0.0, 1.0, 1.0, f));
     }
     pub fn human_face(&self) -> bool {
-        !matches!(self.a.race, Race::Skelett | Race::Echse | Race::Drachenblut)
+        !matches!(self.a.race, Race::Skelett | Race::Echse | Race::Drachenblut | Race::Kraehenvolk | Race::Fuchsvolk | Race::Uhrwerk)
     }
 
     pub fn ears(&self, cv: &mut Cv) {
@@ -108,15 +108,20 @@ impl Ctx<'_> {
             return;
         }
         // auf Menschenköpfen in Haarfarbe
-        let c = if self.a.race == Race::Katzenwesen { self.q.skin } else { C::from(self.a.hair_color) };
+        let fox = self.a.race == Race::Fuchsvolk;
+        let c = if fox || self.a.race == Race::Katzenwesen { self.q.skin } else { C::from(self.a.hair_color) };
         for s in [-1.0f32, 1.0] {
             let v = |x: f32, y: f32| (s * x, y);
-            let p = edges(&[&[v(20., -90.), v(40., -128.), v(64., -152.)], &[v(64., -152.), v(80., -112.), v(76., -58.)], &[v(76., -58.), v(46., -76.), v(20., -90.)]]);
+            let tip = if fox { v(62., -170.) } else { v(64., -152.) };
+            let p = edges(&[&[v(20., -90.), v(40., -128.), tip], &[tip, v(80., -112.), v(76., -58.)], &[v(76., -58.), v(46., -76.), v(20., -90.)]]);
             cv.part(&p, c, Mat::hair(10.0).tex(Tex::Fur), |l| {
                 l.fill(&edges(&[&[v(36., -88.), v(48., -116.), v(61., -134.)], &[v(61., -134.), v(70., -104.), v(68., -70.)], &[v(68., -70.), v(36., -88.)]]), C(0.5, 0.27, 0.24), 0.75);
                 for i in 0..5 {
                     let x = 38. + i as f32 * 6.;
                     l.fill(&taper(&[v(x, -76.), v(x + 2., -92.), v(x + 6., -108. + (i as f32 - 2.).abs() * 5.)], &[2.4, 1.6, 0.0]), c.light(0.55), 0.8);
+                }
+                if fox {
+                    l.soft(tip.0, tip.1, 20., 34., C(0.03, 0.02, 0.03), 1.0);
                 }
             });
         }
@@ -126,6 +131,9 @@ impl Ctx<'_> {
         match self.a.race {
             Race::Skelett => self.skull_head(cv),
             Race::Echse | Race::Drachenblut => self.reptile_head(cv),
+            Race::Kraehenvolk => self.crow_head(cv),
+            Race::Fuchsvolk => self.fox_head(cv),
+            Race::Uhrwerk => self.clock_head(cv),
             _ => self.face(cv),
         }
         self.eye_glow(cv);
@@ -144,11 +152,19 @@ impl Ctx<'_> {
             EyeShape::Gross => (19.5, 11.8, 8.6, -1.0, 11.4),
             EyeShape::Schraeg => (17.8, 7.0, 5.0, -4.6, 8.4),
         };
-        let f = if self.a.race == Race::Katzenwesen { 1.18 } else { 1.0 } * lerp(1.0, 1.13, fem);
-        (31.0, 1.0, a * f, up * f, lo * f, tl, ir * f)
+        let f = if matches!(self.a.race, Race::Katzenwesen | Race::Fuchsvolk) { 1.16 } else { 1.0 } * lerp(0.93, 1.08, fem);
+        // Lachen schiebt das Unterlid hoch, ein Schrei reißt die Augen auf
+        let (ku, kl) = match self.a.mouth {
+            Mouth::Grinsen => (0.88, 0.55),
+            Mouth::Laecheln => (0.92, 0.78),
+            Mouth::Schrei => (1.0, 0.9),
+            Mouth::Ernst => (0.84, 0.86),
+            _ => (0.90, 0.92),
+        };
+        (31.0, 1.0, a * f, up * f * ku, lo * f * kl, tl, ir * f * 0.98)
     }
 
-    fn eye(&self, l: &mut Layer, s: f32) {
+    pub fn eye(&self, l: &mut Layer, s: f32) {
         let (d, ey, a, up, lo, tl, ir) = self.eye_geo();
         let ex = s * d;
         let sk = self.q.skin;
@@ -169,10 +185,14 @@ impl Ctx<'_> {
                 EyeStyle::Schwarz => C(0.03, 0.03, 0.04),
                 EyeStyle::Blind => C(0.80, 0.82, 0.80),
                 EyeStyle::Schlitz if !self.human_face() || self.a.race == Race::Katzenwesen => C::from(self.a.eye_color).mul(0.9),
-                _ => C(0.86, 0.82, 0.77),
+                _ => C(0.80, 0.755, 0.71),
             };
             let shape = edges(&[&u, &lw]);
             l.fill(&shape, white, 1.0);
+            for t in [-1.0f32, 1.0] {
+                let k = at(t, ey + tl * t);
+                l.fill(&taper(&[k, at(t * 0.72, ey + tl * t), at(t * 0.45, ey + tl * t)], &[lo, lo * 0.7, 0.0]), C(0.45, 0.24, 0.22), 0.32);
+            }
             // Iris, von den Lidern beschnitten
             let clampy = |x: f32, y: f32| {
                 let t = (x / a).clamp(-1.0, 1.0);
@@ -205,11 +225,18 @@ impl Ctx<'_> {
             }
             // Lidschatten auf dem Augapfel
             let sh: Vec<P> = ts(8).map(|t| at(t, upper(t) + 1.6 * (1.0 - t * t))).collect();
-            l.stroke(&line(&sh), 3.4, C(0.1, 0.05, 0.08), 0.42);
+            l.stroke(&line(&sh), 4.6, C(0.1, 0.05, 0.08), 0.5);
             let hl = w(ex - 3.2, ey - 4.2);
-            l.fill(&oval(hl.0, hl.1, 2.3, 2.1), C(1., 1., 1.), 0.95);
+            l.fill(&oval(hl.0, hl.1, 1.8, 1.7), C(1., 1., 1.), 0.92);
             let h2 = w(ex + 3.0, ey + 2.6);
             l.fill(&oval(h2.0, h2.1, 1.2, 0.9), C(1., 1., 1.), 0.4);
+        }
+        if !closed {
+            // Oberlid als eigene, gewölbte Fläche bis zur Lidfalte
+            let mut fold: Vec<P> = ts(8).map(|t| at(t * 1.02, ey - (up + 5.2) * (1.0 - 0.5 * t * t) + tl * t)).collect();
+            fold.reverse();
+            l.fill(&edges(&[&u, &fold]), sk.mix(C(0.55, 0.22, 0.18), 0.22).mul(0.92), 0.75);
+            l.stroke(&line(&ts(6).map(|t| at(t * 0.7 - 0.1, ey - (up + 2.6) * (1.0 - 0.3 * t * t) + tl * t)).collect::<Vec<_>>()), 1.8, sk.light(0.6), 0.45);
         }
         let dark = C(0.09, 0.045, 0.04).mix(C::from(self.a.hair_color).mul(0.3), 0.3);
         let f = self.r.fem;
@@ -236,7 +263,7 @@ impl Ctx<'_> {
         l.fill(&taper(&bg, &[0.0, 1.2, 1.4, 1.0, 0.0]), sk.dark(0.6), bag.min(0.75));
     }
 
-    fn brow(&self, l: &mut Layer, s: f32) {
+    pub fn brow(&self, l: &mut Layer, s: f32) {
         let k = self.a.brows;
         if k == Brows::Keine {
             return;
@@ -252,11 +279,22 @@ impl Ctx<'_> {
         };
         let w0 = w0 * lerp(1.0, 0.82, self.r.fem);
         let (d, _, a, up, ..) = self.eye_geo();
-        let lift = -(up - 8.0).max(0.0) * 0.8;
+        // Mimik: die Brauen folgen dem Mund
+        let (di, da) = match self.a.mouth {
+            Mouth::Ernst => (3.0, 0.5),
+            Mouth::Schrei => (6.0, -2.0),
+            Mouth::Laecheln => (-0.5, -2.0),
+            Mouth::Grinsen => (-1.0, -4.0),
+            Mouth::Schief if s > 0.0 => (-3.0, -7.0),
+            Mouth::Schief => (3.0, 1.0),
+            _ => (0.0, 0.0),
+        };
+        let (inn, arch, w0) = (inn + di, arch + da, w0 * 1.18);
+        let lift = 2.6 - (up - 8.0).max(0.0) * 0.8;
         let p = |x: f32, y: f32| w(s * x, y + lift);
         let c = [p(d - a * 0.95, inn), p(d - a * 0.3, lerp(inn, arch, 0.65)), p(d + a * 0.45, arch), p(d + a * 1.35, out)];
         let col = C::from(self.a.hair_color).mul(0.75);
-        l.fill(&taper(&c, &[w0 * 0.35, w0, w0 * 0.8, 0.3]), col, 0.66);
+        l.fill(&taper(&c, &[w0 * 0.45, w0, w0 * 0.8, 0.3]), col, 0.74);
         // einzelne Härchen
         let mut g = Rng::new(5);
         let mut b = Pb::new();
@@ -425,14 +463,19 @@ impl Ctx<'_> {
             // Augenhöhlen, Wangen, Schläfen, Stirn
             for s in [-1.0f32, 1.0] {
                 let e = w(s * 30.0, -5.0);
-                l.soft(e.0, e.1, 27.0, 17.0, dk, 0.42);
-                let i = w(s * 14.0, -6.0);
-                l.soft(i.0, i.1, 9.0, 13.0, dk, 0.42);
+                l.soft(e.0, e.1, 27.0, 17.0, dk, 0.46);
+                let i = w(s * 14.0, -7.0);
+                l.soft(i.0, i.1, 9.0, 14.0, dk, 0.55);
+                // Brauenwulst, Jochbein, Falte zum Mundwinkel
+                l.tone(&[w(s * 14., -25.), w(s * 32., -31.), w(s * 54., -22.)], &[1.0, 5.0, 1.0], -0.34 * (1.0 - fem * 0.5));
+                l.tone(&[w(s * 66., 8.), w(s * 54., 27.), w(s * 38., 40.), w(s * 30., 58.)], &[2.0, 6.0, 6.0, 0.0], 0.42 - fem * 0.34);
+                l.tone(&[w(s * 17., 42.), w(s * 26., 52.), w(s * 30., 66.)], &[1.0, 2.6, 0.5], 0.5 - fem * 0.36);
+                l.tone(&[w(s * 4.5, 48.), w(s * 5., 56.)], &[1.4, 1.2], 0.3);
                 let c = w(s * 44.0, 24.0);
-                l.soft(c.0, c.1, 24.0, 17.0, C(0.72, 0.26, 0.2), 0.22 + 0.1 * fem);
+                l.soft(c.0, c.1, 24.0, 17.0, C(0.72, 0.26, 0.2), 0.15 + 0.1 * fem);
                 let h = w(s * 42.0, 16.0);
                 l.soft_rot(h.0, h.1, 20.0, 9.0, s * -18.0, sk.light(0.6), 0.34);
-                let hollow = match a.face { FaceShape::Hager => 0.62, FaceShape::Rund => 0.05, FaceShape::Schmal => 0.3, _ => 0.2 } * (1.0 - fem * 0.5) + a.age * 0.2;
+                let hollow = match a.face { FaceShape::Hager => 0.62, FaceShape::Rund => 0.05, FaceShape::Schmal => 0.3, _ => 0.2 } * (1.0 - fem * 0.75) + a.age * 0.2;
                 let q = w(s * 52.0, 44.0);
                 l.soft_rot(q.0, q.1, 13.0, 27.0, s * 24.0, dk, hollow.min(0.85));
                 let t = w(s * 70.0, -34.0);
@@ -442,6 +485,10 @@ impl Ctx<'_> {
             let c = w(-2.0, 90.0);
             l.soft(c.0, c.1, 15.0, 9.0, sk.light(0.6), 0.3);
             l.soft(f, 110.0, 60.0, 14.0, dk, 0.35);
+            // lichtabgewandte Seite
+            l.soft(80.0, 12.0, 36.0, 92.0, dk, 0.55 - fem * 0.15);
+            l.tone(&[w(62., 40.), w(46., 74.), w(22., 95.)], &[2.0, 8.0, 3.0], 0.45 - fem * 0.2);
+            l.tone(&[w(-58., 46.), w(-42., 76.), w(-20., 94.)], &[1.0, 4.0, 1.5], 0.3);
             if matches!(a.beard, Beard::Stoppeln | Beard::Kurz | Beard::Voll | Beard::Lang) || (fem < 0.3 && !cat && a.beard == Beard::Keiner && a.race == Race::Mensch) {
                 // Bartschatten
                 let k = if a.beard == Beard::Keiner { 0.12 } else { 0.42 };
@@ -579,7 +626,7 @@ impl Ctx<'_> {
         }
     }
 
-    fn scars(&self, l: &mut Layer) {
+    pub fn scars(&self, l: &mut Layer) {
         let sk = self.q.skin;
         let mut cut = |p: &[P], w0: f32| {
             let v = wv(p);
@@ -615,7 +662,7 @@ impl Ctx<'_> {
         }
     }
 
-    fn paint_marks(&self, l: &mut Layer, over: bool) {
+    pub fn paint_marks(&self, l: &mut Layer, over: bool) {
         let c = C::from(self.a.paint_color);
         let a = 0.78;
         match (self.a.paint, over) {

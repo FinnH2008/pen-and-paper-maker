@@ -97,6 +97,7 @@ fn figure(a: &Appearance, r: &Rig, q: &Pal, v: View) -> Option<Pixmap> {
         x.head(cv);
         x.beard(cv);
         x.hair_front(cv);
+        x.growth(cv);
         x.cat_ears(cv);
         if a.headgear != Headgear::Kapuze {
             x.horns(cv, false);

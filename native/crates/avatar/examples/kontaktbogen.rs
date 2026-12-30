@@ -1,5 +1,5 @@
 //! Kontaktbögen: `cargo run --release -p pnp-avatar --example kontaktbogen -- <art> <datei.png>`
-//! Arten: klassen, voelker, zufall, koepfe, tempo oder ein Feldschlüssel wie `outfit`.
+//! Arten: klassen, voelker, regeln, zufall, koepfe, tempo oder ein Feldschlüssel wie `outfit`.
 use pnp_avatar::*;
 
 fn main() {
@@ -28,6 +28,17 @@ fn main() {
         }
         "klassen" => CLASSES.iter().map(|c| Appearance::for_class(c)).collect(),
         "voelker" => Race::ALL.iter().map(|r| { let mut a = Appearance::for_race(*r); a.dress("x"); a.cloak = Cloak::Keiner; a.hand_right = Item::Leer; a }).collect(),
+        // Völker von pnp-rules in wechselnden Klassen
+        "regeln" => {
+            let r = [Race::Zwerg, Race::Elf, Race::Halbling, Race::Gnom, Race::Halbork, Race::Echse, Race::Kraehenvolk, Race::Fuchsvolk, Race::Uhrwerk, Race::Moorwesen];
+            r.iter().chain(&r[4..]).chain(&r[6..]).enumerate().take(18).map(|(i, r)| {
+                let mut a = Appearance::for_race(*r);
+                if i % 2 == 1 { a.figure = Figure::Feminin; a.set_race(*r); }
+                a.dress(["Krieger", "Schurke", "Heiler", "Barde", "Barbar", "Mönch", "Schurke", "Waldläufer", "Schmied", "Druide", "Mönch", "Magier", "Magier", "Adliger", "Mönch", "Barbar", "Mönch", "Barbar"][i]);
+                a.headgear = Headgear::Keine;
+                a
+            }).collect()
+        }
         "vkoepfe" => { heads = true; Race::ALL.iter().map(|r| Appearance::for_race(*r)).collect() }
         "kkoepfe" => { heads = true; CLASSES.iter().map(|c| Appearance::for_class(c)).collect() }
         "zufall" => (0..18).map(|i| Appearance::random(seed * 100 + i)).collect(),

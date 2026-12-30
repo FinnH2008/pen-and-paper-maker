@@ -205,10 +205,10 @@ pub fn match_rules(look: &mut Appearance, ancestry: Option<&str>, class: Option<
             "wichtel" => Race::Gnom,
             "hauer" => Race::Halbork,
             "schuppling" => Race::Echse,
-            "kraehling" => Race::Himmelsblut,
-            "uhrwerker" => Race::Skelett,
-            "fuchsling" => Race::Katzenwesen,
-            "moorling" => Race::Waldwesen,
+            "kraehling" => Race::Kraehenvolk,
+            "uhrwerker" => Race::Uhrwerk,
+            "fuchsling" => Race::Fuchsvolk,
+            "moorling" => Race::Moorwesen,
             _ => Race::Mensch,
         };
         look.set_race(race);

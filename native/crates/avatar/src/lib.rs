@@ -6,6 +6,7 @@
 
 mod appearance;
 mod back;
+mod beast;
 mod canvas;
 mod hair;
 mod head;

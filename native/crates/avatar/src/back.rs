@@ -136,6 +136,15 @@ impl Ctx<'_> {
         let sk = self.q.skin;
         match self.a.tail {
             Tail::Keiner => {}
+            Tail::Federn => {
+                let c = if self.a.race == Race::Kraehenvolk { sk } else { C::from(self.a.wing_color) };
+                for i in [0i32, 4, 1, 3, 2] {
+                    let t = i as f32 / 2.0 - 1.0;
+                    let b = p(0.35 + t * 0.12, r.hip_y);
+                    let e = p(0.62 + t * 0.42, g - 0.95 + t * t * 0.2);
+                    feather_shape(cv, &[b, lp(b, e, 0.5), lp(b, e, 0.85), e], 0.16 * u, c.mix(C(0.22, 0.28, 0.45), 0.15 + 0.08 * i as f32).mul(1.1));
+                }
+            }
             Tail::Teufel => {
                 let v = [p(0.0, r.hip_y), p(0.55, r.hip_y + 0.75), p(1.15, g - 1.1), p(1.55, g - 1.6), p(1.35, g - 2.2), p(1.62, g - 2.6)];
                 cv.plain(&taper(&v, &[0.12 * u, 0.09 * u, 0.065 * u, 0.05 * u, 0.04 * u, 0.03 * u]), sk.mul(0.92), self.skin_mat(0.06 * u));

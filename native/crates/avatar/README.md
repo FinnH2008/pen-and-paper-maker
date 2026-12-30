@@ -44,6 +44,7 @@ Auswahlwerte fallen auf den ersten Eintrag zurück. Alte Spielstände bleiben al
 
 `canvas.rs` beleuchtet jede flach gefüllte Form aus ihrer eigenen Deckung (Wölbung, Pinselstruktur, Kontaktschatten).
 `rig.rs` enthält Proportionen und Haltung, `wear.rs` Körper und Kleidung, `head.rs`/`hair.rs` Kopf und Haare,
+`beast.rs` Köpfe und Glieder von Krähen-, Fuchs-, Uhrwerk- und Moorvolk,
 `back.rs` Flügel, Schwanz und Umhang, `item.rs` Gegenstände, `scene.rs` Hintergrund, Aura und Zusammenbau.
 
 Neue Auswahl ergänzen: Eintrag in `appearance.rs`, danach zeigt der Compiler jede Stelle, die ihn zeichnen muss.
@@ -54,7 +55,7 @@ Neue Auswahl ergänzen: Eintrag in `appearance.rs`, danach zeigt der Compiler je
 cargo run --release -p pnp-avatar --example kontaktbogen -- klassen bogen.png
 ```
 
-Arten: `klassen`, `voelker`, `zufall`, `koepfe`, `kkoepfe`, `vkoepfe`, `tempo`, `gross` oder ein Feldschlüssel wie `outfit`.
+Arten: `klassen`, `voelker`, `regeln` (Völker aus pnp-rules), `zufall`, `koepfe`, `kkoepfe`, `vkoepfe`, `tempo`, `gross` oder ein Feldschlüssel wie `outfit`.
 
 ## Tempo
 
