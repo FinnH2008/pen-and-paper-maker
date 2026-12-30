@@ -2,17 +2,21 @@
 //! Charaktererstellung als reine Schritt-Logik und Genehmigung von Vorschlägen. Ohne GUI; siehe README.md.
 
 pub mod approval;
+pub mod bogen;
 pub mod catalog;
+pub mod consume;
 pub mod character;
 pub mod core_map;
 pub mod creation;
 pub mod fight;
 pub mod monsters;
 pub mod forge;
+pub mod guard;
 pub mod model;
 pub mod play;
 pub mod rng;
 
+pub use bogen::Bogen;
 pub use approval::{assess, weaken, Assessment, Content, Proposal, Status, Verdict};
 pub use catalog::{Catalog, Homebrew};
 pub use character::{Draft, InvItem, LevelChoice, PlayState, Sheet, Stats};

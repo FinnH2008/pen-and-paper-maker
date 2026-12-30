@@ -942,6 +942,7 @@ fn chest<'s>(s: &'s Campaign, c: &Ctx, scene: &str, id: &str, char: Option<&str>
 
 fn take_loot(s: &mut Campaign, c: &mut Ctx, scene: &str, id: &str, item: &str, char: &str, qty: Option<f64>) -> R<()> {
     let mut ch = c.my_char(s, char)?.clone();
+    let had = ch.clone();
     let loot = chest(s, c, scene, id, Some(char))?;
     if loot.state != "open" {
         return fail("Erst öffnen.");
@@ -966,6 +967,9 @@ fn take_loot(s: &mut Campaign, c: &mut Ctx, scene: &str, id: &str, item: &str, c
             let key = if ch.items.contains_key(item) || !safe_key(item) { uid("i", 10) } else { item.to_string() };
             ch.items.insert(key.clone(), Item { id: key, qty: amount, ..found.clone() });
         }
+    }
+    if !c.gm() {
+        crate::carry::check(s, char, &had, &ch)?;
     }
     let from = scene_mut(s, scene)?.tokens.get_mut(id).ok_or("Hier gibt es nichts zu öffnen.")?;
     let title = if from.name.is_empty() { "der Kiste".to_string() } else { from.name.clone() };
@@ -1371,6 +1375,7 @@ fn run(s: &mut Campaign, a: &Action, c: &mut Ctx) -> R {
                         ch = edit_char(&id, &ch, &path, value)?;
                     }
                 }
+                crate::carry::check(s, &id, &Char { items: Coll::new(), ..ch.clone() }, &ch)?;
                 ch
             };
             c.result = Some(id.clone().into());
@@ -1388,7 +1393,9 @@ fn run(s: &mut Campaign, a: &Action, c: &mut Ctx) -> R {
                 edit_char(id, ch, path, value.clone())?
             } else {
                 let (path, value) = player_edit(s, ch, path, value.as_ref())?;
-                edit_char(id, ch, &path, value)?
+                let next = edit_char(id, ch, &path, value)?;
+                crate::carry::check(s, id, ch, &next)?;
+                next
             };
             // neues Aussehen: Figuren auf den Karten, die noch das alte Bild tragen, ziehen mit
             if next.art != ch.art {

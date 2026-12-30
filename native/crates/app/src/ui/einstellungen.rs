@@ -7,6 +7,7 @@ use crate::session::Session;
 use crate::settings::{Layout, Talk, FPS, SCALES};
 use crate::theme::{self, body};
 use egui::{vec2, Context, Event, Ui};
+use pnp_core::carry;
 use serde_json::{json, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
@@ -240,5 +241,19 @@ fn rules(ui: &mut Ui, s: &Session, out: &mut Vec<Value>) {
         if widgets::toggle(ui, &mut v, label) {
             out.push(json!({ "type": "set", "path": ["settings", key], "value": v }));
         }
+    }
+    widgets::label(ui, "Inventar der Spieler begrenzen nach");
+    let mut mode = carry::mode(&s.state);
+    if widgets::segmented(ui, &mut mode, &[(carry::Mode::Slots, "Plätzen"), (carry::Mode::Weight, "Gewicht"), (carry::Mode::Free, "gar nicht")]) {
+        let v = match mode {
+            carry::Mode::Slots => "slots",
+            carry::Mode::Weight => "weight",
+            carry::Mode::Free => "none",
+        };
+        out.push(json!({ "type": "set", "path": ["settings", carry::MODE_KEY], "value": v }));
+    }
+    let mut level = u32::from(pnp_rules::guard::start_level(&s.state));
+    if widgets::slider(ui, &mut level, 1..=20, "Neue Helden beginnen höchstens auf Stufe") {
+        out.push(json!({ "type": "set", "path": ["settings", pnp_rules::guard::START_KEY], "value": level }));
     }
 }

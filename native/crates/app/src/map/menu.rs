@@ -143,8 +143,9 @@ impl Menu<'_> {
         let Some(FieldValue::Bar { cur, max }) = field_value(state, &c.id, &f.id) else { return };
         sub(ui, &format!("{} {}/{}", f.name, fmt_num(cur), fmt_num(max)), |ui| {
             let mut set = |v: f64| out.push(json!({ "type": "char.set", "id": c.id, "path": ["values", f.id, "cur"], "value": v.clamp(0.0, max) }));
+            let free = self.v.gm || pnp_rules::guard::free_sheets(state);
             for d in [-10.0, -5.0, -1.0, 1.0, 5.0, 10.0] {
-                if item(ui, false, format!("{d:+}")) {
+                if (d < 0.0 || free) && item(ui, false, format!("{d:+}")) {
                     set(cur + d);
                 }
             }
@@ -207,7 +208,7 @@ impl Menu<'_> {
     fn belongings(&self, ui: &mut Ui, t: &Token, c: &Char, out: &mut Vec<Value>) {
         let mine = self.v.gm || self.v.owns(t);
         if mine {
-            let usable: Vec<&Item> = c.items.values().filter(|i| i.qty >= 1.0 && (!i.roll.is_empty() || i.props.as_ref().is_some_and(|p| p.kind == "trank"))).collect();
+            let usable: Vec<&Item> = c.items.values().filter(|i| i.qty >= 1.0 && (!i.roll.is_empty() || i.props.as_ref().is_some_and(|p| p.kind == "trank") || pnp_rules::consume::consumable(i).is_some())).collect();
             if !usable.is_empty() {
                 sub(ui, "Benutzen", |ui| {
                     for i in usable {
@@ -712,6 +713,11 @@ impl Menu<'_> {
 
 impl MapView {
     pub(super) fn context_menu(&mut self, resp: &Response, art: &mut Art, v: &View, out: &mut Vec<Value>) {
+        if self.swallow_menu {
+            // bis die rechte Taste wieder oben ist
+            self.swallow_menu = !resp.secondary_clicked() && resp.ctx.input(|i| i.pointer.button_down(egui::PointerButton::Secondary));
+            return;
+        }
         let (w, hit) = self.context.clone();
         let mut requests = Vec::new();
         resp.context_menu(|ui| {

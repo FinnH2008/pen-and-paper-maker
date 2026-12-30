@@ -24,6 +24,8 @@ pub struct Schatz {
     comments: HashMap<String, String>,
     char: String,
     target: String,
+    /// (Figur, Gegenstand), bei dem „Wegwerfen“ gerade nachfragt
+    discard: Option<(String, String)>,
     filter: String,
 }
 
@@ -245,6 +247,7 @@ impl Schatz {
         let on_map = s.state.scenes.get(view).is_some_and(|sc| sc.tokens.values().any(|t| t.char == c.id));
         // Angriffe und Zauber legt der Bogen als „skill“ an: würfeln ja, weggeben nein
         let skill = |it: &Item| it.cat == "skill";
+        super::gepaeck::meter(ui, &s.state, &c.id, theme::INK);
         if c.items.values().all(skill) {
             widgets::hint(ui, "Die Taschen sind leer.");
         }
@@ -253,8 +256,8 @@ impl Schatz {
                 item::row(ui, shell, it);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                    let drinks = it.props.as_ref().is_some_and(|p| p.kind == "trank");
-                    if (drinks || !it.roll.is_empty()) && btn(if drinks { "Trinken" } else { "Benutzen" }).small().primary().show(ui, &mut shell.art).clicked() {
+                    let drinks = it.props.as_ref().is_some_and(|p| p.kind == "trank") || it.name.to_lowercase().contains("trank") || it.name.to_lowercase().contains("gegengift");
+                    if (drinks || !it.roll.is_empty() || pnp_rules::consume::consumable(it).is_some()) && btn(if drinks { "Trinken" } else { "Benutzen" }).small().primary().show(ui, &mut shell.art).clicked() {
                         out.push(json!({ "type": "item.use", "char": c.id, "item": id }));
                     }
                     if !others.is_empty() && btn("Geben").small().show(ui, &mut shell.art).clicked() {
@@ -266,8 +269,16 @@ impl Schatz {
                     if gm && btn("In den Vorrat").small().show(ui, &mut shell.art).clicked() {
                         out.push(json!({ "type": "set", "path": ["library", uid("i", 10)], "value": item::value(it) }));
                     }
-                    if btn("Wegwerfen").small().danger().show(ui, &mut shell.art).clicked() {
-                        out.push(json!({ "type": "char.del", "id": c.id, "path": ["items", id] }));
+                    if self.discard.as_ref().is_some_and(|(a, b)| *a == c.id && b == id) {
+                        if btn("Wirklich wegwerfen?").small().danger().show(ui, &mut shell.art).clicked() {
+                            out.push(json!({ "type": "char.del", "id": c.id, "path": ["items", id] }));
+                            self.discard = None;
+                        }
+                        if btn("Behalten").small().show(ui, &mut shell.art).clicked() {
+                            self.discard = None;
+                        }
+                    } else if btn("Wegwerfen").small().danger().show(ui, &mut shell.art).clicked() {
+                        self.discard = Some((c.id.clone(), id.clone()));
                     }
                 });
             });

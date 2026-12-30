@@ -30,6 +30,10 @@ fn zero(n: &u8) -> bool {
     *n == 0
 }
 
+fn zero_u(n: &u32) -> bool {
+    *n == 0
+}
+
 fn zero_f(n: &f64) -> bool {
     *n == 0.0
 }
@@ -102,6 +106,8 @@ record_with!(Settings {
     locked: bool = false,
     gm_rolls_hidden: bool = false,
     npc_chat: bool = true,
+    /// Spieler dürfen ihren Bogen frei ändern (Standard: aus, siehe `pnp_rules::guard`)
+    free_sheets: bool = false,
     #[serde(flatten)] extra: Extra = Extra::new(),
 });
 
@@ -212,6 +218,14 @@ record!(ItemProps {
     /// in Silber
     price: u32,
     effects: Vec<ItemEffect>,
+    /// kg je Stück; ohne Angabe die Vorgabe aus [`crate::carry`]
+    #[serde(skip_serializing_if = "Option::is_none")] weight: Option<f64>,
+    /// Plätze je Stapel
+    #[serde(skip_serializing_if = "Option::is_none")] slots: Option<u32>,
+    /// Stück je Stapel (0 = Vorgabe)
+    #[serde(skip_serializing_if = "zero_u")] stack: u32,
+    /// als Tasche: zusätzliche Plätze
+    #[serde(skip_serializing_if = "zero_u")] bag: u32,
 });
 
 record!(ItemEffect {

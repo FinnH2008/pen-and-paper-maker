@@ -167,6 +167,8 @@ pub struct MapView {
     pub requests: Vec<Request>,
     /// gewählter Angriff, Zauber oder Gegner: der nächste Klick führt ihn aus
     pub aim: Option<effects::Aim>,
+    /// der Rechtsklick hat gerade das Zielen abgebrochen und öffnet kein Kontextmenü
+    swallow_menu: bool,
     effects: effects::Effects,
     last_rect: Rect,
     started: Instant,
@@ -218,6 +220,7 @@ impl MapView {
             context: (Vec2::ZERO, None),
             requests: Vec::new(),
             aim: None,
+            swallow_menu: false,
             effects: Default::default(),
             last_rect: Rect::ZERO,
             started: Instant::now(),
@@ -588,6 +591,8 @@ impl MapView {
             }
             if button == PointerButton::Secondary {
                 self.aim = None;
+                self.swallow_menu = true;
+                return;
             }
         }
         if button == PointerButton::Secondary {

@@ -103,6 +103,8 @@ fn bestaetigte_gegenstaende_bleiben_wie_sie_sind() {
 #[test]
 fn vorschlag_genehmigen_aendern_ablehnen() {
     let mut s = base();
+    // hier geht es um die Prüfung der Angaben, nicht um die Tragkraft (siehe carry.rs)
+    s.settings.extra.insert("inventory".into(), "none".into());
     let submit = json!({ "type": "prop.submit", "char": "kai", "note": "bitte", "item": {
         "name": "  Sturmklinge ", "roll": "3d6", "qty": 1e9, "id": "i0",
         "props": { "kind": "waffe", "rarity": "quatsch", "level": 99, "effects": [{ "z": "angriff", "w": 9000 }, { "z": "", "w": 1 }] } } });

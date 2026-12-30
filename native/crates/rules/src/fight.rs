@@ -195,7 +195,7 @@ fn used(ch: &Char) -> Used {
 }
 
 /// Ändert den Spielstand im Bogen bzw. im Kampfblock, ohne Unbekanntes zu verlieren.
-fn edit_play(ch: &mut Char, f: impl FnOnce(&mut serde_json::Map<String, Value>)) {
+pub(crate) fn edit_play(ch: &mut Char, f: impl FnOnce(&mut serde_json::Map<String, Value>)) {
     if has_sheet(ch) {
         let Ok(mut v) = serde_json::from_str::<Value>(&ch.sheet) else { return };
         let Some(root) = v.as_object_mut() else { return };
@@ -226,7 +226,7 @@ pub fn health(state: &Campaign, cid: &str) -> Option<(i32, i32, i32)> {
     Some((cur.unwrap_or(max), max, temp))
 }
 
-fn set_health(state: &mut Campaign, cid: &str, cur: i32, temp: i32) {
+pub(crate) fn set_health(state: &mut Campaign, cid: &str, cur: i32, temp: i32) {
     let field = health_field(state).map(|f| f.id.clone());
     let max = health(state, cid).map_or(cur.max(1), |h| h.1);
     let Some(ch) = state.chars.get_mut(cid) else { return };
@@ -244,7 +244,7 @@ fn set_health(state: &mut Campaign, cid: &str, cur: i32, temp: i32) {
     }
 }
 
-fn set_conditions(state: &mut Campaign, cid: &str, conds: &Conditions) {
+pub(crate) fn set_conditions(state: &mut Campaign, cid: &str, conds: &Conditions) {
     let Some(ch) = state.chars.get_mut(cid) else { return };
     let old = conditions(ch);
     if old == *conds {
@@ -261,6 +261,21 @@ fn set_conditions(state: &mut Campaign, cid: &str, conds: &Conditions) {
         }
         for id in conds.keys() {
             t.conds.insert(id.clone(), true);
+        }
+    }
+}
+
+/// Heilt; wer wieder auf den Beinen ist, hört auf zu sterben.
+pub(crate) fn mend(state: &mut Campaign, cid: &str, amount: i32) {
+    let Some((hp, max, temp)) = health(state, cid) else { return };
+    set_health(state, cid, (hp + amount.max(0)).min(max), temp);
+    if hp <= 0 && amount > 0 {
+        if let Some(mut c) = state.chars.get(cid).map(conditions) {
+            if c.shift_remove("sterbend").is_some() {
+                *c.entry("verwundet".into()).or_insert(0) += 1;
+            }
+            c.shift_remove("bewusstlos");
+            set_conditions(state, cid, &c);
         }
     }
 }
@@ -501,7 +516,8 @@ struct Run<'a, 'e, 's> {
 pub fn apply(state: &mut Campaign, action: &Value, actor: &Actor, env: &mut Env, sheets: &Sheets) -> R<Applied> {
     let kind = action.get("type").and_then(Value::as_str).unwrap_or("");
     if !handles(kind) {
-        return apply_json(state, action, actor, env);
+        // Spieler-Änderungen an Figuren werden gegen die Regeln geprüft
+        return crate::guard::apply(state, action, actor, env);
     }
     if let Actor::Player(p) = actor {
         if p == "gm" || !state.players.contains_key(p) {
@@ -685,17 +701,7 @@ impl Run<'_, '_, '_> {
     }
 
     fn heal(&mut self, cid: &str, amount: i32) {
-        let Some((hp, max, temp)) = health(&self.state, cid) else { return };
-        set_health(&mut self.state, cid, (hp + amount.max(0)).min(max), temp);
-        if hp <= 0 && amount > 0 {
-            if let Some(mut c) = self.state.chars.get(cid).map(conditions) {
-                if c.shift_remove("sterbend").is_some() {
-                    *c.entry("verwundet".into()).or_insert(0) += 1;
-                }
-                c.shift_remove("bewusstlos");
-                set_conditions(&mut self.state, cid, &c);
-            }
-        }
+        mend(&mut self.state, cid, amount);
     }
 
     fn add_condition(&mut self, cid: &str, id: &str, stage: u8) {
@@ -1181,7 +1187,9 @@ impl Run<'_, '_, '_> {
 
     /// Felder, die die Figur mit einer Aktion weit kommt.
     fn walk_speed(&self, cid: &str) -> u8 {
-        self.fighter(cid).map_or(0, |f| (f.speed + f.modifier("tempo")).clamp(1, 60) as u8)
+        // überladen heißt langsamer
+        let slow = if pnp_core::carry::overloaded(&self.state, cid) { i32::from(pnp_core::carry::OVERLOAD_PENALTY) } else { 0 };
+        self.fighter(cid).map_or(0, |f| (f.speed + f.modifier("tempo") - slow).clamp(1, 60) as u8)
     }
 
     /// Zugende: anhaltender Schaden und abklingende Zustände.

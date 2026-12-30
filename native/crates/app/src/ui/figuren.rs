@@ -65,10 +65,28 @@ impl Figuren {
                 }
                 self.list(ui, shell, s, out);
                 ui.add_space(8.0);
+                if s.is_gm() && s.state.chars.values().any(|c| c.kind == "pc" && !c.sheet.is_empty()) && btn("Allen Helden eine Stufe freigeben").icon("check-mark").wide().show(ui, &mut shell.art).clicked() {
+                    out.extend(crate::sheet::release_all(s));
+                    shell.toasts.info("Alle Helden dürfen eine Stufe aufsteigen.");
+                }
+                if s.is_gm() {
+                    if btn("Rast: alle Helden erholen").icon("check-mark").wide().tip("Lebenspunkte, Zauberplätze, Fokus und Zustände zurücksetzen").show(ui, &mut shell.art).clicked() {
+                        out.push(json!({ "type": "party.rest" }));
+                    }
+                    // wer schon eine Figur hat, braucht für die nächste eine Freigabe
+                    for (pid, p) in s.state.players.iter().filter(|(pid, _)| !pnp_rules::guard::may_add_hero(&s.state, pid)) {
+                        if btn(&format!("{}: weitere Figur erlauben", p.name)).small().show(ui, &mut shell.art).clicked() {
+                            out.push(json!({ "type": "set", "path": ["players", pid, pnp_rules::guard::MORE_KEY], "value": true }));
+                        }
+                    }
+                }
                 if s.is_gm() && btn("Sprechende Figur erschaffen").icon("conversation").wide().tip("Charakter, Geschichte und Stimme – mit oder ohne KI-Hilfe").show(ui, &mut shell.art).clicked() {
                     self.editor = Some(super::npc::Editor::new());
                 }
-                if s.is_gm() || s.state.settings.create_chars {
+                let one_only = !s.is_gm() && !s.state.settings.free_sheets && !pnp_rules::guard::may_add_hero(&s.state, s.me());
+                if one_only {
+                    widgets::hint(ui, "Eine weitere Figur braucht die Freigabe der Spielleitung.");
+                } else if s.is_gm() || s.state.settings.create_chars {
                     let label = if s.is_gm() { "Eigene Spielfigur erschaffen" } else { "Figur erschaffen" };
                     if btn(label).icon("open-book").wide().primary().tip("Schritt für Schritt auf der Schriftrolle").show(ui, &mut shell.art).clicked() {
                         self.wish = Some(Wish::New);
@@ -140,7 +158,7 @@ impl Figuren {
                         }
                     });
                 });
-                // Ohne Bogen (z. B. fertige Helden aus dem Beispiel) stehen die Werte direkt hier
+                // Ohne Bogen (andere Regelwerke) stehen die Werte direkt hier
                 if mine && c.sheet.is_empty() {
                     let values: Vec<String> = s.state.system.fields.iter().filter_map(|f| match pnp_core::field_value(&s.state, &c.id, &f.id)? {
                         pnp_core::FieldValue::Num(n) => Some(format!("{} {n}", f.name)),
@@ -160,6 +178,11 @@ impl Figuren {
                     }
                     if (gm || mine) && !c.sheet.is_empty() && btn("Bogen").icon("open-book").small().primary().show(ui, &mut shell.art).clicked() {
                         self.wish = Some(Wish::Sheet(c.id.clone()));
+                    }
+                    if let Some(a) = crate::sheet::release_level(c).filter(|_| gm && c.kind == "pc") {
+                        if btn("Stufe freigeben").small().tip("Diese Figur darf eine Stufe aufsteigen").show(ui, &mut shell.art).clicked() {
+                            out.push(a);
+                        }
                     }
                     if gm && crate::sheet::open_requests(c) > 0 && btn("Antrag prüfen").small().danger().show(ui, &mut shell.art).clicked() {
                         self.wish = Some(Wish::Sheet(c.id.clone()));

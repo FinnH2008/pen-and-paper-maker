@@ -101,6 +101,12 @@ pub(super) fn submit(s: &mut Campaign, c: &mut Ctx, cid: &str, item: &Value, not
         return fail("Es warten schon viele Vorschläge von dir.");
     }
     let item = new_item(item)?;
+    // was nicht mehr hineinpasst, braucht gar nicht erst beantragt zu werden
+    if let Some(had) = s.chars.get(cid) {
+        let mut then = had.clone();
+        put(&mut then, item.clone())?;
+        crate::carry::check(s, cid, had, &then)?;
+    }
     while s.proposals.len() >= MAX_PROPOSALS {
         // Entschiedenes zuerst vergessen
         let Some(old) = s.proposals.values().filter(|p| p.status != "open").min_by(|a, b| a.n.total_cmp(&b.n)).map(|p| p.id.clone()) else {
@@ -144,6 +150,11 @@ pub(super) fn decide(s: &mut Campaign, c: &mut Ctx, id: &str, verdict: &str, ite
         let Some(mut ch) = s.chars.get(&p.char).cloned() else { return fail("Diese Figur gibt es nicht mehr.") };
         put(&mut ch, p.item.clone())?;
         s.chars.insert(p.char.clone(), ch);
+        // die Spielleitung darf über die Grenze, die Figur ist dann überladen
+        if crate::carry::overloaded(s, &p.char) {
+            let name = s.chars.get(&p.char).map(|c| c.name.clone()).unwrap_or_default();
+            say(s, c, format!("{name} ist jetzt überladen."), None);
+        }
     }
     let how = match verdict {
         "ok" => "genehmigt",
@@ -175,7 +186,11 @@ pub(super) fn give(s: &mut Campaign, c: &mut Ctx, from: &str, to: &str, item: &s
     }
     let moved = take(&mut giver, item, qty)?;
     let text = format!("{} gibt {} an {}.", giver.name, counted(&moved), taker.name);
+    let had = taker.clone();
     put(&mut taker, moved)?;
+    if !c.gm() {
+        crate::carry::check(s, to, &had, &taker)?;
+    }
     s.chars.insert(from.to_string(), giver);
     s.chars.insert(to.to_string(), taker);
     say(s, c, text, None);

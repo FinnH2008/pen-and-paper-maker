@@ -65,6 +65,19 @@ pub fn summary(i: &Item) -> String {
         if p.price > 0 {
             parts.push(format!("{} Silber", p.price));
         }
+        // eigene Maße zeigen, damit die Spielleitung sie beim Genehmigen sieht
+        if let Some(kg) = p.weight {
+            parts.push(format!("{} kg", super::gepaeck::short(kg)));
+        }
+        if let Some(n) = p.slots {
+            parts.push(format!("Plätze {n}"));
+        }
+        if p.stack > 0 {
+            parts.push(format!("{} je Stapel", p.stack));
+        }
+        if p.bag > 0 {
+            parts.push(format!("Tasche +{}", p.bag));
+        }
     }
     if !i.roll.is_empty() {
         parts.push(format!("Wurf {}", i.roll));
@@ -176,6 +189,12 @@ impl Form {
     }
 
     pub fn ui(&mut self, ui: &mut Ui, shell: &mut Shell) {
+        // Vorgaben für Gewicht und Platz, ohne die eigenen Angaben
+        let mut plain = self.item.clone();
+        if let Some(p) = &mut plain.props {
+            (p.weight, p.slots, p.stack) = (None, None, 0);
+        }
+        let usual = pnp_core::carry::size_of(&plain);
         let i = &mut self.item;
         widgets::label(ui, "Name");
         widgets::field(ui, widgets::input(&mut i.name, "z. B. Sturmklinge").char_limit(120));
@@ -202,6 +221,25 @@ impl Form {
             ui.add(egui::DragValue::new(&mut self.qty).range(1..=99));
         });
         i.qty = f64::from(self.qty);
+        ui.horizontal_wrapped(|ui| {
+            widgets::label(ui, "kg je Stück");
+            let mut kg = p.weight.unwrap_or(usual.weight);
+            if ui.add(egui::DragValue::new(&mut kg).range(0.0..=1000.0).speed(0.1).max_decimals(2)).changed() {
+                p.weight = Some(kg);
+            }
+            widgets::label(ui, "Plätze");
+            let mut slots = p.slots.unwrap_or(usual.slots);
+            if ui.add(egui::DragValue::new(&mut slots).range(0..=100)).changed() {
+                p.slots = Some(slots);
+            }
+            widgets::label(ui, "Stück je Stapel");
+            let mut stack = if p.stack > 0 { p.stack } else { usual.stack };
+            if ui.add(egui::DragValue::new(&mut stack).range(1..=1000)).changed() {
+                p.stack = stack;
+            }
+            widgets::label(ui, "Tasche: +Plätze");
+            ui.add(egui::DragValue::new(&mut p.bag).range(0..=20));
+        });
         widgets::label(ui, "Würfelformel (Schaden oder Heilung, darf leer sein)");
         widgets::field(ui, widgets::input(&mut i.roll, "z. B. 1d8+2").char_limit(100));
         if let Some(e) = (!i.roll.trim().is_empty()).then(|| pnp_core::dice::check(&i.roll)).flatten() {

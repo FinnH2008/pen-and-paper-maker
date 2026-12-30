@@ -2,6 +2,7 @@
 //! Ohne GUI und Netz; Verhalten wie js/core und js/data der Web-Version. Siehe README.md.
 
 pub mod actions;
+pub mod carry;
 pub mod data;
 pub mod dice;
 pub mod mapgen;

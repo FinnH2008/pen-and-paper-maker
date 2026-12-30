@@ -193,6 +193,10 @@ pub(crate) fn fix_props(v: &Value) -> ItemProps {
             let e = In::of(e);
             ItemEffect { z: e.s("z", 40), w: e.n_in("w", 0.0, -20.0, 20.0) as i32 }
         }),
+        weight: p.get("weight").as_f64().map(|w| w.clamp(0.0, 1000.0)),
+        slots: p.get("slots").as_f64().map(|n| n.clamp(0.0, 100.0) as u32),
+        stack: p.n_in("stack", 0.0, 0.0, 1000.0) as u32,
+        bag: p.n_in("bag", 0.0, 0.0, 20.0) as u32,
     }
 }
 
@@ -480,7 +484,8 @@ pub(crate) fn read_state(v: &Value) -> Campaign {
             locked: settings.b("locked", false),
             gm_rolls_hidden: settings.b("gmRollsHidden", false),
             npc_chat: settings.b("npcChat", true),
-            extra: settings.extra("createChars draw doors locked gmRollsHidden npcChat"),
+            free_sheets: settings.b("freeSheets", false),
+            extra: settings.extra("createChars draw doors locked gmRollsHidden npcChat freeSheets"),
         },
         system: fix_system(s.get("system")),
         players: coll(s.get("players"), |id, v| {

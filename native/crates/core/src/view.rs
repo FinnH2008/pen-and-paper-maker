@@ -70,7 +70,9 @@ fn sees(scene: &Scene, t: &Token) -> bool {
 fn char_view(state: &Campaign, ch: &Char, mine: bool) -> Option<Char> {
     let talk = ch.shared && ch.ai.as_ref().is_some_and(|a| a.on);
     if mine {
-        return Some(Char { gm: String::new(), ai: None, extra: Extra::new(), talk, partial: false, ..ch.clone() });
+        // Freigaben der Spielleitung sieht man an der eigenen Figur
+        let extra = keep(&ch.extra, &["frei", "pruefen"]);
+        return Some(Char { gm: String::new(), ai: None, extra, talk, partial: false, ..ch.clone() });
     }
     if ch.kind != "pc" && !ch.shared {
         return None;
@@ -156,9 +158,14 @@ pub fn view_for(state: &Campaign, pid: &str) -> Campaign {
         created: state.created,
         updated: state.created,
         view: true,
-        settings: Settings { extra: Extra::new(), ..state.settings.clone() },
+        // Spielregeln, die die App der Mitspieler kennen muss
+        settings: Settings { extra: keep(&state.settings.extra, &["startLevel", crate::carry::MODE_KEY]), ..state.settings.clone() },
         system: System { id: String::new(), extra: Extra::new(), ..state.system.clone() },
-        players: state.players.iter().map(|(k, p)| (k.clone(), Player { secret: String::new(), extra: Extra::new(), ..p.clone() })).collect(),
+        players: state.players.iter().map(|(k, p)| {
+            // nur die eigene Freigabe für eine weitere Figur
+            let extra = if k == pid { keep(&p.extra, &["weitereFigur"]) } else { Extra::new() };
+            (k.clone(), Player { secret: String::new(), extra, ..p.clone() })
+        }).collect(),
         chars: state.chars.iter().filter_map(|(k, c)| Some((k.clone(), char_view(state, c, mine(k))?))).collect(),
         scenes: scene.map(|s| Coll::from([(state.scene.clone(), scene_view(s, pid, &mine))])).unwrap_or_default(),
         scene: if scene.is_some() { state.scene.clone() } else { String::new() },
@@ -195,4 +202,8 @@ pub fn view_for(state: &Campaign, pid: &str) -> Campaign {
         voice_fx,
         extra: Extra::new(),
     }
+}
+
+fn keep(extra: &Extra, keys: &[&str]) -> Extra {
+    keys.iter().filter_map(|k| Some((k.to_string(), extra.get(*k)?.clone()))).collect()
 }

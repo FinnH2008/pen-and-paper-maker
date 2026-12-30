@@ -13,6 +13,7 @@ use pnp_avatar::Appearance;
 use pnp_core::state::Char;
 use pnp_rules::creation::{feat_options, increase_options, slots};
 use pnp_rules::play::{condition_modifier, multiple_attack_penalty, RANKS};
+use pnp_rules::guard;
 use pnp_rules::{assess, autobuild, forge, weaken, Attr, Catalog, Content, Feat, FeatKind, LevelChoice, Proposal, Sheet, Slot, SpellSpec, Status, Turn, Verdict};
 use pnp_rules::character::Strike;
 use serde_json::{json, Value};
@@ -53,6 +54,10 @@ pub fn content_name(c: &Content, cat: &Catalog) -> String {
 pub struct Reading {
     pub cid: String,
     bogen: Bogen,
+    /// Spielleitung oder Spielregel „freier Bogen“; sonst gelten die Grenzen von `pnp_rules::guard`
+    free: bool,
+    /// Gegenstand, bei dem „wegwerfen“ gerade nachfragt
+    discard: Option<String>,
     /// Stand im Spiel, den `bogen` kennt, und was davon unterwegs ist
     synced: String,
     sent: Option<String>,
@@ -90,6 +95,8 @@ impl Reading {
         Some(Reading {
             cid: ch.id.clone(),
             synced: ch.sheet.clone(),
+            free: false,
+            discard: None,
             sent: None,
             pushed_at: 0.0,
             dirty: false,
@@ -122,12 +129,18 @@ impl Reading {
             self.synced = ch.sheet.clone();
             self.sent = None;
             self.hp = None;
-        } else if ch.sheet != self.synced && self.sent.is_none() && !self.dirty {
-            if let Some(b) = Bogen::parse(&ch.sheet) {
-                self.bogen = b;
-                self.cat = self.bogen.catalog();
-                self.synced = ch.sheet.clone();
-            }
+        } else if ch.sheet != self.synced && !self.dirty {
+            self.adopt(ch);
+        }
+    }
+
+    fn adopt(&mut self, ch: &Char) {
+        if let Some(b) = Bogen::parse(&ch.sheet) {
+            self.bogen = b;
+            self.cat = self.bogen.catalog();
+            self.synced = ch.sheet.clone();
+            self.sent = None;
+            self.hp = None;
         }
     }
 
@@ -137,10 +150,9 @@ impl Reading {
 
     fn flush(&mut self, s: &Session, ch: &Char, grants: &[Proposal], now: f64, out: &mut Vec<Value>) {
         if self.sent.is_some() && now - self.pushed_at > 3.0 {
-            // abgelehnt oder verloren: nicht ewig warten
+            // abgelehnt oder verloren: zurück auf den Stand des Gastgebers
+            self.adopt(ch);
             self.sent = None;
-            self.synced = ch.sheet.clone();
-            self.hp = None;
         }
         if !self.dirty || self.sent.is_some() || self.typed_at.is_some_and(|t| now - t < 1.2) {
             return;
@@ -148,7 +160,7 @@ impl Reading {
         let sheet = self.bogen.effective(Some(ch), grants, &self.cat);
         let hp = self.hp.unwrap_or_else(|| model::health(&s.state, &self.cid, &sheet)).min(sheet.stats.hp_max);
         self.bogen.play.hp = hp;
-        let list = model::sync_actions(&s.state, ch, &self.bogen, &sheet, &self.cat, hp);
+        let list = model::sync_actions(&s.state, ch, &self.bogen, &sheet, &self.cat, hp, self.free);
         self.dirty = false;
         self.typed_at = None;
         if !list.is_empty() {
@@ -160,6 +172,7 @@ impl Reading {
 
     /// Beim Schließen nichts Getipptes verlieren.
     pub fn close(&mut self, s: &Session, out: &mut Vec<Value>) {
+        self.free = s.is_gm() || guard::free_sheets(&s.state);
         if let Some(ch) = s.state.chars.get(&self.cid) {
             self.typed_at = None;
             self.sent = None;
@@ -191,6 +204,7 @@ impl Reading {
             paper::text(ui, "Diese Figur gibt es nicht mehr.");
             return btn("Schließen").show(ui, art).clicked();
         };
+        self.free = s.is_gm() || guard::free_sheets(&s.state);
         self.reload(&ch);
         let grants = grants_of(&ch);
         let sheet = self.bogen.effective(Some(&ch), &grants, &self.cat);
@@ -248,14 +262,17 @@ impl Reading {
             if gm {
                 self.approvals(ui, art, &grants, &sheet, out);
             }
+            if guard::under_review(&ch) {
+                self.review(ui, art, gm, out);
+            }
             design::slide_in(ui, self.tab as u8, vec2(24.0, 0.0), |ui| match self.tab {
                 Tab::Werte => self.werte(ui, art, &sheet, out),
                 Tab::Fertigkeiten => self.fertigkeiten(ui, &sheet, out),
                 Tab::Kampf => self.kampf(ui, art, &sheet, out),
                 Tab::Zauber => self.zauber(ui, art, &sheet, &grants, s, out),
                 Tab::Talente => self.talente(ui, art, &sheet, &grants, s, out),
-                Tab::Inventar => self.inventar(ui, art, &ch, out),
-                Tab::Stufe => self.aufstieg(ui, art, &sheet),
+                Tab::Inventar => self.inventar(ui, art, &ch, s, out),
+                Tab::Stufe => self.aufstieg(ui, art, &sheet, &ch, s, out),
                 Tab::Aussehen => self.aussehen(ui, art, out),
                 Tab::Notizen => self.notizen(ui),
             });
@@ -296,7 +313,7 @@ impl Reading {
         design::bar(ui, egui::Id::unique(("bogen_lp", &self.cid)), r, hp as f32 / st.hp_max.max(1) as f32, &label);
         ui.horizontal_wrapped(|ui| {
             for d in [-5, -1, 1, 5] {
-                if paper::chip(ui, false, &format!("{d:+}")).clicked() {
+                if (d < 0 || self.free) && paper::chip(ui, false, &format!("{d:+}")).clicked() {
                     self.change_hp(d, hp, st.hp_max);
                 }
             }
@@ -307,23 +324,25 @@ impl Reading {
                 self.change_hp(-self.damage, hp, st.hp_max);
                 self.damage = 0;
             }
-            if paper::chip(ui, false, "Heilen").clicked() && self.damage > 0 {
+            if self.free && paper::chip(ui, false, "Heilen").clicked() && self.damage > 0 {
                 self.change_hp(self.damage, hp, st.hp_max);
                 self.damage = 0;
             }
         });
         let mut temp = self.bogen.play.temp_hp;
-        if paper::stepper(ui, "Vorläufig", &mut temp, 0..=999) {
+        let most = if self.free { 999 } else { temp };
+        if paper::stepper(ui, "Vorläufig", &mut temp, 0..=most) {
             self.bogen.play.temp_hp = temp;
             self.touch();
         }
         let mut hero = i32::from(self.bogen.play.hero_points);
-        if paper::stepper(ui, "Heldenpunkte", &mut hero, 0..=3) {
+        let most = if self.free { 3 } else { hero };
+        if paper::stepper(ui, "Heldenpunkte", &mut hero, 0..=most) {
             self.bogen.play.hero_points = hero as u8;
             self.touch();
         }
         ui.horizontal(|ui| {
-            if btn("Ausruhen").icon("check-mark").small().tip("Lebenspunkte, Zauberplätze und Zustände zurücksetzen").show(ui, art).clicked() {
+            if self.free && btn("Ausruhen").icon("check-mark").small().tip("Lebenspunkte, Zauberplätze und Zustände zurücksetzen").show(ui, art).clicked() {
                 self.hp = Some(st.hp_max);
                 self.bogen.play.temp_hp = 0;
                 self.bogen.play.slots_used = [0; 11];
@@ -590,7 +609,8 @@ impl Reading {
                         let used = i >= total - self.bogen.play.slots_used[r].min(total);
                         let (rect, resp) = ui.allocate_exact_size(vec2(17.0, 22.0), egui::Sense::click());
                         design::diamond(ui.painter(), rect.center(), 7.5, if used { paper::RULE.gamma_multiply(0.4) } else { paper::WAX });
-                        if design::tip(resp, "Klick: verbrauchen oder zurückholen").clicked() {
+                        let tip = if self.free { "Klick: verbrauchen oder zurückholen" } else { "Klick: verbrauchen" };
+                        if design::tip(resp, tip).clicked() && (self.free || !used) {
                             let u = &mut self.bogen.play.slots_used[r];
                             *u = if used { u.saturating_sub(1) } else { (*u + 1).min(total) };
                             self.touch();
@@ -828,13 +848,13 @@ impl Reading {
         self.touch();
     }
 
-    fn inventar(&mut self, ui: &mut Ui, art: &mut Art, ch: &Char, out: &mut Vec<Value>) {
+    fn inventar(&mut self, ui: &mut Ui, art: &mut Art, ch: &Char, s: &Session, out: &mut Vec<Value>) {
         paper::heading(ui, "Geld");
         let mut silver = self.bogen.play.silver as i32;
         ui.horizontal(|ui| {
             paper::title(ui, &format!("{silver} Silber"), 18.0);
             for step in [-10, -1, 1, 10] {
-                if paper::chip(ui, false, &format!("{step:+}")).clicked() {
+                if (step < 0 || self.free) && paper::chip(ui, false, &format!("{step:+}")).clicked() {
                     silver = (silver + step).max(0);
                     self.bogen.play.silver = silver as u32;
                     self.touch();
@@ -842,6 +862,8 @@ impl Reading {
             }
         });
         paper::heading(ui, "Gegenstände");
+        crate::ui::gepaeck::meter(ui, &s.state, &self.cid, paper::INK);
+        let mode = pnp_core::carry::mode(&s.state);
         let items: Vec<_> = ch.items.values().filter(|i| i.cat != "skill").cloned().collect();
         if items.is_empty() {
             paper::hint(ui, "Die Taschen sind leer.");
@@ -852,6 +874,7 @@ impl Reading {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     paper::title(ui, &if i.qty == 1.0 { i.name.clone() } else { format!("{}× {}", crate::sheet::number(i.qty), i.name) }, 17.0);
+                    paper::hint(ui, crate::ui::gepaeck::cost_label(mode, i));
                     if worn {
                         let on = !self.bogen.off.contains(&i.name);
                         if paper::chip(ui, on, if on { "angelegt" } else { "abgelegt" }).clicked() {
@@ -863,22 +886,31 @@ impl Reading {
                             self.touch();
                         }
                     }
-                    let usable = !i.roll.is_empty() || i.props.as_ref().is_some_and(|p| p.kind == "trank");
+                    let usable = !i.roll.is_empty() || i.props.as_ref().is_some_and(|p| p.kind == "trank") || pnp_rules::consume::consumable(i).is_some();
                     if usable && paper::chip(ui, false, "benutzen").clicked() {
                         out.push(json!({ "type": "item.use", "char": self.cid, "item": i.id }));
                         self.last_roll = format!("{} benutzt {}", ch.name, i.name);
                     }
                     if i.props.is_none() {
-                        if paper::chip(ui, false, "+1").clicked() {
+                        if self.free && paper::chip(ui, false, "+1").clicked() {
                             out.push(json!({ "type": "char.set", "id": self.cid, "path": ["items", i.id, "qty"], "value": i.qty + 1.0 }));
                         }
                         if paper::chip(ui, false, "−1").clicked() && i.qty > 0.0 {
                             out.push(json!({ "type": "char.set", "id": self.cid, "path": ["items", i.id, "qty"], "value": i.qty - 1.0 }));
                         }
                     }
-                    if paper::chip(ui, false, "wegwerfen").clicked() {
-                        out.push(json!({ "type": "char.del", "id": self.cid, "path": ["items", i.id] }));
-                        self.touch();
+                    if self.discard.as_ref() == Some(&i.id) {
+                        paper::warn(ui, "Wirklich wegwerfen?");
+                        if paper::chip(ui, true, "ja, weg damit").clicked() {
+                            out.push(json!({ "type": "char.del", "id": self.cid, "path": ["items", i.id] }));
+                            self.discard = None;
+                            self.touch();
+                        }
+                        if paper::chip(ui, false, "behalten").clicked() {
+                            self.discard = None;
+                        }
+                    } else if paper::chip(ui, false, "wegwerfen").clicked() {
+                        self.discard = Some(i.id.clone());
                     }
                 });
                 if !i.text.is_empty() {
@@ -887,6 +919,10 @@ impl Reading {
             });
         }
         ui.add_space(6.0);
+        if !self.free {
+            paper::hint(ui, "Neues bekommst du aus Kisten, von der Spielleitung oder über einen Antrag (Schatzfenster).");
+            return;
+        }
         paper::write(ui, &mut self.new_item, "Neuer Gegenstand, z. B. Seil oder Langschwert", 80);
         if btn("Einpacken").icon("check-mark").small().enabled(!self.new_item.trim().is_empty()).show(ui, art).clicked() {
             let name = std::mem::take(&mut self.new_item);
@@ -895,8 +931,52 @@ impl Reading {
         }
     }
 
-    fn aufstieg(&mut self, ui: &mut Ui, art: &mut Art, sheet: &Sheet) {
+    /// Eigene Inhalte einer neuen Figur: die Spielleitung sieht sie durch.
+    fn review(&mut self, ui: &mut Ui, art: &mut Art, gm: bool, out: &mut Vec<Value>) {
+        if !gm {
+            paper::warn(ui, "Die Spielleitung prüft deine eigenen Inhalte. Bis dahin kommt die Figur nicht auf die Karte.");
+            return;
+        }
+        let (own, d) = (&self.bogen.own, &self.bogen.build);
+        let mut list: Vec<String> = Vec::new();
+        list.extend(own.ancestries.iter().map(|a| format!("Volk „{}“ ({} LP, Tempo {})", a.name, a.hp, a.speed)));
+        list.extend(own.classes.iter().map(|c| format!("Klasse „{}“ ({} LP je Stufe)", c.name, c.hp)));
+        list.extend(own.backgrounds.iter().map(|b| format!("Herkunft „{}“", b.name)));
+        list.extend(own.skills.iter().map(|s| format!("Fertigkeit „{}“", s.name)));
+        list.extend(own.equipment.gear.iter().map(|g| format!("Gegenstand „{}“", g.name)));
+        if d.attr_fix.len() == 6 {
+            list.push(format!("frei eingetragene Attribute {:?}", d.attr_fix));
+        }
+        list.extend(d.spells.iter().filter(|x| !self.cat.spells.values().any(|y| y == *x)).map(|x| format!("Zauber „{}“: {}", forge(x, &self.cat).name, forge(x, &self.cat).description)));
+        paper::title(ui, "Eigene Inhalte prüfen", 20.0);
+        paper::text(ui, list.join(" · "));
+        if btn("Genehmigen").icon("check-mark").small().primary().show(ui, art).clicked() {
+            out.push(json!({ "type": "set", "path": ["chars", self.cid, guard::REVIEW_KEY], "value": false }));
+        }
+        paper::hint(ui, "Nicht einverstanden? Dann die Figur entfernen und neu anlegen lassen.");
+        ui.add_space(6.0);
+    }
+
+    fn aufstieg(&mut self, ui: &mut Ui, art: &mut Art, sheet: &Sheet, ch: &Char, s: &Session, out: &mut Vec<Value>) {
         let level = self.bogen.build.level;
+        if s.is_gm() && level < 20 {
+            ui.horizontal_wrapped(|ui| {
+                let open = guard::released_level(ch) > level;
+                if btn("Stufe freigeben").icon("check-mark").small().enabled(!open).tip("Diese Figur darf eine Stufe aufsteigen").show(ui, art).clicked() {
+                    out.push(release(ch, level));
+                }
+                if btn("Allen freigeben").small().tip("Jede Heldenfigur darf eine Stufe aufsteigen").show(ui, art).clicked() {
+                    out.extend(release_all(s));
+                }
+                if open {
+                    paper::hint(ui, "Der Aufstieg ist freigegeben.");
+                }
+            });
+        }
+        if !self.free && level < 20 && level >= guard::released_level(ch) {
+            paper::text(ui, "Noch keine neue Stufe: die Spielleitung gibt den Aufstieg frei.");
+            return;
+        }
         if level >= 20 {
             paper::text(ui, "Stufe 20 – höher geht es nicht. Legendär.");
             return;
@@ -1022,6 +1102,16 @@ impl Reading {
             self.touch();
         }
     }
+}
+
+/// Die Spielleitung gibt dieser Figur die nächste Stufe frei.
+pub fn release(ch: &Char, level: u8) -> Value {
+    json!({ "type": "set", "path": ["chars", ch.id, guard::RELEASE_KEY], "value": level.saturating_add(1).min(20) })
+}
+
+/// … und allen Helden mit Bogen.
+pub fn release_all(s: &Session) -> Vec<Value> {
+    s.state.chars.values().filter(|c| c.kind == "pc").filter_map(|c| Bogen::parse(&c.sheet).map(|b| release(c, b.build.level))).collect()
 }
 
 pub fn grants_of(ch: &Char) -> Vec<Proposal> {

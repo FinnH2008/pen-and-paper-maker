@@ -8,13 +8,14 @@ use pnp_core::Scene;
 use serde_json::{json, Value};
 
 /// Regeln am Tisch: Schlüssel wie in der Kampagnendatei (camelCase), Beschriftung.
-pub(super) const RULES: [(&str, &str); 6] = [
+pub(super) const RULES: [(&str, &str); 7] = [
     ("createChars", "Spieler dürfen Figuren anlegen"),
     ("doors", "Spieler dürfen Türen öffnen"),
     ("locked", "Bewegung der Spieler sperren"),
     ("gmRollsHidden", "Meine Würfe sind standardmäßig verdeckt"),
     ("draw", "Spieler dürfen zeichnen"),
     ("npcChat", "Spieler dürfen mit NPCs reden"),
+    (pnp_rules::guard::FREE_KEY, "Spieler dürfen Bogen frei ändern"),
 ];
 
 const TINT_NAMES: [(&str, &str); 7] = [("day", "Tag"), ("dusk", "Dämmerung"), ("night", "Nacht"), ("cave", "Höhle"), ("blood", "Blutrot"), ("toxic", "Giftig"), ("neon", "Neon")];

@@ -1140,7 +1140,7 @@ impl Table {
                         let (r, _) = ui.allocate_exact_size(vec2(if mine { 160.0 } else { 232.0 }, 22.0), egui::Sense::hover());
                         let text = format!("{} / {}", fmt_num(cur), fmt_num(max));
                         widgets::bar(ui, egui::Id::unique(("auswahl-lp", &t.id)), r, (cur / max) as f32, &text);
-                        if mine && btn("+").small().show(ui, &mut shell.art).clicked() {
+                        if mine && (gm || pnp_rules::guard::free_sheets(state)) && btn("+").small().show(ui, &mut shell.art).clicked() {
                             step(1.0, out);
                         }
                     });

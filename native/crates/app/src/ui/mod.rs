@@ -13,6 +13,7 @@ mod zeichnen;
 mod einstellungen;
 mod fenster;
 pub mod figuren;
+pub mod gepaeck;
 mod generator;
 mod kampf;
 mod karten;
@@ -223,9 +224,10 @@ impl Shell {
     }
 }
 
-/// Beispielabenteuer, die Figuren mit den gemalten Porträts.
+/// Beispielabenteuer, die Figuren mit den gemalten Porträts und die Helden mit Charakterbogen.
 pub fn demo_campaign() -> Campaign {
     let mut c = pnp_core::data::demo_campaign();
+    crate::sheet::demo_heroes(&mut c);
     for (id, name) in [("rika", "kriegerin"), ("tomas", "magier"), ("jost", "wirt"), ("mira", "schurke"), ("hedda", "heilerin"), ("mathilda", "sumpfhexe"), ("wachter", "skelettritter")] {
         let art = format!("ui:portraits/{name}");
         for t in c.scenes.values_mut().flat_map(|s| s.tokens.values_mut()).filter(|t| t.char == id) {

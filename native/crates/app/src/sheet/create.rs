@@ -82,6 +82,9 @@ pub struct Creation {
     pub color: String,
     pub page: Page,
     pub gm: bool,
+    /// ohne Grenzen (Spielleitung oder freier Bogen) bzw. höchste Startstufe
+    free: bool,
+    max_level: u8,
     cat: Catalog,
     /// berechneter Bogen und offene Punkte zum Entwurf `made`
     sheet: Sheet,
@@ -113,6 +116,8 @@ impl Creation {
             color: colors[(seed % colors.len() as u64) as usize].to_string(),
             page: Page::Volk,
             gm,
+            free: gm,
+            max_level: 20,
             sheet: Sheet::default(),
             problems: Vec::new(),
             made: None,
@@ -129,6 +134,17 @@ impl Creation {
         }
     }
 
+    /// Grenzen des Tisches (siehe `pnp_rules::guard`).
+    pub fn limit(&mut self, free: bool, max_level: u8) {
+        if (self.free, self.max_level) != (free, max_level) {
+            (self.free, self.max_level) = (free, max_level);
+            self.made = None;
+        }
+        if self.bogen.build.level > max_level {
+            self.set_level(max_level);
+        }
+    }
+
     fn next_seed(&mut self) -> u64 {
         self.seed = self.seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         self.seed >> 7
@@ -138,6 +154,10 @@ impl Creation {
         if self.made.as_ref() != Some(&self.bogen.build) {
             self.sheet = self.bogen.effective(None, &[], &self.cat);
             self.problems = validate(&self.bogen.build, &self.cat);
+            let cost = model::extra_cost(&self.bogen.build, &self.cat);
+            if !self.free && cost > pnp_rules::character::START_SILVER {
+                self.problems.push(Problem::blocking(Step::Ausruestung, format!("Dazugekauft für {cost} Silber, Startgeld sind {}.", pnp_rules::character::START_SILVER)));
+            }
             self.made = Some(self.bogen.build.clone());
         }
     }
@@ -301,6 +321,14 @@ impl Creation {
             Page::Zauber => now.spells = f.spells,
             _ => {}
         }
+        self.keep_to_book();
+    }
+
+    /// Gewürfelte Zauber kommen bei Mitspielern nur aus dem Zauberbuch.
+    fn keep_to_book(&mut self) {
+        if !self.free {
+            pnp_rules::guard::book_only(&mut self.bogen.build, &self.cat);
+        }
     }
 
     fn roll_equipment(&mut self, seed: u64) {
@@ -324,6 +352,7 @@ impl Creation {
         let seed = self.next_seed();
         let level = self.bogen.build.level;
         self.bogen.build = autobuild(Draft { level, name: " ".into(), ..Draft::default() }, &self.cat, seed);
+        self.keep_to_book();
         let (name, concept, looks, tale) = story::roll(&mut Rng::new(seed ^ 0x55), &self.cat, &self.bogen.build);
         let d = &mut self.bogen.build;
         (d.name, d.concept, d.appearance, d.story) = (name, concept, looks, tale);
@@ -491,6 +520,9 @@ impl Creation {
         if paper::chip(ui, self.own.open, label).clicked() {
             self.own = Own { open: !self.own.open, hp: 8, speed: 5, free: 3, base: "klingenmeister".into(), ..Own::default() };
         }
+        if self.own.open && !self.free {
+            paper::hint(ui, "Eigenes muss die Spielleitung genehmigen, bevor die Figur mitspielt.");
+        }
         self.own.open
     }
 
@@ -621,7 +653,7 @@ impl Creation {
     fn klasse(&mut self, ui: &mut Ui, art: &mut Art) {
         paper::heading(ui, "Stufe");
         let mut level = i32::from(self.bogen.build.level);
-        if paper::stepper(ui, "Beginnt auf Stufe", &mut level, 1..=20) {
+        if paper::stepper(ui, "Beginnt auf Stufe", &mut level, 1..=i32::from(self.max_level)) {
             self.set_level(level as u8);
         }
         paper::heading(ui, "Klasse");
@@ -721,7 +753,7 @@ impl Creation {
             }
         });
         if self.bogen.build.attr_fix.len() == 6 {
-            paper::hint(ui, "Hausregel: die Werte gelten genau so.");
+            paper::hint(ui, if self.free { "Hausregel: die Werte gelten genau so." } else { "Hausregel: die Spielleitung muss die Werte erst genehmigen." });
             for a in Attr::ALL {
                 paper::stepper(ui, a.name(), &mut self.bogen.build.attr_fix[a as usize], -5..=10);
             }

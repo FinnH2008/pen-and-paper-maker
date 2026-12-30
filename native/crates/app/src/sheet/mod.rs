@@ -1,6 +1,7 @@
 //! Die Schriftrolle: Charaktererstellung und Charakterbogen auf Papyrus. Der Tisch ruft nur [`Scroll::show`].
 pub mod avatar;
 mod create;
+mod demo;
 mod model;
 mod paper;
 mod smith;
@@ -13,6 +14,7 @@ use pnp_core::state::Char;
 use pnp_core::util::{now_ms, uid};
 use serde_json::{json, Value};
 
+pub use demo::heroes as demo_heroes;
 pub use model::Bogen;
 #[cfg(test)]
 pub use model::create_action;
@@ -27,11 +29,20 @@ fn die_values(g: &pnp_core::dice::Group) -> impl Iterator<Item = String> + '_ {
 
 /// Offene Anträge auf eigene Zauber und Talente (Hinweis in der Figurenliste).
 pub fn open_requests(ch: &Char) -> usize {
+    let review = usize::from(pnp_rules::guard::under_review(ch));
     if !ch.sheet.contains("\"requests\":[{") {
-        return 0;
+        return review;
     }
-    Bogen::parse(&ch.sheet).map_or(0, |b| b.open_requests(&view::grants_of(ch)).count())
+    review + Bogen::parse(&ch.sheet).map_or(0, |b| b.open_requests(&view::grants_of(ch)).count())
 }
+
+/// Aktion, die dieser Figur die nächste Stufe freigibt; None ohne Bogen oder wenn schon frei.
+pub fn release_level(ch: &Char) -> Option<Value> {
+    let level = Bogen::parse(&ch.sheet)?.build.level;
+    (level < 20 && pnp_rules::guard::released_level(ch) <= level).then(|| view::release(ch, level))
+}
+
+pub use view::release_all;
 
 enum Open {
     Create(Box<create::Creation>),
@@ -74,6 +85,7 @@ impl Scroll {
         if let Some((cid, since)) = self.waiting.clone() {
             if s.state.chars.contains_key(&cid) {
                 self.waiting = None;
+                self.draft = None;
                 self.read(ctx, s, &cid);
             } else if crate::design::now(ctx) - since > 8.0 {
                 self.waiting = None;
@@ -84,6 +96,10 @@ impl Scroll {
         }
         let Some(open) = &mut self.open else { return };
         let preview = self.preview.get_or_insert_with(|| avatar::Preview::new(ctx));
+        if let Open::Create(c) = open {
+            let free = c.gm || pnp_rules::guard::free_sheets(&s.state);
+            c.limit(free, if free { 20 } else { pnp_rules::guard::start_level(&s.state) });
+        }
         let art = &mut shell.art;
         let (mut close, mut finish) = (false, false);
         let alive = self.unroll.show(ctx, "schriftrolle", |ui| match open {
@@ -102,7 +118,10 @@ impl Scroll {
                 if !bogen.requests.is_empty() {
                     out.push(json!({ "type": "chat", "text": format!("„{}“ wartet auf die Genehmigung eigener Zauber oder Talente.", bogen.build.name.trim()) }));
                 }
-                self.open = None;
+                // bleibt liegen, bis die Figur da ist: lehnt der Gastgeber ab, ist nichts verloren
+                if let Some(Open::Create(c)) = self.open.take() {
+                    self.draft = Some(c);
+                }
                 self.waiting = Some((cid, crate::design::now(ctx)));
                 ctx.request_repaint();
             }

@@ -41,6 +41,7 @@ mod tests {
         let cat = Catalog::builtin();
         let mut c = pnp_core::new_campaign("t", Some(core_system(&cat)));
         c.players.insert("p1".into(), Player { id: "p1".into(), name: "A".into(), ..Player::default() });
+        c.settings.extra.insert("startLevel".into(), 5.into());
         let mut s = Scene::new(20, 12, 'g');
         s.id = "s1".into();
         c.scenes.clear();
@@ -78,6 +79,7 @@ mod tests {
         let cat = Catalog::builtin();
         let mut c = pnp_core::new_campaign("t", Some(core_system(&cat)));
         c.players.insert("p1".into(), Player { id: "p1".into(), name: "A".into(), ..Player::default() });
+        c.settings.extra.insert("startLevel".into(), 5.into());
         let mut s = Scene::new(20, 12, 'g');
         s.id = "s1".into();
         c.scenes.clear();
