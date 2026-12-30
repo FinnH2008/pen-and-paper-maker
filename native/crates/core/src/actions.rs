@@ -182,6 +182,9 @@ pub enum Action {
     NpcReply { char: String, text: String, #[serde(default)] to: Option<Value> },
     #[serde(rename = "npc.memory")]
     NpcMemory { char: String, memory: String },
+    /// Die Spielleitung erzählt allen etwas (steht als Pergament im Chat).
+    #[serde(rename = "narrate")]
+    Narrate { text: String },
     #[serde(rename = "voice.fx")]
     VoiceFx {
         id: String,
@@ -298,9 +301,11 @@ pub enum Action {
 /// So viele Logbuch-Einträge darf eine Person höchstens haben.
 const JOURNAL_PER_PLAYER: usize = 100;
 
+/// Überschrift dessen, was die Spielleitung mit `narrate` erzählt
+pub const NARRATOR: &str = "Erzählt";
 const GM_ONLY: &str = "set del merge batch scene.activate story.goto story.choose story.show combat.start combat.next combat.prev combat.end \
 combat.add combat.del combat.set sfx board.play board.stop focus player.kick table.roll terrain.paint fog.paint fog.all tokens.move tokens.del \
-handout.show log.clear npc.reply npc.memory voice.fx prop.decide item.grant";
+handout.show log.clear npc.reply npc.memory voice.fx prop.decide item.grant narrate";
 const FOR_ALL: &str = "chat roll token.move char.create char.set char.del char.claim char.release token.place ping door draw.add draw.del vote \
 init.roll turn.end player.set npc.say voice.set voice.leave loot.open loot.close loot.take prop.submit prop.withdraw item.give item.drop item.stash item.move item.use sketch.place sketch.del exit.use journal.write journal.remove";
 
@@ -1274,6 +1279,10 @@ fn run(s: &mut Campaign, a: &Action, c: &mut Ctx) -> R {
             let text = body(text, "Die Antwort ist leer.")?;
             let to = recipients(s, to.as_ref())?;
             add_log(s, LogEntry { name, color, as_char: char.clone(), text, to, ..LogEntry::default() }, c.env.now);
+        }
+        A::Narrate { text } => {
+            let text = body(text, "Es gibt nichts zu erzählen.")?;
+            add_log(s, LogEntry { kind: "story".into(), name: NARRATOR.into(), text, ..LogEntry::default() }, c.env.now);
         }
         // Eigene Aktion, damit das fortgeschriebene Gedächtnis nicht im Rückgängig-Verlauf landet.
         A::NpcMemory { char, memory } => {

@@ -2,13 +2,14 @@
 //! wartet nie; Ergebnisse kommen über [`Motor::poll`].
 use super::draft::{ChestD, ChoiceD, MonsterD, NodeD, Thing};
 use super::life_data::NpcLife;
+use super::pult::{Answer, Ask};
 use super::{Adventure, Fit, Info, Job, NpcSeed, Out, Progress, ReplyJob, Row, SceneDraft, Sound, WishJob};
 use pnp_ai::prompts::{self, AdventureRequest, DeedMenu, NpcDraft, NpcMemory, NpcProfile, PublicContext, PublicScene, Said, VoiceChoice};
 use pnp_ai::{Ai, DownloadState, Fits, Message, Request};
 use pnp_core::persona;
 use pnp_net::Wake;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
@@ -47,6 +48,8 @@ pub struct Motor {
     out: Receiver<Out>,
     live: Option<Live>,
     stop: Arc<AtomicBool>,
+    /// Nummer der jüngsten Regie-Anfrage; ältere werden nicht mehr gerechnet.
+    latest: Arc<AtomicU64>,
 }
 
 impl Motor {
@@ -54,7 +57,7 @@ impl Motor {
 
     pub fn new(models: PathBuf, wake: Wake) -> Motor {
         let (tx, rx) = channel();
-        Motor { models, line: Line { out: tx, wake }, out: rx, live: None, stop: Arc::default() }
+        Motor { models, line: Line { out: tx, wake }, out: rx, live: None, stop: Arc::default(), latest: Arc::default() }
     }
 
     /// Fäden und Ordner entstehen erst beim ersten Auftrag – Mitspieler brauchen sie nie.
@@ -70,7 +73,7 @@ impl Motor {
             let ctx = Arc::new(AtomicU32::new(0));
             let spawn = |name: &str| {
                 let (tx, rx) = channel::<Job>();
-                let hand = Hand { ai: ai.clone(), line: self.line.clone(), stop: self.stop.clone(), ctx: ctx.clone() };
+                let hand = Hand { ai: ai.clone(), line: self.line.clone(), stop: self.stop.clone(), latest: self.latest.clone(), ctx: ctx.clone() };
                 let run = move || rx.into_iter().for_each(|job| hand.run(job));
                 if let Err(e) = std::thread::Builder::new().name(name.into()).spawn(run) {
                     self.line.send(Out::Error(format!("Die KI konnte nicht starten: {e}")));
@@ -98,9 +101,12 @@ impl Motor {
         if matches!(job, Job::Adventure { .. } | Job::Scene { .. } | Job::Npc { .. } | Job::Chronicle { .. } | Job::Life(_)) {
             self.stop.store(false, Ordering::SeqCst);
         }
+        if let Job::Regie { n, .. } = &job {
+            self.latest.store(*n, Ordering::SeqCst);
+        }
         let Some(live) = self.live() else { return };
         let tx = match job {
-            Job::Transcribe { .. } | Job::Speak { .. } | Job::Tell { .. } => &live.speaker,
+            Job::Transcribe { .. } | Job::Speak { .. } | Job::Tell { .. } | Job::Line { .. } => &live.speaker,
             _ => &live.writer,
         };
         let _ = tx.send(job);
@@ -136,8 +142,25 @@ impl Motor {
         }
     }
 
+    /// Die laufende Regie-Anfrage aufgeben; andere Aufträge rechnen weiter.
+    pub fn cancel_regie(&mut self) {
+        self.latest.store(0, Ordering::SeqCst);
+        if let Some(live) = &self.live {
+            live.ai.stop("regie");
+        }
+    }
+
     pub fn poll(&mut self) -> Vec<Out> {
         self.out.try_iter().collect()
+    }
+}
+
+/// Die Überschrift steht schon über dem Feld.
+fn untitled(text: &str) -> String {
+    let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
+    match first.contains("Was bisher geschah") && first.chars().count() < 40 && !rest.trim().is_empty() {
+        true => rest.trim().to_string(),
+        false => text.to_string(),
     }
 }
 
@@ -146,6 +169,7 @@ struct Hand {
     ai: Ai,
     line: Line,
     stop: Arc<AtomicBool>,
+    latest: Arc<AtomicU64>,
     /// Kontext des geladenen Modells
     ctx: Arc<AtomicU32>,
 }
@@ -290,10 +314,11 @@ impl Hand {
             }
             // ohne Sprachausgabe bleibt es beim Text
             Job::Tell { text } => {
-                if let Ok(audio) = self.speak(&text, NARRATOR) {
-                    self.line.send(Out::Told(audio));
-                }
+                let silent = |_| Sound { samples: Vec::new(), rate: 0 };
+                self.line.send(Out::Told(self.speak(&text, NARRATOR).unwrap_or_else(silent)));
             }
+            Job::Regie { n, ask } => self.line.send(Out::Regie { n, answer: self.regie(n, *ask) }),
+            Job::Line { n, text, voice } => self.line.send(Out::Line { n, sound: self.speak(&text, &voice).ok() }),
             Job::Speak { text, voice, fx } => {
                 let audio = self.speak(&text, &voice);
                 self.line.send(Out::Preview(audio.map(|a| (a, fx))));
@@ -408,6 +433,38 @@ impl Hand {
         self.line.send(Out::Deeds { npc: job.npc.clone(), pid: job.pid.clone(), hero: job.hero.clone(), private: job.private, raw });
     }
 
+    /// Regiehilfe: eine kleine Anfrage; kommt nichts Brauchbares, noch ein Versuch.
+    fn regie(&self, n: u64, ask: Ask) -> Result<Answer, String> {
+        let overtaken = || self.latest.load(Ordering::SeqCst) != n;
+        for temperature in [0.7, 0.9] {
+            if overtaken() {
+                return Err("Abgebrochen.".into());
+            }
+            let run = |messages: Vec<Message>, max_tokens| self.ai.generate("regie", Request { messages, max_tokens, temperature }, |_| {});
+            let answer = match &ask {
+                Ask::Suggest { scene, options } => {
+                    let text = run(prompts::suggest_messages(&prompts::SuggestAsk { scene: scene.clone(), options: options.clone() }), 260)?;
+                    let ideas: Vec<_> = prompts::parse_suggest(&text).into_iter().map(|i| super::regie::RawIdea { kind: i.kind, choice: i.choice, text: i.text, says: i.says }).collect();
+                    (!ideas.is_empty()).then_some(Answer::Ideas(ideas))
+                }
+                Ask::Incident { scene, event } => {
+                    let text = prompts::clean_telling(&run(prompts::incident_messages(scene, event), 110)?);
+                    (text.chars().count() >= 20).then_some(Answer::Telling(text))
+                }
+                Ask::Talk { a, b, scene, topic } => {
+                    let speaker = |s: &(String, String)| prompts::Speaker { name: s.0.clone(), about: s.1.clone() };
+                    let ask = prompts::DialogAsk { a: speaker(a), b: speaker(b), scene: scene.clone(), topic: topic.clone() };
+                    let text = run(prompts::dialog_messages(&ask), 260)?;
+                    prompts::parse_dialog(&text, &a.0, &b.0).map(Answer::Talk)
+                }
+            };
+            if let Some(answer) = answer.filter(|_| !overtaken()) {
+                return Ok(answer);
+            }
+        }
+        Err("Die KI hat nichts Brauchbares geschrieben – es bleibt bei der Vorlage.".into())
+    }
+
     /// Zurufe und Tagesablauf auf Vorrat
     fn life(&self, job: &super::LifeJob) -> Result<NpcLife, String> {
         let ask = prompts::LifeAsk { name: job.name.clone(), desc: job.desc.clone(), persona: job.persona.clone(), place: job.place.clone() };
@@ -456,9 +513,9 @@ impl Hand {
         }
         if parts.len() > 1 {
             self.step(total, total, "Zusammenfügen");
-            return Ok(prompts::clean_text(&self.ask("werk", prompts::combine_messages(&parts, previous), 700)?));
+            return Ok(untitled(&prompts::clean_text(&self.ask("werk", prompts::combine_messages(&parts, previous), 700)?)));
         }
-        parts.pop().ok_or_else(|| "Es ist noch nichts passiert.".into())
+        parts.pop().map(|p| untitled(&p)).ok_or_else(|| "Es ist noch nichts passiert.".into())
     }
 }
 

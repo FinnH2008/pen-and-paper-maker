@@ -38,6 +38,8 @@ pub struct Ki {
     share: bool,
     /// Löschen erst beim zweiten Klick
     sure: Option<String>,
+    /// aus der Regie gekommen: gleich einen Entwurf anlegen
+    compose: bool,
 }
 
 /// Mehrzeiliges Eingabefeld im Stil der anderen.
@@ -86,8 +88,11 @@ pub(super) fn status(ui: &mut Ui, shell: &mut Shell, kind: Kind) -> bool {
 impl Ki {
     /// `_view` = die Szene, die gerade zu sehen ist; Aktionen (`{"type": …}`) landen in `out`.
     pub fn ui(&mut self, ui: &mut Ui, shell: &mut Shell, s: &Session, _view: &str, out: &mut Vec<Value>) {
-        if !Brain::AVAILABLE {
+        if !Brain::AVAILABLE && self.page != Page::Recap {
             super::soon(ui, shell, "crystal-ball", "Ohne KI gebaut", "Diese Fassung enthält keine KI. Story und Figuren kannst du von Hand anlegen.");
+            if btn("Zum Rückblick").icon("scroll-unfurled").wide().show(ui, &mut shell.art).clicked() {
+                self.page = Page::Recap;
+            }
             return;
         }
         if !s.is_gm() {
@@ -107,6 +112,19 @@ impl Ki {
                 }
             });
         });
+    }
+
+    /// Aus der Regiehilfe: die Seite „Rückblick“ öffnen.
+    pub fn show_recap(&mut self) {
+        (self.page, self.compose) = (Page::Recap, true);
+    }
+
+    /// Die KI fasst zusammen; offene Aufgaben gehen als lose Fäden mit.
+    fn summarise(&mut self, shell: &mut Shell, s: &Session, mut lines: Vec<String>, until: i64) {
+        lines.extend(draft::open_threads(&s.state));
+        let previous = s.state.journal.values().filter(|j| j.by.is_empty()).max_by(|a, b| a.n.total_cmp(&b.n)).map(|j| j.text.clone()).unwrap_or_default();
+        self.until = until;
+        shell.ki.start(Kind::Chronicle, Job::Chronicle { lines, previous });
     }
 
     fn models(&mut self, ui: &mut Ui, shell: &mut Shell) {
@@ -339,10 +357,18 @@ impl Ki {
         widgets::section(ui, "Was bisher geschah");
         let (lines, until) = draft::unrecorded(&s.state);
         widgets::hint(ui, format!("{} neue Einträge im Protokoll seit dem letzten Rückblick. Geheimes und Geflüstertes bleibt außen vor.", lines.len()));
+        if std::mem::take(&mut self.compose) && self.text.trim().is_empty() && !lines.is_empty() {
+            match shell.ki.blocked() {
+                None => self.summarise(shell, s, lines.clone(), until),
+                Some(_) => (self.text, self.until) = (draft::digest(&s.state), until),
+            }
+        }
         if status(ui, shell, Kind::Chronicle) && btn("Zusammenfassen lassen").icon("scroll-unfurled").primary().wide().enabled(!lines.is_empty()).show(ui, &mut shell.art).clicked() {
-            let previous = s.state.journal.values().filter(|j| j.by.is_empty()).max_by(|a, b| a.n.total_cmp(&b.n)).map(|j| j.text.clone()).unwrap_or_default();
-            self.until = until;
-            shell.ki.start(Kind::Chronicle, Job::Chronicle { lines, previous });
+            self.summarise(shell, s, lines.clone(), until);
+        }
+        let plain = btn("Ohne KI zusammenstellen").icon("scroll-quill").small().wide().enabled(!lines.is_empty()).tip("Stationen, Begegnungen und Aufgaben aus dem Protokoll – zum Nachbessern");
+        if plain.show(ui, &mut shell.art).clicked() {
+            (self.text, self.until) = (draft::digest(&s.state), until);
         }
         if let Some(text) = shell.ki.work.chronicle.take() {
             self.text = text;

@@ -1,6 +1,6 @@
 //! Entwürfe der KI (Abenteuer, Szene, Figur) und wie daraus Aktionen werden. Ohne Modell und prüfbar.
 use pnp_core::mapgen::{generate_map, GeneratedMap, Options};
-use pnp_core::util::{seeded, uid};
+use pnp_core::util::{cut, seeded, uid};
 use pnp_core::Campaign;
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -200,6 +200,7 @@ pub fn unrecorded(state: &Campaign) -> (Vec<String>, i64) {
                     };
                     (!label.is_empty()).then(|| format!("{} würfelt {label}: {}{result}", e.name, r.total))?
                 }
+                ("story", _) if e.name == pnp_core::NARRATOR => format!("Erzählt: {text}"),
                 ("story", _) => format!("Szene „{}“: {text}", e.name),
                 _ => format!("{}: {text}", e.name),
             };
@@ -207,6 +208,68 @@ pub fn unrecorded(state: &Campaign) -> (Vec<String>, i64) {
         })
         .collect();
     (lines, until)
+}
+
+/// Offene Aufgaben, die alle kennen, als eine Zeile
+pub fn open_threads(state: &Campaign) -> Option<String> {
+    let mut open: Vec<_> = state.quests.values().filter(|q| q.shared && q.state == "open").collect();
+    open.sort_by(|a, b| a.n.total_cmp(&b.n));
+    let titles: Vec<&str> = open.iter().map(|q| q.title.as_str()).filter(|t| !t.is_empty()).take(8).collect();
+    (!titles.is_empty()).then(|| format!("Noch offene Aufgaben: {}", titles.join("; ")))
+}
+
+/// Rückblick ohne Modell: aus dem öffentlichen Protokoll seit dem letzten Eintrag zusammengestellt, zum Nachbessern.
+pub fn digest(state: &Campaign) -> String {
+    let since = state.journal.values().map(|j| j.until).max().unwrap_or(0);
+    let mut entries: Vec<_> = state.log.values().filter(|e| e.n > since && !e.hidden && e.to.is_none() && e.kind != "sys").collect();
+    entries.sort_by_key(|e| e.n);
+    let (mut places, mut met, mut happened) = (Vec::new(), Vec::new(), Vec::new());
+    let note = |list: &mut Vec<String>, item: String| {
+        if !item.is_empty() && !list.contains(&item) {
+            list.push(item);
+        }
+    };
+    for e in &entries {
+        let text = || cut(&e.text.split_whitespace().collect::<Vec<_>>().join(" "), 200);
+        if e.kind == "story" {
+            // „Figur: Tat“ ist ein gelungenes oder misslungenes Vorhaben, sonst eine Station der Story
+            match (e.name == pnp_core::NARRATOR, e.name.contains(':')) {
+                (true, _) => note(&mut happened, text()),
+                (false, true) => note(&mut happened, format!("{} – {}", e.name, text())),
+                (false, false) => note(&mut places, e.name.clone()),
+            }
+        }
+        let talked = [&e.as_char, &e.to_npc].into_iter().filter_map(|c| state.chars.get(c)).filter(|c| c.kind == "npc");
+        for c in talked {
+            note(&mut met, c.name.clone());
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(scene) = state.scenes.get(&state.scene).filter(|_| !entries.is_empty()) {
+        out.push(format!("Zuletzt waren wir hier: {}.", scene.name));
+    }
+    if !places.is_empty() {
+        out.push(format!("Stationen: {}.", places.join(" → ")));
+    }
+    if !met.is_empty() {
+        out.push(format!("Gesprochen mit: {}.", met.join(", ")));
+    }
+    if !happened.is_empty() {
+        let last: Vec<String> = happened.iter().skip(happened.len().saturating_sub(8)).map(|h| format!("• {h}")).collect();
+        out.push(format!("Was geschah:\n{}", last.join("\n")));
+    }
+    let quests = |done: bool| {
+        let mut list: Vec<_> = state.quests.values().filter(|q| q.shared && (q.state == "done") == done && (done || q.state == "open")).collect();
+        list.sort_by(|a, b| a.n.total_cmp(&b.n));
+        list.iter().map(|q| q.title.clone()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", ")
+    };
+    for (label, done) in [("Erledigt", true), ("Offene Fäden", false)] {
+        let list = quests(done);
+        if !list.is_empty() {
+            out.push(format!("{label}: {list}."));
+        }
+    }
+    out.join("\n\n")
 }
 
 pub fn journal_entry(state: &Campaign, title: &str, text: &str, until: i64, shared: bool, now: i64) -> Value {

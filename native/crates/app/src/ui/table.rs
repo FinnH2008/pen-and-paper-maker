@@ -6,6 +6,7 @@ use super::erzaehlt::Erzaehlt;
 use super::gespraech::Gespraech;
 use super::taten::Taten;
 use super::vorhaben::Vorhaben;
+use super::regie::Regie;
 use super::schatz::Schatz;
 use super::geben::{Geben, Wish as ItemWish};
 use crate::map::place::{Placing, Put};
@@ -96,6 +97,7 @@ pub struct Table {
     deeds: Taten,
     deed: Vorhaben,
     tale: Erzaehlt,
+    regie: Regie,
     figures: Figuren,
     fight: Kampf,
     checks: Proben,
@@ -181,6 +183,7 @@ impl Table {
             deeds: Taten::default(),
             deed: Vorhaben::default(),
             tale: Erzaehlt::default(),
+            regie: Regie::default(),
             figures: Figuren::default(),
             fight: Kampf::default(),
             checks: Proben::default(),
@@ -1088,6 +1091,10 @@ impl Table {
         self.checks.show(&ctx, shell, &self.session, area, rolling, out);
         let spot = super::vorhaben::Spot { map: area, crowded: self.map.selection.len() == 1, playing: self.stage == Stage::Play };
         self.deed.show(&ctx, shell, &mut self.session, &self.view, spot);
+        if self.regie.show(&ctx, shell, &mut self.session, area, self.stage == Stage::Play) {
+            (self.stage, self.prep) = (Stage::Prepare, Panel::Ai);
+            self.ai.show_recap();
+        }
         if self.sheet.is_open() {
             self.checks.remind(shell, &self.session);
         }

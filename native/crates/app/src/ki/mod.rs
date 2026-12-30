@@ -10,6 +10,8 @@ mod floor;
 mod hall;
 mod life;
 pub mod life_data;
+pub mod pult;
+pub mod regie;
 mod scribe;
 #[cfg(all(test, feature = "ki"))]
 mod echt;
@@ -156,6 +158,10 @@ pub enum Job {
     Wish(Box<WishJob>),
     /// Erzählerstimme: was gerade geschehen ist
     Tell { text: String },
+    /// Regiehilfe: Vorschläge, Zwischenfall oder Gespräch, Anfrage Nummer `n`
+    Regie { n: u64, ask: Box<pult::Ask> },
+    /// Stimme zu einer Gesprächszeile
+    Line { n: u64, text: String, voice: String },
     Transcribe { pid: String, npc: String, private: bool, samples: Vec<f32>, act: Option<Value> },
     /// Probehören
     Speak { text: String, voice: String, fx: String },
@@ -181,7 +187,10 @@ pub enum Out {
     Transcript { pid: String, npc: String, private: bool, act: Option<Value>, text: Result<String, String> },
     /// Vorschlag des Modells zu einem Vorhaben (ungeprüft)
     Wish { id: String, raw: Option<wish::Raw> },
+    /// `rate` 0: Es ließ sich nicht vorlesen.
     Told(Sound),
+    Regie { n: u64, answer: Result<pult::Answer, String> },
+    Line { n: u64, sound: Option<Sound> },
     Preview(Result<(Sound, String), String>),
     Error(String),
 }
@@ -196,6 +205,8 @@ pub enum Kind {
     StoryScene,
     /// Zurufe und Tagesablauf für das offene Figurenfenster
     Life,
+    /// Regiehilfe
+    Regie,
 }
 
 /// Aufträge der Spielleitung und ihre Ergebnisse; bleiben liegen, bis die Oberfläche sie abholt.
@@ -387,6 +398,12 @@ impl Ki {
                 }
                 Out::Preview(Ok((sound, fx))) => audio.play_speech(&sound.samples, sound.rate, &fx),
                 Out::Preview(Err(e)) => toasts.error(e),
+                Out::Regie { n, answer } => {
+                    // eine überholte Antwort gibt den laufenden Auftrag nicht frei
+                    if self.hall.pult().result(&session.state, n, answer) && self.work.busy == Some(Kind::Regie) {
+                        self.work.busy = None;
+                    }
+                }
                 Out::Error(e) => {
                     self.loading = None;
                     toasts.error(e);
@@ -433,6 +450,7 @@ impl Ki {
         self.drop_recording(audio);
         self.hall = hall::Hall::default();
         self.scribe = Default::default();
+        self.motor.cancel_regie();
         if self.work.busy.is_some() {
             self.motor.cancel_work();
         }

@@ -3,6 +3,7 @@
 use super::deeds::{self, Deed, Raw};
 use super::desk::{Card, Desk};
 use super::life::{Cmd, Life, Table, PULSE};
+use super::pult::{self, Pult};
 use super::{around, life_data, walk, Info, Job, Motor, Out, ReplyJob};
 use crate::session::Session;
 use crate::ui::Toasts;
@@ -121,6 +122,8 @@ pub struct Hall {
     /// die Spielleitung hat die Erzählerstimme abgestellt
     pub(super) quiet: bool,
     life: Life,
+    /// Regiehilfe samt laufendem Gespräch
+    pult: Pult,
     /// Beginn der Uhr der lebendigen Welt
     born: Option<Instant>,
     /// Spielsteine, die die Spielleitung ausgewählt hat bzw. gerade zieht
@@ -324,14 +327,40 @@ impl Hall {
             }
             Out::Deeds { npc, pid, hero, private, raw } => self.consider(session, &npc, &pid, &hero, private, &raw),
             Out::Wish { id, raw } => self.desk.propose(&session.state, &id, raw.as_ref()),
-            Out::Told(sound) if sound.rate > 0 => {
+            Out::Told(sound) if sound.rate == 0 => self.pult.told(0.0),
+            Out::Told(sound) => {
+                self.pult.told(sound.samples.len() as f32 / sound.rate as f32 + 0.3);
                 if !self.quiet {
                     audio.play_speech(&sound.samples, sound.rate, "");
                 }
                 session.send_narration(sound.rate, &sound.samples);
             }
+            Out::Line { n, sound } => self.pult.voiced(session, audio, n, sound),
             _ => {}
         }
+    }
+
+    pub(super) fn pult(&mut self) -> &mut Pult {
+        &mut self.pult
+    }
+
+    fn walk(&mut self, npc: String, steps: Vec<Value>) {
+        self.walks.retain(|w| w.npc != npc);
+        self.walks.push(Walk { npc, steps: steps.into(), next: Instant::now(), idle: false });
+    }
+
+    pub(super) fn regie_run(&mut self, session: &mut Session, i: usize) -> Result<(), String> {
+        if let Some((npc, steps)) = self.pult.run(session, i)? {
+            self.walk(npc, steps);
+        }
+        Ok(())
+    }
+
+    pub(super) fn regie_play(&mut self, session: &mut Session) -> Result<(), String> {
+        if let Some((npc, steps)) = self.pult.play(&session.state)? {
+            self.walk(npc, steps);
+        }
+        Ok(())
     }
 
     fn consider(&mut self, session: &mut Session, npc: &str, pid: &str, hero: &str, private: bool, raw: &[Raw]) {
@@ -415,6 +444,7 @@ impl Hall {
         out.extend(self.hearing.iter().filter(|h| !h.1.is_empty()).map(|h| (h.1.clone(), h.0.clone())));
         out.extend(session.floor.iter().map(|(npc, holder, _)| (npc.to_string(), holder.to_string())));
         out.extend(self.active.as_ref().map(|a| (a.talk.npc.clone(), a.talk.pid.clone())));
+        out.extend(self.pult.talkers().map(|npc| (npc.to_string(), "gm".into())));
         out
     }
 
@@ -457,7 +487,7 @@ impl Hall {
 
     /// Niemand wartet auf eine Antwort.
     pub(super) fn idle(&self) -> bool {
-        self.active.is_none() && self.queue.is_empty() && self.hearing.is_empty()
+        self.active.is_none() && self.queue.is_empty() && self.hearing.is_empty() && self.pult.idle()
     }
 
     pub(super) fn walking(&self) -> bool {
@@ -502,6 +532,7 @@ impl Hall {
                     }
                 }
                 Incoming::Heard { npc, n } => {
+                    self.pult.interrupted(session, &npc);
                     if brain {
                         self.heard(&session.state, &npc, n);
                     }
@@ -520,7 +551,7 @@ impl Hall {
                 session.floor.touch(&a.talk.npc, now);
             }
         }
-        if self.active.is_none() && info.loaded.is_some() {
+        if self.active.is_none() && !self.pult.speaking() && info.loaded.is_some() {
             while let Some(talk) = self.queue.pop_front() {
                 if let Some(mut job) = job(&session.state, &talk, self.think).filter(|_| talkable(&session.state, &talk.npc)) {
                     self.remind(&session.state, &mut job);
@@ -538,13 +569,24 @@ impl Hall {
         for (cid, mood) in stage.moods {
             self.moods.insert(cid, (mood, now + MOOD));
         }
+        let walking = self.pult.talkers().next().is_some_and(|a| self.walks.iter().any(|w| w.npc == a && !w.idle));
+        let ears = pult::Ears { tts: info.tts, replying: self.active.is_some(), walking };
+        let talk = self.pult.tick(session, now, ears);
+        if let Some(job) = talk.job {
+            motor.submit(job);
+        }
         self.live(session, now);
         self.moving(session, now);
         self.moods.retain(|_, m| m.1 > now);
         session.floor.expire(now, |npc, pid| self.busy(npc, pid));
         let moods = self.moods.iter().map(|(npc, m)| (npc.clone(), m.0.to_string())).collect();
-        let says = self.life.bubbles().iter().map(|(npc, b)| (npc.clone(), Say { text: b.text.clone(), stage: b.stage, n: b.n })).collect();
-        let looks = self.life.looks().iter().map(|(npc, p)| (npc.clone(), (p.0 as f32, p.1 as f32))).collect();
+        let mut says: BTreeMap<String, Say> = self.life.bubbles().iter().map(|(npc, b)| (npc.clone(), Say { text: b.text.clone(), stage: b.stage, n: b.n })).collect();
+        let mut looks: BTreeMap<String, (f32, f32)> = self.life.looks().iter().map(|(npc, p)| (npc.clone(), (p.0 as f32, p.1 as f32))).collect();
+        // das Gespräch geht den Zurufen vor
+        if let Some((npc, text, n)) = self.pult.bubble() {
+            says.insert(npc.into(), Say { text: text.into(), stage: false, n });
+        }
+        looks.extend(self.pult.looks(&session.state));
         let mut trust: BTreeMap<String, BTreeMap<String, u8>> = BTreeMap::new();
         for ch in session.state.chars.values().filter(|c| c.kind == "npc") {
             for (person, t) in life_data::trusted(ch) {
@@ -632,10 +674,7 @@ impl super::Ki {
     pub fn wait(&self, session: &Session) -> Option<Duration> {
         let other = self.wait_talk(session);
         let alive = self.hall.life.active().then(|| Duration::from_millis(PULSE));
-        match (other, alive) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        [other, alive, self.hall.pult.wait()].into_iter().flatten().min()
     }
 
     fn wait_talk(&self, session: &Session) -> Option<Duration> {

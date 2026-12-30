@@ -30,6 +30,7 @@ mod klang;
 mod handouts;
 mod logbuch;
 mod regeln;
+mod regie;
 mod tafeln;
 mod ki;
 mod notizen;

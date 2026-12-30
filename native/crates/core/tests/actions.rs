@@ -422,7 +422,7 @@ fn zeichnen() {
 fn spieler_duerfen_keine_gm_aktionen() {
     let s = fixture();
     let types = "set del merge batch scene.activate story.goto story.choose story.show combat.start combat.next combat.prev combat.end combat.add \
-        combat.del combat.set sfx focus player.kick table.roll terrain.paint fog.paint fog.all tokens.move tokens.del handout.show log.clear npc.reply npc.memory voice.fx";
+        combat.del combat.set sfx focus player.kick table.roll terrain.paint fog.paint fog.all tokens.move tokens.del handout.show log.clear npc.reply npc.memory narrate voice.fx";
     for t in types.split_whitespace() {
         let e = no(&s, json!({ "type": t, "path": ["chars"], "value": {}, "id": "s1", "scene": "s1", "actions": [] }), &p1());
         assert!(e.contains("Spielleitung"), "{t}: {e}");

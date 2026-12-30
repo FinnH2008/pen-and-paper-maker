@@ -47,8 +47,33 @@ Sprechblasen; dazu je Tageszeit eine kleine Beschäftigung. Während des Spiels 
 - **Schwächen:** Die Sätze von E2B sind oft hölzern oder wiederholen eine Anrede (vor dem Spiel durchsehen lohnt);
   Waffe und Diebstahl werden an Wörtern in Chat und Rede erkannt; nur die aktive Szene lebt.
 
-## 4. Regiehilfe für die Spielleitung
-„Was passiert jetzt?“ mit drei Vorschlägen, Gespräch zwischen NPCs, Zwischenfall, Zusammenfassung.
+## 4. Regiehilfe für die Spielleitung (eingebaut)
+Unten links auf der Karte, nur bei der Spielleitung: **„Was passiert jetzt?“**. Nichts davon sehen die Spieler,
+bevor die Spielleitung vorliest, ausführt oder abspielt.
+
+- **Drei Vorschläge** (Komplikation, Figur, Entdeckung) aus Szene, Personen, Aufgaben, Story-Abschnitt und den letzten
+  Ereignissen. Text änderbar; **Vorlesen** (ohne Stimme: **Erzählen**) teilt ihn mit allen als Einblendung und im Chat,
+  **Ausführen** wendet die Folge an.
+- Ausführbar ist nur, was das Spiel selbst anbietet und beim Klick noch einmal prüft (`ki/regie.rs`): Figuren gehen,
+  weichen, öffnen Türen, ändern die Haltung, geben etwas, handeln oder greifen an; Wetter, Dunkelheit, Tür;
+  Verstecktes, geheimer Weg, Handout; Wahrnehmungs- oder Rettungsprobe; Kampf. Das Modell wählt nur aus dieser Liste.
+- **Zwischenfall:** Der Zufall des Spiels bestimmt, was geschieht; das Modell schreibt zwei Sätze dazu.
+- **Gespräch** zweier Figuren (frei wählbares Thema): erst als änderbare Vorschau, mit „Abspielen“ als Sprechblasen
+  und mit ihren Stimmen, Zeile für Zeile; wer weit weg steht, geht erst hin. „Stopp“ jederzeit; Kampf, Kartenwechsel
+  oder eine Ansprache an eine der beiden beenden es. Das Modell kennt dafür nur, was man den Figuren ansieht und wie
+  sie reden – kein Wissen, Ziel oder Geheimnis. Beide merken sich das Gespräch.
+- **Zusammenfassung** führt zum Rückblick (Reiter „KI“). Neu dort: offene Aufgaben gehen ans Modell, und „Ohne KI
+  zusammenstellen“ baut aus dem Protokoll einen Entwurf.
+- Ohne Modell (oder solange es rechnet) stehen sofort handgeschriebene Vorlagen da; die Sätze des Modells rücken
+  nach, ohne Benutztes oder Geändertes zu ersetzen.
+- **Geprüft:** Tests in `ki/regie_tests.rs`, `ki/pult_tests.rs`, `ai/src/prompts/regie.rs`; am Bildschirm (ohne
+  Modell) Vorschläge, Vorlesen, Ausführen, Zwischenfall, Gespräch mit Sprechblasen, Sprung zum Rückblick. Mit E4B
+  (`echte_regie`): je drei Vorschlagsrunden, Zwischenfälle und Gespräche, Abspielen mit Sprachausgabe, Rückblick –
+  alle Antworten lesbar, die Figuren klingen verschieden.
+- **Schwächen:** Ohne Grafikkarte (4 Kerne) dauern Vorschläge 60–100 s, ein Gespräch 60–75 s, ein Zwischenfall
+  15–30 s; solange wartet auch eine Figur mit ihrer Antwort an einen Spieler. Mit Grafikkarte noch nicht gemessen.
+  Sätze sind gelegentlich schief. Bei „Stopp“ läuft die gerade gesprochene Zeile bei den Mitspielern noch zu Ende.
+  Mit zweitem Rechner als Mitspieler und mit hörbarem Ton noch nicht geprüft.
 
 ## Grenzen
 Immer nur eine Antwort gleichzeitig; lange Handlungsfäden über viele Abende bleiben Aufgabe von

@@ -91,7 +91,7 @@ Alles ist JSON. Sammlungen sind Objekte mit id als Schlüssel (gut für kleine P
 Nur GM: `set {path,value}` · `del {path}` · `merge {path,value}` (flach) · `batch {actions}` · `scene.activate {id}` · `story.goto {id}` ·
 `story.choose {choice, outcome?: 'ok'|'fail'}` · `story.show {on}` · `combat.start|next|prev|end` · `combat.add {tokens?:[tid], chars?:[cid], name?}` · `combat.del {id}` ·
 `combat.set {id, init}` · `sfx {id}` · `focus {x,y}` · `player.kick {id}` · `table.roll {id, hidden}` · `terrain.paint {scene, ch, cells:[x,y,…]}` · `fog.paint {scene, on, cells}` · `fog.all {scene,on}` ·
-`tokens.move {scene, moves:{[tid]:[x,y]}}` · `tokens.del {scene, ids}` · `handout.show {id,to}` · `log.clear`.
+`tokens.move {scene, moves:{[tid]:[x,y]}}` · `tokens.del {scene, ids}` · `handout.show {id,to}` · `log.clear` · `narrate {text}` (Erzählung für alle: Protokolleintrag `kind: "story"`, Name „Erzählt“).
 
 GM und Spieler (Spieler mit Prüfung): `chat {text, to?, as?, emote?}` · `roll {formula, label?, char?, dc?, hidden?}` · `token.move {scene, id, x, y}` (Besitzer der Figur, nicht `locked`; Spieler
 können nicht durch blockierendes Gelände) · `char.create {char}` (wenn `settings.createChars`) · `char.set {id, path, value}` (Besitzer; path beginnt mit name|art|color|desc|values|items) ·

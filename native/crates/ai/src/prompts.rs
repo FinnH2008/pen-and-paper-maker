@@ -11,6 +11,7 @@ mod life;
 mod lines;
 mod memory;
 mod parse;
+mod regie;
 mod scene;
 mod wish;
 pub use adventure::{
@@ -19,6 +20,10 @@ pub use adventure::{
 };
 pub use deeds::{deed_messages, parse_deeds, DeedMenu, RawDeed};
 pub use wish::{parse_wish, wish_messages, RawWish, WishAsk};
+pub use regie::{
+    clean_telling, dialog_messages, incident_messages, parse_dialog, parse_suggest, suggest_messages, DialogAsk, RawIdea, Speaker, SuggestAsk,
+    KINDS,
+};
 pub use life::{life_messages, parse_life, LifeAsk, RawLife};
 pub use create::{create_npc_messages, parse_npc_creation, pick_voice, NpcCreation, VoiceChoice, VOICE_FILTERS};
 pub use memory::{remembering_messages, Line, NpcMemory, NpcProfile, Said, Thread, STRANGER};
@@ -546,7 +551,9 @@ pub fn summary_messages(lines: &[String], previous: &str, part: bool) -> Vec<Mes
     let task = if part {
         "Fasse diesen Ausschnitt des Spielprotokolls in knappen Stichpunkten zusammen."
     } else {
-        "Schreibe „Was bisher geschah“: eine lebendige Zusammenfassung dieses Spielabends in zwei bis vier kurzen Absätzen, mit offenen Fäden am Ende."
+        "Schreibe „Was bisher geschah“ für diese Runde: zwei bis vier kurze, lebendige Absätze in der Vergangenheit, mit Namen und Orten, \
+         und am Ende die offenen Fäden. Berichte nur, was geschehen ist, ohne die Stimmung zu deuten. Die genannten Personen sind Figuren \
+         der Geschichte; schreibe nichts von „Spielern“ oder einem „Erzähler“. Keine Überschrift."
     };
     let before = if previous.is_empty() {
         String::new()

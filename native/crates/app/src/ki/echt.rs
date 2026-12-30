@@ -294,3 +294,78 @@ fn echte_zurufe() {
         t.until("ausgesprochen", |t| t.s.lage.npcs.get("anselm").is_none_or(|s| s.phase.is_empty()));
     }
 }
+
+/// Regiehilfe mit dem echten Modell: Vorschläge, Zwischenfall, Gespräch samt Stimmen.
+/// `PNP_KI_MODELLE=/tmp/m cargo test --release -p pnp-app echte_regie -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn echte_regie() {
+    let dir = PathBuf::from(std::env::var("PNP_KI_MODELLE").expect("PNP_KI_MODELLE"));
+    let model = std::env::var("PNP_KI_MODELL").unwrap_or_else(|_| "gemma4-e4b".into());
+    let s = Session::host(pnp_core::data::demo_campaign(), "", None, Mode::Loopback, Arc::new(|| {})).unwrap();
+    let mut t = Table { ki: Ki::new(dir, Arc::new(|| {})), s, audio: Audio::headless(), toasts: Toasts::default() };
+    t.ki.look();
+    t.until("Info", |t| !t.ki.info.models.is_empty());
+    for id in [model.as_str(), "tts-supertonic"] {
+        if !t.ki.info.models.iter().chain(&t.ki.info.speech).any(|m| m.id == id && m.downloaded) {
+            t.ki.download(id);
+            t.until(id, |t| t.ki.info.models.iter().chain(&t.ki.info.speech).any(|m| m.id == id && m.downloaded));
+        }
+    }
+    t.ki.load(&model, 8192);
+    t.until("Laden", |t| t.ki.info.loaded.is_some() && t.ki.loading.is_none() && t.ki.info.tts);
+
+    let answered = |t: &mut Table| t.ki.pult().thinking().is_none() && t.ki.work.busy.is_none();
+    let show = |t: &mut Table| {
+        let p = t.ki.pult();
+        p.adopt();
+        for c in &p.cards {
+            println!("  [{}{}] {} → {}\n    {}{}", c.idea.offer.cat.name(), if c.idea.ai { ", KI" } else { ", Vorlage" }, c.idea.offer.key, c.idea.offer.label, c.idea.text, if c.idea.says.is_empty() { String::new() } else { format!("\n    sagt: {}", c.idea.says) });
+        }
+        if !p.note.is_empty() {
+            println!("  Hinweis: {}", p.note);
+        }
+    };
+    let rounds: usize = std::env::var("PNP_KI_RUNDEN").ok().and_then(|r| r.parse().ok()).unwrap_or(3);
+    for _ in 0..rounds {
+        t.ki.regie_suggest(&t.s);
+        t.until("Vorschläge", answered);
+        show(&mut t);
+    }
+    for _ in 0..rounds {
+        t.ki.regie_incident(&t.s);
+        t.until("Zwischenfall", answered);
+        show(&mut t);
+    }
+    let pairs = [("hedda", "anselm", ""), ("reth", "hedda", "die verschwundene Glocke"), ("anselm", "reth", "das Wetter")];
+    for (a, b, topic) in pairs.iter().take(rounds) {
+        let p = t.ki.pult();
+        (p.a, p.b, p.topic) = (a.to_string(), b.to_string(), topic.to_string());
+        t.ki.regie_write_talk(&t.s).unwrap();
+        t.until("Gespräch", answered);
+        let d = t.ki.pult().script.dialog.clone().unwrap();
+        println!("{} ({topic}):", if d.ai { "KI" } else { "Vorlage" });
+        for (who, line) in &d.lines {
+            println!("  {}: {line}", t.s.state.chars[who].name);
+        }
+        if !t.ki.pult().note.is_empty() {
+            println!("  Hinweis: {}", t.ki.pult().note);
+        }
+    }
+    // das letzte Gespräch abspielen: eine Zeile nach der anderen, mit Stimme
+    let before = t.s.state.log.len();
+    t.ki.regie_play(&mut t.s).unwrap();
+    t.until("erste Zeile", |t| t.s.state.log.len() > before);
+    assert!(t.s.lage.says.values().any(|s| !s.stage));
+    t.until("Gespräch zu Ende", |t| t.ki.pult().playing().is_none());
+    println!("{} Zeilen gesprochen", t.s.state.log.len() - before);
+    assert!(t.s.state.log.len() - before >= 2);
+    // Vorlesen: erst die Erzählung, dann alles für alle
+    t.ki.regie_suggest(&t.s);
+    t.until("Vorschläge", answered);
+    t.ki.regie_tell(&mut t.s, 0);
+    assert!(t.s.state.log.values().any(|e| e.name == pnp_core::NARRATOR));
+    t.ki.start(Kind::Chronicle, Job::Chronicle { lines: draft::unrecorded(&t.s.state).0.into_iter().chain(draft::open_threads(&t.s.state)).collect(), previous: String::new() });
+    t.until("Rückblick", |t| t.ki.work.busy.is_none());
+    println!("\n{}", t.ki.work.chronicle.take().unwrap_or_else(|| format!("{:?}", t.ki.work.error)));
+}

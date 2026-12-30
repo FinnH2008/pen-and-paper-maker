@@ -51,7 +51,7 @@ pub struct Vorhaben {
     /// gelesene Absagen
     dismissed: HashSet<String>,
     seen: Option<HashSet<String>>,
-    /// gezeigte Erzählung: (Vorhaben, seit)
+    /// gezeigte Erzählung: (Vorhaben oder Eintrag der Spielleitung, seit)
     told: Option<(String, f64)>,
 }
 
@@ -290,43 +290,63 @@ impl Vorhaben {
         let now = ctx.input(|i| i.time);
         let done = || list.iter().filter(|w| w.status == DONE);
         // was schon vorher geschehen war, bleibt still
-        let seen = self.seen.get_or_insert_with(|| done().map(|w| w.id.clone()).collect());
+        let spoken = || s.state.log.values().filter(|e| e.kind == "story" && e.name == pnp_core::NARRATOR && !e.hidden);
+        let seen = self.seen.get_or_insert_with(|| done().map(|w| w.id.clone()).chain(spoken().map(|e| e.id.clone())).collect());
         for w in done() {
             if seen.insert(w.id.clone()) && !w.result.is_empty() && (s.is_gm() || w.scene == s.state.scene) {
                 self.told = Some((w.id.clone(), now));
             }
         }
+        // Erzählungen der Spielleitung: die jüngste zählt
+        if let Some(e) = spoken().max_by_key(|e| e.n) {
+            if seen.insert(e.id.clone()) {
+                self.told = Some((e.id.clone(), now));
+            }
+        }
         let Some((id, since)) = self.told.clone() else { return };
-        let Some(w) = list.iter().find(|w| w.id == id).filter(|_| now - since < TOLD) else {
+        let wish = list.iter().find(|w| w.id == id);
+        let tale = spoken().find(|e| e.id == id);
+        // lange Erzählungen bleiben länger stehen
+        let stay = tale.map_or(TOLD, |e| (e.text.chars().count() as f64 * 0.09).clamp(TOLD, 40.0));
+        if (wish.is_none() && tale.is_none()) || now - since >= stay {
             self.told = None;
             return;
-        };
-        let t = widgets::appear(ctx, Id::unique(("erzaehlung", &w.id)), 0.35);
+        }
+        let t = widgets::appear(ctx, Id::unique(("erzaehlung", &id)), 0.35);
         let width = (map.width() - 190.0).clamp(240.0, 520.0);
         let mut close = false;
         overlay(ctx, "vorhaben_erzaehlung", Align2::CENTER_TOP, egui::pos2(map.center().x, map.top() + 60.0), |ui| {
             ui.multiply_opacity(t);
             widgets::frame(ui, 16, |ui| {
                 ui.set_width(width);
-                let (verdict, color) = match w.success {
-                    Some(false) => ("Misslungen", theme::EMBER),
-                    _ => ("Gelungen", theme::MOSS),
-                };
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(name_of(s, &w.char)).font(head(18.0)).color(theme::BRASS_HI));
-                    ui.label(RichText::new(verdict).font(bold(13.0)).color(color));
+                    match wish {
+                        Some(w) => {
+                            let (verdict, color) = match w.success {
+                                Some(false) => ("Misslungen", theme::EMBER),
+                                _ => ("Gelungen", theme::MOSS),
+                            };
+                            ui.label(RichText::new(name_of(s, &w.char)).font(head(18.0)).color(theme::BRASS_HI));
+                            ui.label(RichText::new(verdict).font(bold(13.0)).color(color));
+                        }
+                        None => drop(ui.label(RichText::new(pnp_core::NARRATOR).font(head(18.0)).color(theme::BRASS_HI))),
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         close = btn("Weiter").small().ghost().show(ui, &mut shell.art).clicked();
                     });
                 });
-                words(ui, format!("„{}“", w.text), 13.5, theme::INK_2);
-                words(ui, w.result.as_str(), 17.0, theme::INK);
+                if let Some(w) = wish {
+                    words(ui, format!("„{}“", w.text), 13.5, theme::INK_2);
+                    words(ui, w.result.as_str(), 17.0, theme::INK);
+                } else if let Some(e) = tale {
+                    words(ui, e.text.as_str(), 17.0, theme::INK);
+                }
             });
         });
         if close {
             self.told = None;
         }
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64((since + TOLD - now).max(0.1)));
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64((since + stay - now).max(0.1)));
     }
 
     /// Die Karte der Spielleitung: ältestes offenes Vorhaben zuerst.
