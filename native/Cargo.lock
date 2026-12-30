@@ -4144,6 +4144,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pnp-avatar"
+version = "1.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tiny-skia",
+]
+
+[[package]]
 name = "pnp-core"
 version = "1.0.0"
 dependencies = [
@@ -4164,6 +4173,16 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "pnp-rules"
+version = "1.0.0"
+dependencies = [
+ "indexmap",
+ "pnp-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

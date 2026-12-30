@@ -23,6 +23,11 @@ Am Paket-Wurzelpfad (`pnp_core::…`):
 - `view_for(&Campaign, pid) -> Campaign`: Sicht eines Spielers ohne Geheimnisse. Nur diese an Spieler schicken.
 - `resolver(&Campaign, cid).get(name)`, `field_value(&Campaign, cid, feld)`, `turn_order(&Combat)`, `can_control(&Campaign, &Actor, cid)`.
 
+Kisten: `Token.loot = Some(Loot { state: "closed" | "open" | "locked", items })`, Einträge wie im Figurenbogen
+(`Item`: `name`, `qty`, `art`, `text`). Die Spielleitung stellt hin, befüllt und ändert mit `set`/`merge`/`del` unter
+`scenes.<sid>.tokens.<tid>.loot`. Spieler: `loot.open {scene,id}`, `loot.close`, `loot.take {scene,id,item,char,qty?}`,
+jeweils nur mit eigener Figur direkt daneben. `view_for` zeigt den Inhalt nur offener Kisten.
+
 Module:
 
 - `patch`: `diff(&Value, &Value) -> Vec<Value>`, `apply(&mut Value, &[Value])`, `get_in`, `set_in`, `del_in`, `safe_path`.

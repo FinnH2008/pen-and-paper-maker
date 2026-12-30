@@ -238,8 +238,12 @@ fn fix_token(id: &str, v: &Value) -> Token {
         vision: t.n_in("vision", 0.0, 0.0, 200.0),
         info: t.s("info", LONG),
         link: link.get("t").as_str().filter(|x| ["scene", "node", "handout"].contains(x)).map(|x| Link { t: x.into(), id: link.s("id", 100) }),
+        loot: t.get("loot").is_object().then(|| {
+            let l = In::of(t.get("loot"));
+            Loot { state: l.e("state", &["closed", "open", "locked"]), items: coll(l.get("items"), fix_item).into_iter().take(MAX_LOOT).collect() }
+        }),
         z: t.n("z", 0.0),
-        extra: t.extra("id layer name art color x y size rot flip char hidden locked conds light vision info link z"),
+        extra: t.extra("id layer name art color x y size rot flip char hidden locked conds light vision info link loot z"),
     }
 }
 

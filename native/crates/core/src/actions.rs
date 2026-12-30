@@ -234,13 +234,20 @@ pub enum Action {
     VoiceSet { peer: String, #[serde(default)] muted: bool },
     #[serde(rename = "voice.leave")]
     VoiceLeave,
+    #[serde(rename = "loot.open")]
+    LootOpen { scene: String, id: String },
+    #[serde(rename = "loot.close")]
+    LootClose { scene: String, id: String },
+    /// Gegenstand aus einer offenen Kiste in den Bogen einer Figur; ohne `qty` den ganzen Stapel.
+    #[serde(rename = "loot.take")]
+    LootTake { scene: String, id: String, item: String, char: String, #[serde(default)] qty: Option<f64> },
 }
 
 const GM_ONLY: &str = "set del merge batch scene.activate story.goto story.choose story.show combat.start combat.next combat.prev combat.end \
 combat.add combat.del combat.set sfx board.play board.stop focus player.kick table.roll terrain.paint fog.paint fog.all tokens.move tokens.del \
 handout.show log.clear npc.reply npc.memory voice.fx";
 const FOR_ALL: &str = "chat roll token.move char.create char.set char.del char.claim char.release token.place ping door draw.add draw.del vote \
-init.roll turn.end player.set npc.say voice.set voice.leave";
+init.roll turn.end player.set npc.say voice.set voice.leave loot.open loot.close loot.take";
 
 impl Action {
     pub fn is_gm_only(&self) -> bool {
@@ -249,7 +256,7 @@ impl Action {
             self,
             Chat { .. } | Roll { .. } | TokenMove { .. } | CharCreate { .. } | CharSet { .. } | CharDel { .. } | CharClaim { .. } | CharRelease { .. }
                 | TokenPlace { .. } | Ping { .. } | Door { .. } | DrawAdd { .. } | DrawDel { .. } | Vote { .. } | InitRoll { .. } | TurnEnd
-                | PlayerSet { .. } | NpcSay { .. } | VoiceSet { .. } | VoiceLeave
+                | PlayerSet { .. } | NpcSay { .. } | VoiceSet { .. } | VoiceLeave | LootOpen { .. } | LootClose { .. } | LootTake { .. }
         )
     }
 }
@@ -831,6 +838,71 @@ fn edit_json(s: &mut Campaign, f: impl FnOnce(&mut Value) -> R) -> R {
     Ok(())
 }
 
+// ───────────── Kisten ─────────────
+
+/// Die Kiste, falls der Handelnde an sie herankommt. Spieler brauchen eine eigene Figur (`char`: genau diese) daneben.
+fn chest<'s>(s: &'s Campaign, c: &Ctx, scene: &str, id: &str, char: Option<&str>) -> R<&'s Loot> {
+    let sc = c.scene_for(s, scene)?;
+    let Some((t, loot)) = sc.tokens.get(id).filter(|t| c.gm() || !t.hidden).and_then(|t| Some((t, t.loot.as_ref()?))) else {
+        return fail("Hier gibt es nichts zu öffnen.");
+    };
+    if !c.gm() {
+        let reach = |o: &Token| DOOR_REACH + (t.size.max(1.0) - 1.0) / 2.0 + (o.size.max(1.0) - 1.0) / 2.0 + 1e-9;
+        let near = sc.tokens.values().any(|o| {
+            !o.char.is_empty() && char.is_none_or(|x| o.char == x) && can_control(s, c.actor, &o.char) && hypot(o.x - t.x, o.y - t.y) <= reach(o)
+        });
+        if !near {
+            return fail("Du stehst zu weit weg.");
+        }
+    }
+    Ok(loot)
+}
+
+fn take_loot(s: &mut Campaign, c: &mut Ctx, scene: &str, id: &str, item: &str, char: &str, qty: Option<f64>) -> R<()> {
+    let mut ch = c.my_char(s, char)?.clone();
+    let loot = chest(s, c, scene, id, Some(char))?;
+    if loot.state != "open" {
+        return fail("Erst öffnen.");
+    }
+    let Some(found) = loot.items.get(item).cloned() else { return fail("Das hat schon jemand genommen.") };
+    let want = match qty {
+        Some(q) => finite(q)?,
+        None => found.qty,
+    };
+    if want <= 0.0 && found.qty > 0.0 {
+        return fail("Die Menge muss größer als null sein.");
+    }
+    let amount = want.min(found.qty);
+    // gleiche Sachen liegen im Bogen auf einem Stapel
+    let same = ch.items.values_mut().find(|i| i.name == found.name && i.art == found.art && i.text == found.text && i.cat == found.cat && i.roll == found.roll);
+    match same {
+        Some(i) => i.qty = (i.qty + amount).min(BIG),
+        None => {
+            if ch.items.len() >= MAX_ITEMS {
+                return fail("Dein Inventar ist voll.");
+            }
+            let key = if ch.items.contains_key(item) || !safe_key(item) { uid("i", 10) } else { item.to_string() };
+            ch.items.insert(key.clone(), Item { id: key, qty: amount, ..found.clone() });
+        }
+    }
+    let from = scene_mut(s, scene)?.tokens.get_mut(id).ok_or("Hier gibt es nichts zu öffnen.")?;
+    let title = if from.name.is_empty() { "der Kiste".to_string() } else { from.name.clone() };
+    if let Some(l) = from.loot.as_mut() {
+        if amount < found.qty {
+            if let Some(i) = l.items.get_mut(item) {
+                i.qty -= amount;
+            }
+        } else {
+            l.items.shift_remove(item);
+        }
+    }
+    let count = if amount == 1.0 { String::new() } else { format!("{}× ", fmt_num(amount)) };
+    let text = format!("{} nimmt {count}{} aus: {title}.", ch.name, found.name);
+    s.chars.insert(char.to_string(), ch);
+    add_log(s, LogEntry { kind: "sys".into(), text, ..LogEntry::default() }, c.env.now);
+    Ok(())
+}
+
 // ───────────── Ausführen ─────────────
 
 fn run(s: &mut Campaign, a: &Action, c: &mut Ctx) -> R {
@@ -1297,6 +1369,18 @@ fn run(s: &mut Campaign, a: &Action, c: &mut Ctx) -> R {
             let sc = scene_mut(s, scene)?;
             sc.rows = paint_rows(&sc.rows, &[x, y], ch)?;
         }
+        A::LootOpen { scene, id } | A::LootClose { scene, id } => {
+            let open = matches!(a, A::LootOpen { .. });
+            let loot = chest(s, c, scene, id, None)?;
+            if !c.gm() && loot.state == "locked" {
+                return fail("Das ist verschlossen.");
+            }
+            let state = if open { "open" } else { "closed" };
+            if let Some(l) = scene_mut(s, scene)?.tokens.get_mut(id).and_then(|t| t.loot.as_mut()) {
+                l.state = state.into();
+            }
+        }
+        A::LootTake { scene, id, item, char, qty } => take_loot(s, c, scene, id, item, char, *qty)?,
         A::DrawAdd { scene, draw } => {
             let sc = c.scene_for(s, scene)?;
             if !c.gm() && !s.settings.draw {

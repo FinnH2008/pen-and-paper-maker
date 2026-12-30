@@ -1,7 +1,11 @@
 //! Der Spieltisch: Kopfzeile, Karte mit Werkzeugen und Seitenleiste.
 use super::chat::{self, Chat};
-use super::figures::Figures;
+use super::figuren::Figuren;
 use super::generator::Generator;
+use super::kampf::Kampf;
+use super::ki::Ki;
+use super::stimmen::Stimmen;
+use super::story::Story;
 use super::tabletop::Tabletop;
 use super::Shell;
 use crate::map::{health, MapView, MeasureShape, Shape, Tool, View};
@@ -18,15 +22,27 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::Duration;
 
-/// Reiter der Seitenleiste; spätere Etappen (Kampf, Story, KI) kommen hier dazu.
+/// Reiter der Seitenleiste.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Tab {
     Chat,
     Figures,
+    Fight,
+    Story,
+    Ai,
+    Voices,
     Table,
 }
 
-const TABS: [(Tab, &str, &str); 3] = [(Tab::Chat, "Chat", "conversation"), (Tab::Figures, "Figuren", "meeple"), (Tab::Table, "Tisch", "two-shadows")];
+const TABS: [(Tab, &str, &str); 7] = [
+    (Tab::Chat, "Chat", "conversation"),
+    (Tab::Figures, "Figuren", "meeple"),
+    (Tab::Fight, "Kampf", "crossed-swords"),
+    (Tab::Story, "Story", "open-book"),
+    (Tab::Ai, "KI", "crystal-ball"),
+    (Tab::Voices, "Stimmen", "microphone"),
+    (Tab::Table, "Tisch", "two-shadows"),
+];
 
 struct Swatches {
     worker: Worker,
@@ -42,7 +58,11 @@ pub struct Table {
     follow: bool,
     tab: Tab,
     chat: Chat,
-    figures: Figures,
+    figures: Figuren,
+    fight: Kampf,
+    story: Story,
+    ai: Ki,
+    voices: Stimmen,
     tabletop: Tabletop,
     generator: Option<Generator>,
     swatches: Swatches,
@@ -90,7 +110,11 @@ impl Table {
             follow: true,
             tab: Tab::Chat,
             chat: Chat::new(),
-            figures: Figures::default(),
+            figures: Figuren::default(),
+            fight: Kampf::default(),
+            story: Story::default(),
+            ai: Ki::default(),
+            voices: Stimmen::default(),
             tabletop: Tabletop::default(),
             generator: None,
             swatches: Swatches { worker: Worker::new(ctx.clone()), tex: HashMap::new(), asked: Default::default() },
@@ -232,9 +256,17 @@ impl Table {
             let die = Die::new(20, 20);
             let rot = math::matmul(&math::rotation([0.3, 1.0, 0.2], t as f32 * 1.3), &die.facing(&widgets::rest(die.kind, 0.0, 0.0)));
             let look = widgets::dice3d::Look { glow: 0.12, ..widgets::dice3d::Look::of(theme::hex(&shell.prefs.color)) };
-            let tex = ui.ctx().load_texture("warten", widgets::dice3d::render(&die, &rot, &look, &kit.marble, 190), egui::TextureOptions::LINEAR);
+            let img = widgets::dice3d::render(&die, &rot, &look, &kit.marble, 190);
+            let id = egui::Id::unique("warten");
+            let tex = match ui.ctx().data(|d| d.get_temp::<TextureHandle>(id)) {
+                Some(mut tex) => {
+                    tex.set(img, egui::TextureOptions::LINEAR);
+                    tex
+                }
+                None => ui.ctx().load_texture("warten", img, egui::TextureOptions::LINEAR),
+            };
             widgets::sprite(p, &tex, c, egui::Vec2::splat(170.0), 0.0, Color32::WHITE);
-            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("warten"), tex));
+            ui.ctx().data_mut(|d| d.insert_temp(id, tex));
             ui.vertical_centered(|ui| {
                 ui.add_space(r.height() * 0.4 + 175.0);
                 let (title, text) = match &self.session.side {
@@ -252,8 +284,8 @@ impl Table {
                 }
             });
         });
-        let calm = widgets::kit(ui.ctx()).reduced();
-        ui.ctx().request_repaint_after(Duration::from_millis(if calm { 500 } else { 33 }));
+        widgets::keep_moving(ui.ctx());
+        ui.ctx().request_repaint_after(Duration::from_millis(500));
         cancel
     }
 
@@ -268,6 +300,16 @@ impl Table {
             p.add(widgets::gradient(r, Color32::from_black_alpha(40), Color32::from_black_alpha(170)));
             // Messingleiste: nur die Unterkante des Fensterrahmens
             p.add(kit.window.shape(Rect::from_min_max(r.min - vec2(80.0, 200.0), r.max + vec2(80.0, 0.0)), 50.0, Color32::WHITE));
+            // Wird es eng, bleiben von Knöpfen und Status nur die Symbole, zuletzt fällt der Titel weg.
+            let full = ui.available_width();
+            let elsewhere = gm && self.view != self.session.state.scene;
+            let buttons = |compact: bool| match (gm, compact) {
+                (false, _) => 150.0,
+                (true, false) => 190.0 + 130.0 + if elsewhere { 160.0 } else { 0.0 },
+                (true, true) => 150.0 + 38.0 + if elsewhere { 38.0 } else { 0.0 },
+            };
+            let compact = full < buttons(false) + 180.0 + 140.0;
+            let fixed = buttons(compact) + if compact { 90.0 } else { 160.0 } + 60.0;
             ui.horizontal_centered(|ui| {
                 match &kit.pictures.logo {
                     Some(tex) => {
@@ -276,16 +318,18 @@ impl Table {
                     }
                     None => shell.art.show(ui, "dice-twenty-faces-twenty", 28.0, theme::BRASS),
                 }
-                let room = (ui.available_width() - if gm { 520.0 } else { 260.0 }).clamp(80.0, 300.0);
-                let name = ui.fonts_mut(|f| f.layout_no_wrap(self.session.state.name.clone(), head(22.0), theme::INK)).size().x;
-                let title = egui::Label::new(egui::RichText::new(&self.session.state.name).font(head(22.0)).color(theme::BRASS_HI)).truncate();
-                ui.add_sized(vec2(name.min(room) + 2.0, 30.0), title);
-                ui.add_space(4.0);
+                let room = (full - fixed).min(300.0);
+                if room >= 70.0 {
+                    let name = ui.fonts_mut(|f| f.layout_no_wrap(self.session.state.name.clone(), head(22.0), theme::INK)).size().x;
+                    let title = egui::Label::new(egui::RichText::new(&self.session.state.name).font(head(22.0)).color(theme::BRASS_HI)).truncate();
+                    ui.add_sized(vec2(name.min(room) + 2.0, 30.0), title);
+                    ui.add_space(4.0);
+                }
                 let state = &self.session.state;
                 if gm {
                     let current = state.scenes.get(&self.view).map_or(String::new(), |s| s.name.clone());
                     let mut pick = self.view.clone();
-                    widgets::combo(ui, "szene", 190.0, &current, |ui| {
+                    widgets::combo(ui, "szene", if compact { 150.0 } else { 190.0 }, &current, |ui| {
                         for (id, sc) in &state.scenes {
                             let mark = if *id == state.scene { "  · Gruppe" } else { "" };
                             ui.selectable_value(&mut pick, id.clone(), format!("{}{mark}", sc.name));
@@ -295,15 +339,16 @@ impl Table {
                         self.follow = pick == state.scene;
                         self.view = pick;
                     }
-                    if btn("Neue Karte").icon("treasure-map").small().show(ui, &mut shell.art).clicked() {
+                    let label = |text: &'static str| if compact { "" } else { text };
+                    if btn(label("Neue Karte")).icon("treasure-map").small().tip("Neue Karte").show(ui, &mut shell.art).clicked() {
                         self.generator = Some(Generator::new(ui.ctx()));
                     }
-                    if self.view != state.scene && btn("Für alle zeigen").icon("eyeball").small().primary().show(ui, &mut shell.art).clicked() {
+                    if self.view != state.scene && btn(label("Für alle zeigen")).icon("eyeball").small().primary().tip("Für alle zeigen").show(ui, &mut shell.art).clicked() {
                         out.push(json!({ "type": "scene.activate", "id": self.view }));
                         self.follow = true;
                     }
                 } else if let Some(sc) = state.scenes.get(&self.view) {
-                    ui.label(egui::RichText::new(&sc.name).font(body(16.0)).color(theme::INK_2));
+                    ui.add(egui::Label::new(egui::RichText::new(&sc.name).font(body(16.0)).color(theme::INK_2)).truncate());
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let (color, text) = match &self.session.side {
@@ -336,9 +381,14 @@ impl Table {
                         shell.art.paint(ui.painter(), icon, r.shrink(2.0), tint);
                         resp.on_hover_text(tip);
                     }
-                    ui.label(egui::RichText::new(text).font(body(14.0)).color(theme::INK_2));
-                    let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
+                    if !compact {
+                        ui.label(egui::RichText::new(&text).font(body(14.0)).color(theme::INK_2));
+                    }
+                    let (r, resp) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
                     widgets::gem(ui, r.center(), 5.0, color, 0.9);
+                    if compact {
+                        resp.on_hover_text(text);
+                    }
                 });
             });
         });
@@ -375,8 +425,12 @@ impl Table {
                     let rolling = self.roll.as_ref().filter(|r| r.rolling(ui.ctx())).map(|r| r.caption.id.as_str());
                     self.chat.ui(ui, shell, &self.session, rolling, out);
                 }
-                Tab::Figures => self.figures.ui(ui, shell, &self.session, out),
-                Tab::Table => self.tabletop.ui(ui, shell, &self.session, out),
+                Tab::Figures => self.figures.ui(ui, shell, &self.session, &self.view, out),
+                Tab::Fight => self.fight.ui(ui, shell, &self.session, &self.view, out),
+                Tab::Story => self.story.ui(ui, shell, &self.session, &self.view, out),
+                Tab::Ai => self.ai.ui(ui, shell, &self.session, &self.view, out),
+                Tab::Voices => self.voices.ui(ui, shell, &self.session, &self.view, out),
+                Tab::Table => self.tabletop.ui(ui, shell, &self.session, &self.view, out),
             });
         });
     }
@@ -558,7 +612,8 @@ impl Table {
             Self::overlay(ctx, "am_tisch", Align2::CENTER_TOP, top, |ui| {
                 let under = ui.painter().add(egui::Shape::Noop);
                 let out = egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 7)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.set_max_width((area.width() - 190.0).max(160.0));
+                    ui.horizontal_wrapped(|ui| {
                         for (name, color) in &online {
                             let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
                             widgets::gem(ui, r.center(), 5.0, theme::hex(color), 0.6);
@@ -571,15 +626,21 @@ impl Table {
                 ui.painter().set(under, egui::Shape::Vec(vec![widgets::gradient(r.shrink(2.0), Color32::from_rgb(0x1c, 0x26, 0x26), Color32::from_rgb(0x0d, 0x12, 0x12)), kit.button.shape(r, 13.0, Color32::WHITE)]));
             });
         }
-        if !elsewhere && !(no_hero && self.tab != Tab::Figures) {
+        // neben offenen Werkzeugoptionen ist auf schmalen Karten kein Platz
+        let crowded = area.width() < 640.0 && matches!(self.map.opts.tool, Tool::Paint | Tool::Fog | Tool::Measure);
+        if crowded || (!elsewhere && !(no_hero && self.tab != Tab::Figures)) {
             return;
         }
+        // auf schmalen Karten nur die Knöpfe, sonst läge der Hinweis über den Werkzeugen
+        let tight = area.width() < 640.0;
         Self::overlay(ctx, "banner", Align2::CENTER_TOP, top + vec2(0.0, below), |ui| {
             ui.vertical_centered(|ui| {
                 if elsewhere {
                     widgets::frame(ui, 14, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Die Gruppe ist noch woanders.").font(body(15.0)));
+                            if !tight {
+                                ui.label(egui::RichText::new("Die Gruppe ist noch woanders.").font(body(15.0)));
+                            }
                             if btn("Alle hierher holen").small().primary().show(ui, &mut shell.art).clicked() {
                                 out.push(json!({ "type": "scene.activate", "id": self.view }));
                                 self.follow = true;
@@ -593,7 +654,9 @@ impl Table {
                 if no_hero && self.tab != Tab::Figures {
                     widgets::frame(ui, 14, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Du hast noch keine Figur.").font(body(15.0)));
+                            if !tight {
+                                ui.label(egui::RichText::new("Du hast noch keine Figur.").font(body(15.0)));
+                            }
                             if btn("Figur wählen").icon("meeple").small().primary().show(ui, &mut shell.art).clicked() {
                                 self.tab = Tab::Figures;
                             }

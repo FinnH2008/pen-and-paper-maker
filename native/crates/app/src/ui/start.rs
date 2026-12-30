@@ -134,10 +134,7 @@ impl Start {
         p.add(design::gradient_h(Rect::from_min_max(r.min, pos2(r.left() + r.width() * 0.62, r.bottom())), Color32::from_rgba_unmultiplied(4, 7, 9, 225), Color32::TRANSPARENT));
         p.add(design::gradient(Rect::from_min_max(pos2(r.left(), r.bottom() - 130.0), r.max), Color32::TRANSPARENT, Color32::from_black_alpha(170)));
         p.add(design::inner_shadow(r, 120.0, Color32::from_black_alpha(130)));
-        // Nur solange jemand hinschaut
-        if !calm && ctx.input(|i| i.focused && i.pointer.time_since_last_movement().min(i.time as f32) < 180.0) {
-            ctx.request_repaint_after(std::time::Duration::from_millis(33));
-        }
+        design::keep_moving(&ctx);
     }
 
     pub fn ui(&mut self, ui: &mut Ui, shell: &mut Shell) -> Option<Session> {

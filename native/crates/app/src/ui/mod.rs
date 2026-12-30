@@ -1,9 +1,13 @@
 //! App-Rahmen: Startseite oder Spieltisch, dazu kurze Meldungen.
-//! Spätere Etappen (Bögen, Kampf, Story, KI, Sprache) kommen als weitere Module hier neben `chat` und `figures`.
+//! Jeder Reiter der Seitenleiste ist ein eigenes Modul mit `ui(ui, shell, session, view, out)` (eingehängt in `table.rs`).
 mod chat;
-pub mod figures;
+pub mod figuren;
 mod generator;
+mod kampf;
+mod ki;
 mod start;
+mod stimmen;
+mod story;
 mod table;
 mod tabletop;
 
@@ -27,6 +31,8 @@ pub struct Args {
     pub join: Option<String>,
     pub name: Option<String>,
     pub password: String,
+    /// Frame-Zeiten in diese Datei schreiben (Fehlersuche bei Ruckeln)
+    pub times: Option<PathBuf>,
 }
 
 impl Args {
@@ -40,6 +46,7 @@ impl Args {
                 "--beitreten" => a.join = it.next(),
                 "--name" => a.name = it.next(),
                 "--passwort" => a.password = it.next().unwrap_or_default(),
+                "--zeiten" => a.times = it.next().map(PathBuf::from),
                 _ => {}
             }
         }
@@ -71,6 +78,18 @@ impl Toasts {
         let list: Vec<_> = self.0.iter().map(|(t, e, at)| (t.as_str(), *e, at.elapsed().as_secs_f32(), life(*e) - at.elapsed().as_secs_f32())).collect();
         design::toasts(ctx, art, &list);
     }
+}
+
+/// Platzhalter für Reiter, die noch gebaut werden.
+fn soon(ui: &mut Ui, shell: &mut Shell, icon: &str, title: &str, text: &str) {
+    ui.add_space(48.0);
+    ui.vertical_centered(|ui| {
+        shell.art.show(ui, icon, 72.0, theme::BRASS);
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new(title).font(theme::head(24.0)).color(theme::BRASS_HI));
+        ui.add_space(4.0);
+        design::hint(ui, text);
+    });
 }
 
 /// Alles, was Startseite und Tisch gemeinsam brauchen.
@@ -161,6 +180,13 @@ pub struct App {
     /// wartet, bis das Tor zu ist
     next: Option<Screen>,
     gate: Gate,
+    times: Option<Times>,
+}
+
+/// Je Bild eine Zeile: Abstand zum vorigen, Rechenzeit der Oberfläche, Rechenzeit samt Zeichnen (ms).
+struct Times {
+    file: std::fs::File,
+    last: Instant,
 }
 
 impl App {
@@ -178,7 +204,8 @@ impl App {
         let start = start::Start::new(&shell);
         let mut gate = Gate::default();
         gate.open(ctx);
-        let mut app = App { shell, screen: Screen::Start(Box::new(start)), next: None, gate };
+        let times = args.times.as_ref().and_then(|p| std::fs::File::create(p).ok()).map(|file| Times { file, last: Instant::now() });
+        let mut app = App { shell, screen: Screen::Start(Box::new(start)), next: None, gate, times };
         if args.demo {
             if let Some(s) = app.shell.host(demo_campaign(), &args.password) {
                 app.screen = Screen::Table(Box::new(table::Table::new(ctx, s)));
@@ -195,7 +222,8 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        let begin = Instant::now();
         let ctx = ui.ctx().clone();
         let next = match &mut self.screen {
             Screen::Start(s) => s.ui(ui, &mut self.shell).map(|session| Screen::Table(Box::new(table::Table::new(&ctx, session)))),
@@ -218,6 +246,13 @@ impl eframe::App for App {
         }
         self.shell.toasts.show(&ctx, &mut self.shell.art);
         kit.paint_fx(&ctx);
+        if let Some(t) = &mut self.times {
+            use std::io::Write;
+            let gap = begin.duration_since(t.last).as_secs_f32() * 1000.0;
+            t.last = begin;
+            let full = frame.info().cpu_usage.unwrap_or(0.0) * 1000.0;
+            let _ = writeln!(t.file, "{gap:.2} {:.2} {full:.2}", begin.elapsed().as_secs_f32() * 1000.0);
+        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -241,7 +276,7 @@ mod tests {
     fn beispielabenteuer_traegt_gueltige_portraets() {
         let c = super::demo_campaign();
         assert_eq!(c.chars.values().filter(|c| c.art.starts_with("ui:")).count(), 7);
-        for a in c.chars.values().map(|c| &c.art).chain(super::figures::PAINTED.iter().map(|p| p.to_string()).collect::<Vec<_>>().iter()) {
+        for a in c.chars.values().map(|c| &c.art).chain(super::figuren::PAINTED.iter().map(|p| p.to_string()).collect::<Vec<_>>().iter()) {
             assert!(pnp_core::util::is_art(a), "{a}");
         }
     }

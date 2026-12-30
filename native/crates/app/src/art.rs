@@ -39,6 +39,10 @@ pub const UI_ICONS: &[&str] = &[
     "share",
     "door",
     "magnifying-glass",
+    "crossed-swords",
+    "open-book",
+    "crystal-ball",
+    "microphone",
 ];
 
 fn initials(name: &str) -> String {
@@ -362,10 +366,7 @@ impl Art {
                 let k = if name == "altar" { 0.4 } else { 1.0 };
                 kit.shine(p, c, egui::Vec2::splat(big * 0.62 * f), Color32::from_rgb(255, 140, 50), 0.42 * f * k);
                 kit.shine(p, c, egui::Vec2::splat(big * 0.24 * f), Color32::from_rgb(255, 225, 150), 0.34 * f * k);
-                // ruht, wenn niemand am Rechner sitzt
-                if !kit.reduced() && ctx.input(|i| i.focused && i.pointer.time_since_last_movement().min(i.time as f32) < 90.0) {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(120));
-                }
+                crate::design::keep_moving(&ctx);
             }
             return true;
         }

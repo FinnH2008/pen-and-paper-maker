@@ -12,6 +12,8 @@ pub const VERSION: u32 = 1;
 pub const MAX_MAP: usize = 80;
 pub const LOG_MAX: usize = 1500;
 pub const TEXT_MAX: usize = 4000;
+/// höchstens so viele Einträge in einer Kiste
+pub const MAX_LOOT: usize = 100;
 pub const TINTS: [&str; 7] = ["day", "dusk", "night", "cave", "blood", "toxic", "neon"];
 pub const WEATHER: [&str; 8] = ["none", "rain", "storm", "snow", "fog", "embers", "leaves", "stars"];
 pub const FIELD_TYPES: [&str; 9] = ["num", "bar", "text", "long", "check", "pips", "select", "calc", "dice"];
@@ -211,8 +213,16 @@ record_with!(Token {
     vision: f64 = 0.0,
     info: String = String::new(),
     #[serde(skip_serializing_if = "Option::is_none")] link: Option<Link> = None,
+    /// Inhalt einer Kiste, eines Regals … (siehe `loot`); ohne ist es ein gewöhnlicher Gegenstand.
+    #[serde(skip_serializing_if = "Option::is_none")] loot: Option<Loot> = None,
     z: f64 = 0.0,
     #[serde(flatten)] extra: Extra = Extra::new(),
+});
+
+record_with!(Loot {
+    /// "closed" | "open" | "locked"
+    state: String = "closed".into(),
+    items: Coll<Item> = Coll::new(),
 });
 
 record!(Link {

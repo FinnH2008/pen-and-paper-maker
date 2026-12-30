@@ -12,6 +12,29 @@ SCHMIEDE=/tmp/bilder cargo test -p pnp-app bilder   # alle gerechneten Rahmen un
 PNP_OHNE_GRAFIKEN=1 cargo run -p pnp-app            # Fassung ohne assets/ui prüfen
 ```
 
+## Reiter (`src/ui/`)
+
+Jeder Reiter der Seitenleiste hat seine eigene Datei und ist in `ui/table.rs` (`Tab`, `TABS`) schon eingehängt;
+wer einen baut, ändert nur diese Datei.
+
+| Datei | Reiter | Stand |
+|---|---|---|
+| `chat.rs` | Chat und Würfel | fertig |
+| `figuren.rs` | Figuren | Übernehmen, Anlegen, Aufstellen |
+| `kampf.rs`, `story.rs`, `ki.rs`, `stimmen.rs` | Kampf, Story, KI, Stimmen | leer |
+| `tabletop.rs` | Tisch | Einladung, Regeln, Szene, Darstellung |
+
+Signatur: `ui(&mut self, ui, shell, session, view, out)`. `session.state` lesen (beim Mitspieler ist es schon die
+gefilterte Sicht), `view` ist die angeschaute Szene, Aktionen als `json!({"type": …})` in `out` legen. Ereignisse
+(Würfel, Ping, Handzettel …) kommen in `Table::event` an. Kisten: `Token.loot`, Aktionen `loot.*` (README von core).
+
+## Flüssig bleiben
+
+- Dauerbewegung ruft `design::keep_moving(ctx)` auf (Bildschirmtakt), nie `request_repaint_after(33)`: das ruckelt.
+- Nichts Teures je Bild: keine Körper rechnen, Bilder dekodieren oder Texturen neu anlegen; zwischenspeichern oder
+  auf einem Nebenfaden vorab rechnen (`design/spin.rs`).
+- Messen: `--zeiten DATEI` schreibt je Bild „Abstand · Oberfläche · samt Zeichnen“ in Millisekunden.
+
 ## Design-System (`src/design/`)
 
 Neue Fenster nehmen nur diese Bausteine, keine nackten egui-Widgets. Farben und Schriften stehen in `src/theme.rs`
@@ -47,8 +70,7 @@ let offen = design::window(ctx, "kampf", 480.0, "Kampf", |ui| {
 **Bewegung:** `soft(ctx, id, an, sek)` (weiches An/Aus), `glide` (Zahl folgt), `appear` (0→1 beim Erscheinen),
 `Gate` (Tor zwischen Bildschirmen), `kit(ctx).sparks/dust/flash/fog/embers/rays/shine` (Licht und Teilchen).
 Alle Helfer fordern neue Bilder nur an, solange sich etwas bewegt, und stehen bei „Weniger Animationen“ sofort am Ziel.
-Eigene Dauerbewegungen müssen `kit.reduced()` abfragen und nur mit `request_repaint_after` laufen, wenn das Fenster
-den Fokus hat.
+Eigene Dauerbewegungen müssen `kit.reduced()` abfragen und `keep_moving` benutzen (ruht im Hintergrundfenster).
 
 **Würfel:** `dice3d` rechnet W4 bis W20, W100 (zwei W10) und Fate-Würfel als beleuchtete Körper mit gravierten Ziffern.
 Das Ergebnis kommt immer aus `pnp-core`; `Die::new(seiten, wert)` dreht den Körper so, dass es vorn liegt. Andere

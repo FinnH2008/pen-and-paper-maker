@@ -91,6 +91,8 @@ pub struct ModelFile {
     pub id: String,
     pub path: PathBuf,
     pub ctx: u32,
+    /// Vollen Cache auch auf der GPU halten (braucht mehr Grafikspeicher, spart Neurechnen)
+    pub full_cache: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -183,7 +185,8 @@ impl Engine {
         }
         let (_active, cancel) = self.begin("")?;
         if let Some((id, info)) = &self.lock().loaded {
-            if *id == file.id {
+            // Andere Kontextgröße: neu laden
+            if *id == file.id && info.ctx == file.ctx {
                 return Ok(*info);
             }
         }
@@ -284,7 +287,7 @@ fn threads() -> i32 {
     i32::try_from(cores.saturating_sub(1).clamp(2, 16)).unwrap_or(2)
 }
 
-fn context_params(ctx: u32, gpu: bool) -> LlamaContextParams {
+fn context_params(ctx: u32, gpu: bool, full_cache: bool) -> LlamaContextParams {
     // Auf der CPU in kleinen Portionen, damit ein Abbruch schnell greift
     let batch = if gpu { 512 } else { 128 };
     LlamaContextParams::default()
@@ -293,14 +296,14 @@ fn context_params(ctx: u32, gpu: bool) -> LlamaContextParams {
         .with_n_ubatch(batch)
         .with_n_threads(threads())
         .with_n_threads_batch(threads())
-        // Ohne GPU zählt jede gesparte Neuberechnung: der volle Cache erlaubt es, den gemeinsamen
-        // Anfang zweier Anfragen wiederzuverwenden. Auf der GPU ist der Speicher dafür zu schade.
-        .with_swa_full(!gpu)
+        // Der volle Cache erlaubt es, den gemeinsamen Anfang zweier Anfragen wiederzuverwenden. Ohne GPU zählt
+        // jede gesparte Neuberechnung (bis 16k, darüber wird er zu groß); auf der GPU nur, wenn Platz ist.
+        .with_swa_full(full_cache || (!gpu && ctx <= 16_384))
 }
 
 fn load_model(backend: &LlamaBackend, file: &ModelFile, cancel: &Arc<AtomicBool>) -> Result<Loaded, String> {
     let attempt = |gpu: Option<&[usize]>| -> Option<Loaded> {
-        let mut ctx_params = context_params(file.ctx, gpu.is_some());
+        let mut ctx_params = context_params(file.ctx, gpu.is_some(), file.full_cache && gpu.is_some());
         let stop = cancel.clone();
         let mut params = Box::pin(
             LlamaModelParams::default()
@@ -527,5 +530,5 @@ fn sampler(temperature: f32) -> LlamaSampler {
 
 /// Nur für Tests und zum Ausprobieren: Modell direkt aus einer Datei
 pub fn model_file(path: &Path, ctx: u32) -> ModelFile {
-    ModelFile { id: "test".into(), path: path.into(), ctx }
+    ModelFile { id: "test".into(), path: path.into(), ctx, full_cache: false }
 }

@@ -21,6 +21,8 @@ pub struct Chat {
     bonus: i32,
     advantage: i8,
     hidden: Option<bool>,
+    /// zuletzt gesehene Vorgabe vom Reiter „Tisch“
+    hidden_default: bool,
     limit: usize,
     /// Einträge ab dieser Nummer sind neu und gleiten herein
     seen: Option<f64>,
@@ -423,6 +425,11 @@ impl Chat {
 
     /// `rolling` = Eintrag, dessen Würfel noch rollen.
     pub fn ui(&mut self, ui: &mut Ui, shell: &mut Shell, s: &Session, rolling: Option<&str>, out: &mut Vec<Value>) {
+        // Ändert sich die Vorgabe unter „Tisch“, gilt sie wieder
+        let default = s.is_gm() && s.state.settings.gm_rolls_hidden;
+        if default != std::mem::replace(&mut self.hidden_default, default) {
+            self.hidden = None;
+        }
         egui::Panel::bottom("eingabe").resizable(false).show_separator_line(false).frame(egui::Frame::new().inner_margin(egui::Margin { left: 2, right: 2, top: 0, bottom: 6 })).show(ui, |ui| {
             widgets::divider(ui);
             self.tray(ui, shell, s, out);

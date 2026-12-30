@@ -1,0 +1,14 @@
+[
+{"id":"beruehrung","name":"Berührung","factor":80,"area":false,"fixed_range":"beruehrung","text":"berührt ein Ziel","suffixes":["griff","hauch","kuss","hand"]},
+{"id":"strahl","name":"Strahl","factor":100,"area":false,"fixed_range":"","text":"trifft ein Ziel mit einem Strahl","suffixes":["strahl","lanze","pfeil","stachel"]},
+{"id":"geschoss","name":"Geschoss","factor":100,"area":false,"fixed_range":"","text":"schleudert Geschosse auf ein Ziel","suffixes":["geschoss","kugeln","splitter","schlag"]},
+{"id":"kegel","name":"Kegel","factor":105,"area":true,"fixed_range":"selbst","text":"erfasst alles in einem Kegel","suffixes":["atem","fächer","schwall","hauch"]},
+{"id":"kugel","name":"Kugel","factor":110,"area":true,"fixed_range":"","text":"explodiert in einer Kugel","suffixes":["ball","sphäre","ausbruch","nova"]},
+{"id":"linie","name":"Linie","factor":100,"area":true,"fixed_range":"selbst","text":"durchschneidet eine Linie","suffixes":["klinge","bahn","peitsche","schneise"]},
+{"id":"aura","name":"Aura","factor":110,"area":true,"fixed_range":"selbst","text":"umgibt dich als Aura","suffixes":["aura","mantel","kreis","kranz"]},
+{"id":"wand","name":"Wand","factor":110,"area":true,"fixed_range":"","text":"errichtet eine Wand","suffixes":["wand","wall","barriere","schleier"]},
+{"id":"feld","name":"Feld","factor":105,"area":true,"fixed_range":"","text":"bedeckt den Boden","suffixes":["feld","teppich","pfuhl","garten"]},
+{"id":"selbst","name":"Selbst","factor":70,"area":false,"fixed_range":"selbst","text":"wirkt auf dich selbst","suffixes":["haut","form","gewand","segen"]},
+{"id":"kette","name":"Kette","factor":125,"area":false,"fixed_range":"","text":"springt von Ziel zu Ziel","suffixes":["kette","sprung","reigen","netz"]},
+{"id":"beschwoerung","name":"Beschwörung","factor":100,"area":false,"fixed_range":"","text":"ruft etwas herbei","suffixes":["ruf","diener","wächter","bote"]}
+]

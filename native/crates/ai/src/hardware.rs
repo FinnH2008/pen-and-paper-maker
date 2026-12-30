@@ -72,8 +72,55 @@ fn comfortable(m: &Model, s: &Specs) -> bool {
     }
 }
 
-/// Die höchste Stufe, die auf diesem Rechner angenehm läuft und auf die Platte passt.
-/// `on_disk`: Bytes, die für ein Modell schon heruntergeladen sind.
+/// Wählbare Kontextgrößen (Tokens)
+pub const CTX_SIZES: [u32; 6] = [8192, 16_384, 32_768, 65_536, 131_072, 262_144];
+
+/// Grafikspeicher für Windows, Oberfläche und Rechenpuffer
+const VRAM_RESERVE: f64 = 1.5 * GIB;
+
+/// Geschätzter Bedarf in Bytes: Gewichte plus Cache
+fn need(m: &Model, ctx: u32, full_cache: bool) -> f64 {
+    let kib = if full_cache { m.kv_kib.1 } else { m.kv_kib.0 };
+    m.size as f64 + f64::from(ctx) * kib as f64 * 1024.0
+}
+
+fn on_gpu(m: &Model, s: &Specs, ctx: u32, full_cache: bool) -> bool {
+    fits(m, s) == Fits::Gpu && need(m, ctx, full_cache) + VRAM_RESERVE <= s.usable_vram() * GIB
+}
+
+/// Voller Cache auf der GPU: Der gleiche Prompt-Anfang muss dann nicht neu gerechnet werden – bei großem
+/// Kontext antworten Figuren dadurch viel schneller.
+pub fn full_cache(m: &Model, s: &Specs, ctx: u32) -> bool {
+    on_gpu(m, s, ctx, true)
+}
+
+/// Wo ein Modell mit dieser Kontextgröße läuft.
+pub fn ctx_fits(m: &Model, s: &Specs, ctx: u32) -> Fits {
+    if ctx > m.max_ctx || fits(m, s) == Fits::No {
+        Fits::No
+    } else if on_gpu(m, s, ctx, false) {
+        Fits::Gpu
+    } else if need(m, ctx, ctx <= 16_384) + 3.0 * GIB <= s.ram_gb * GIB / 0.9 {
+        Fits::Cpu
+    } else {
+        Fits::No
+    }
+}
+
+/// Vorgabe: auf der GPU 32k, wenn der volle Cache hineinpasst, sonst weniger. Ohne GPU klein, weil der Prozessor
+/// lange an großen Prompts rechnet. Mehr ist wählbar ([`CTX_SIZES`]).
+pub fn default_ctx(m: &Model, s: &Specs) -> u32 {
+    if fits(m, s) == Fits::Gpu {
+        [32_768, 16_384].into_iter().find(|&c| on_gpu(m, s, c, true)).unwrap_or(8192)
+    } else if s.ram_gb >= 24.0 {
+        16_384
+    } else {
+        8192
+    }
+}
+
+/// Die empfohlene Stufe: höchstens E4B, denn für Figuren mit Gedächtnis ist ein großer Kontext wichtiger als
+/// ein größeres Modell. `on_disk`: Bytes, die für ein Modell schon heruntergeladen sind.
 pub fn recommend(s: &Specs, on_disk: impl Fn(&'static Model) -> u64) -> Option<&'static str> {
     let possible = || {
         MODELS.iter().filter(|m| {
@@ -81,7 +128,7 @@ pub fn recommend(s: &Specs, on_disk: impl Fn(&'static Model) -> u64) -> Option<&
             fits(m, s) != Fits::No && (missing == 0 || s.disk_free_gb >= missing as f64 / GIB + 2.0)
         })
     };
-    possible().rev().find(|m| comfortable(m, s)).or_else(|| possible().next()).map(|m| m.id)
+    possible().filter(|m| m.tier <= 2).rev().find(|m| comfortable(m, s)).or_else(|| possible().next()).map(|m| m.id)
 }
 
 fn round1(v: f64) -> f64 {
@@ -221,25 +268,35 @@ mod tests {
         assert_eq!(rec(&pc(7.4, 4, 0.0)), "gemma4-e2b"); // 8-GB-Laptop
         assert_eq!(rec(&pc(15.6, 4, 0.0)), "gemma4-e2b"); // wenig Kerne
         assert_eq!(rec(&pc(15.6, 8, 0.0)), "gemma4-e4b");
-        assert_eq!(rec(&pc(31.8, 8, 0.0)), "gemma4-26b"); // MoE auf der CPU
         assert_eq!(rec(&pc(15.8, 6, 6.0)), "gemma4-e4b");
-        assert_eq!(rec(&pc(15.8, 6, 8.0)), "gemma4-e4b");
-        assert_eq!(rec(&pc(31.8, 6, 8.0)), "gemma4-26b"); // GPU gleicht wenige Kerne aus
-        assert_eq!(rec(&pc(15.8, 6, 12.0)), "gemma4-12b");
-        assert_eq!(rec(&pc(15.8, 8, 20.0)), "gemma4-26b");
-        assert_eq!(rec(&pc(63.8, 16, 24.0)), "gemma4-31b");
+        assert_eq!(rec(&pc(63.8, 8, 12.0)), "gemma4-e4b");
+        assert_eq!(rec(&pc(63.8, 16, 24.0)), "gemma4-e4b"); // lieber großer Kontext als großes Modell
         assert_eq!(rec(&pc(4.0, 2, 0.0)), "-");
+    }
+
+    #[test]
+    fn chooses_context_by_memory() {
+        let (e2b, e4b) = (&MODELS[0], &MODELS[1]);
+        let big = pc(63.8, 8, 12.0);
+        assert_eq!((default_ctx(e4b, &big), full_cache(e4b, &big, 32_768)), (32_768, true));
+        assert!(!full_cache(e4b, &big, 131_072));
+        assert_eq!(ctx_fits(e4b, &big, 131_072), Fits::Gpu);
+        assert_eq!(ctx_fits(e4b, &big, 262_144), Fits::No); // mehr kann das Modell nicht
+        assert_eq!(default_ctx(e4b, &pc(15.8, 6, 8.0)), 16_384);
+        assert_eq!(default_ctx(e2b, &pc(7.4, 4, 0.0)), 8192);
+        assert_eq!(default_ctx(e4b, &pc(31.8, 8, 0.0)), 16_384);
+        assert_eq!(ctx_fits(e4b, &pc(11.8, 8, 0.0), 131_072), Fits::Cpu);
     }
 
     #[test]
     fn respects_disk_space() {
         let mut s = pc(63.8, 16, 24.0);
-        s.disk_free_gb = 9.0;
-        assert_eq!(rec(&s), "gemma4-12b");
-        // Schon geladen: braucht keinen Platz mehr
-        assert_eq!(recommend(&s, |m| if m.tier == 5 { m.size } else { 0 }), Some("gemma4-31b"));
+        s.disk_free_gb = 5.0;
+        assert_eq!(rec(&s), "gemma4-e2b");
         s.disk_free_gb = 1.0;
         assert_eq!(rec(&s), "-");
+        // Schon geladen: braucht keinen Platz mehr
+        assert_eq!(recommend(&s, |m| if m.tier == 2 { m.size } else { 0 }), Some("gemma4-e4b"));
     }
 
     #[test]

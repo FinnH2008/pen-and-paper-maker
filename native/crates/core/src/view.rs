@@ -47,11 +47,17 @@ fn scene_view(scene: &Scene, pid: &str, mine: &dyn Fn(&str) -> bool) -> Scene {
             .tokens
             .iter()
             .filter(|(_, t)| mine(&t.char) || sees(t))
-            .map(|(k, t)| (k.clone(), Token { link: None, extra: Extra::new(), ..t.clone() }))
+            .map(|(k, t)| (k.clone(), Token { link: None, extra: Extra::new(), loot: t.loot.as_ref().map(loot_view), ..t.clone() }))
             .collect(),
         draws: scene.draws.iter().filter(|(_, d)| visible_draw(d)).map(|(k, d)| (k.clone(), d.clone())).collect(),
         extra: Extra::new(),
     }
+}
+
+/// Was in einer Kiste liegt, sieht man erst, wenn sie offen ist.
+fn loot_view(l: &Loot) -> Loot {
+    let items = if l.state == "open" { l.items.clone() } else { Coll::new() };
+    Loot { state: l.state.clone(), items }
 }
 
 /// Nicht versteckt und der Mittelpunkt ist aufgedeckt.

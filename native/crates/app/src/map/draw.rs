@@ -100,15 +100,18 @@ impl MapView {
         let (cw, ch) = ((sc.w as i32 + N - 1) / N, (sc.h as i32 + N - 1) / N);
         for cy in (a.y as i32 / N).max(0)..=(b.y as i32 / N).min(ch - 1) {
             for cx in (a.x as i32 / N).max(0)..=(b.x as i32 / N).min(cw - 1) {
-                // Inhalt samt Umfeld (verschneites Dickicht wirkt 5 Zellen weit)
-                let area: Vec<&[char]> = self.rows[(cy * N - 5).max(0) as usize..((cy + 1) * N + 5).min(self.rows.len() as i32).max(0) as usize]
-                    .iter()
-                    .map(|r| &r[(cx * N - 5).max(0) as usize..(((cx + 1) * N + 5).max(0) as usize).min(r.len())])
-                    .collect();
-                let hash = hash_of((&area, sc.w, sc.h));
                 let key = (res, cx, cy);
                 let chunk = self.chunks.entry(key).or_default();
                 chunk.used = self.frame;
+                if chunk.seen.0 != self.rows_rev {
+                    // Inhalt samt Umfeld (verschneites Dickicht wirkt 5 Zellen weit)
+                    let area: Vec<&[char]> = self.rows[(cy * N - 5).max(0) as usize..((cy + 1) * N + 5).min(self.rows.len() as i32).max(0) as usize]
+                        .iter()
+                        .map(|r| &r[(cx * N - 5).max(0) as usize..(((cx + 1) * N + 5).max(0) as usize).min(r.len())])
+                        .collect();
+                    chunk.seen = (self.rows_rev, hash_of((&area, sc.w, sc.h)));
+                }
+                let hash = chunk.seen.1;
                 let (w, h) = ((sc.w as i32 - cx * N).min(N), (sc.h as i32 - cy * N).min(N));
                 if (chunk.tex.is_none() || chunk.hash != hash) && chunk.pending != Some(hash) {
                     chunk.pending = Some(hash);
@@ -180,7 +183,7 @@ impl MapView {
         let key = hash_of((
             &sc.tint,
             &sc.id,
-            &self.rows_src,
+            self.rows_rev,
             lit.iter().map(|(t, pos)| (pos.0.to_bits(), pos.1.to_bits(), t.light.to_bits(), &t.color)).collect::<Vec<_>>(),
         ));
         if self.light.as_ref().is_none_or(|l| l.0 != key) {
@@ -236,7 +239,7 @@ impl MapView {
     }
 
     fn draw_fog(&mut self, ctx: &egui::Context, p: &Painter, world: Rect, sc: &Scene, gm: bool) {
-        let key = hash_of((&sc.id, &sc.fog.mode, &sc.fog.rows, gm, if gm { None } else { Some(&self.rows_src) }));
+        let key = hash_of((&sc.id, &sc.fog.mode, &sc.fog.rows, gm, self.rows_rev));
         if self.fog.as_ref().is_none_or(|f| f.0 != key) {
             self.fog = Some((key, layers::fog_mask(sc, &self.rows, gm).map(|i| ctx.load_texture("nebel", i, TextureOptions::LINEAR))));
         }
@@ -354,9 +357,7 @@ impl MapView {
             }
             _ => return,
         }
-        if !crate::design::kit(ctx).reduced() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(33));
-        }
+        crate::design::keep_moving(ctx);
     }
 
     fn draw_overlay(&mut self, ctx: &egui::Context, p: &Painter, rect: Rect, art: &mut Art, v: &View, tokens: &[&Token]) {

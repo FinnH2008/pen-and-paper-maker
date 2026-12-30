@@ -672,3 +672,93 @@ fn demo_und_aktionen_als_typ() {
     assert_eq!(to_value(&a).unwrap()["as"], "h1");
     assert!(!a.is_gm_only());
 }
+
+/// Kiste "k1" auf Feld (4,5), Figur "kai" von p1 in Szene "s" bei `at`.
+fn chest_fixture(state: &str, at: (f64, f64)) -> Campaign {
+    let c = json!({
+        "id": "k", "name": "Kisten", "scene": "s",
+        "players": { "p1": { "id": "p1", "name": "Anna" }, "p2": { "id": "p2", "name": "Ben" } },
+        "chars": {
+            "kai": { "id": "kai", "name": "Kai", "owners": { "p1": true }, "items": { "i0": { "id": "i0", "name": "Pfeil", "qty": 3 } } },
+            "lea": { "id": "lea", "name": "Lea", "owners": { "p2": true } },
+        },
+        "scenes": { "s": { "id": "s", "w": 20, "h": 20, "tokens": {
+            "a": { "id": "a", "char": "kai", "x": at.0, "y": at.1 },
+            "b": { "id": "b", "char": "lea", "x": 15.5, "y": 15.5 },
+            "k1": { "id": "k1", "layer": "prop", "name": "Truhe", "x": 4.5, "y": 5.5, "loot": { "state": state, "items": {
+                "i0": { "name": "Trank", "qty": 2, "art": "gi:potion-ball", "text": "Heilt 1W6" },
+                "i1": { "name": "Pfeil", "qty": 10 },
+            } } },
+        } } },
+    });
+    migrate(&c).unwrap()
+}
+
+fn take(item: &str, ch: &str) -> Value {
+    json!({ "type": "loot.take", "scene": "s", "id": "k1", "item": item, "char": ch })
+}
+
+fn chest(s: &Campaign) -> &Loot {
+    s.scenes["s"].tokens["k1"].loot.as_ref().unwrap()
+}
+
+#[test]
+fn kiste_oeffnen_und_nehmen() {
+    let s = chest_fixture("closed", (3.5, 4.5));
+    let open = json!({ "type": "loot.open", "scene": "s", "id": "k1" });
+    assert_eq!(no(&s, take("i0", "kai"), &p1()), "Erst öffnen.");
+    assert_eq!(no(&s, open.clone(), &p2()), "Du stehst zu weit weg.");
+    let s = run(&s, open, &p1());
+    assert_eq!(chest(&s).state, "open");
+    // fremde Figur, weit entfernte Figur
+    no(&s, take("i0", "kai"), &p2());
+    assert_eq!(no(&s, take("i0", "lea"), &p2()), "Du stehst zu weit weg.");
+
+    let s = run(&s, take("i0", "kai"), &p1());
+    // neuer Eintrag, weil "i0" im Bogen schon etwas anderes ist
+    let trank = s.chars["kai"].items.values().find(|i| i.name == "Trank").unwrap();
+    assert_eq!((trank.qty, trank.art.as_str(), trank.text.as_str()), (2.0, "gi:potion-ball", "Heilt 1W6"));
+    assert_eq!(s.chars["kai"].items["i0"].name, "Pfeil");
+    assert!(!chest(&s).items.contains_key("i0"));
+    assert!(last(&s).text.contains("Kai nimmt 2× Trank"));
+    no(&s, take("i0", "kai"), &p1());
+
+    // Teilmenge stapelt sich auf die vorhandenen Pfeile
+    let mut some = take("i1", "kai");
+    some["qty"] = json!(4);
+    let s = run(&s, some.clone(), &p1());
+    assert_eq!((s.chars["kai"].items["i0"].qty, chest(&s).items["i1"].qty), (7.0, 6.0));
+    some["qty"] = json!(-1);
+    no(&s, some, &p1());
+
+    let s = run(&s, json!({ "type": "loot.close", "scene": "s", "id": "k1" }), &p1());
+    assert_eq!(chest(&s).state, "closed");
+}
+
+#[test]
+fn verschlossen_versteckt_und_spielleitung() {
+    let s = chest_fixture("locked", (3.5, 5.5));
+    let open = json!({ "type": "loot.open", "scene": "s", "id": "k1" });
+    assert_eq!(no(&s, open.clone(), &p1()), "Das ist verschlossen.");
+    // die Spielleitung öffnet auch ohne Figur in der Nähe und befüllt live
+    let s = run(&s, open, &gm());
+    let s = run(&s, json!({ "type": "set", "path": ["scenes", "s", "tokens", "k1", "loot", "items", "i2"], "value": { "name": "Schlüssel" } }), &gm());
+    assert_eq!((chest(&s).state.as_str(), chest(&s).items["i2"].qty), ("open", 1.0));
+    let s = run(&s, json!({ "type": "merge", "path": ["scenes", "s", "tokens", "k1", "loot"], "value": { "state": "quatsch" } }), &gm());
+    assert_eq!(chest(&s).state, "closed");
+
+    let s = run(&s, json!({ "type": "set", "path": ["scenes", "s", "tokens", "k1", "hidden"], "value": true }), &gm());
+    assert_eq!(no(&s, json!({ "type": "loot.open", "scene": "s", "id": "k1" }), &p1()), "Hier gibt es nichts zu öffnen.");
+}
+
+#[test]
+fn inhalt_sieht_man_erst_wenn_offen() {
+    for (state, seen) in [("closed", 0), ("locked", 0), ("open", 2)] {
+        let v = view_for(&chest_fixture(state, (3.5, 5.5)), "p1");
+        assert_eq!((chest(&v).state.as_str(), chest(&v).items.len()), (state, seen));
+        assert_eq!(val(&v).to_string().contains("Heilt 1W6"), state == "open");
+    }
+    // alte Dateien ohne Kisten bleiben unverändert
+    let s = chest_fixture("closed", (3.5, 5.5));
+    assert!(val(&s)["scenes"]["s"]["tokens"]["a"].get("loot").is_none());
+}

@@ -1,0 +1,18 @@
+[
+{"id":"akrobatik","name":"Akrobatik","attr":"ges","text":"Balancieren, Purzeln, Entschlüpfen."},
+{"id":"arkankunde","name":"Arkankunde","attr":"ver","text":"Formeln, Siegel und magische Gesetze."},
+{"id":"athletik","name":"Athletik","attr":"kra","text":"Klettern, Springen, Ringen."},
+{"id":"auftritt","name":"Auftritt","attr":"aus","text":"Gesang, Tanz, Spiel und große Gesten."},
+{"id":"diplomatie","name":"Diplomatie","attr":"aus","text":"Überzeugen, Verhandeln, Schlichten."},
+{"id":"einschuechtern","name":"Einschüchtern","attr":"aus","text":"Drohen und Eindruck schinden."},
+{"id":"fingerfertigkeit","name":"Fingerfertigkeit","attr":"ges","text":"Schlösser, Taschen, Tricks."},
+{"id":"gesellschaft","name":"Gesellschaft","attr":"ver","text":"Städte, Sitten, Geschichte."},
+{"id":"glaubenskunde","name":"Glaubenskunde","attr":"gsp","text":"Götter, Riten, Untote."},
+{"id":"handwerk","name":"Handwerk","attr":"ver","text":"Bauen, Reparieren, Schätzen."},
+{"id":"heilkunde","name":"Heilkunde","attr":"gsp","text":"Wunden, Krankheiten, Gifte."},
+{"id":"heimlichkeit","name":"Heimlichkeit","attr":"ges","text":"Schleichen und Verbergen."},
+{"id":"naturkunde","name":"Naturkunde","attr":"gsp","text":"Tiere, Pflanzen, Wetter."},
+{"id":"seelenkunde","name":"Seelenkunde","attr":"ver","text":"Geister, Träume, Verborgenes."},
+{"id":"taeuschung","name":"Täuschung","attr":"aus","text":"Lügen, Verkleiden, Finten."},
+{"id":"ueberleben","name":"Überleben","attr":"gsp","text":"Spuren, Jagd, Wege."}
+]

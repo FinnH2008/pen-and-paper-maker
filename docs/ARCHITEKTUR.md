@@ -97,6 +97,7 @@ GM und Spieler (Spieler mit Prüfung): `chat {text, to?, as?, emote?}` · `roll 
 können nicht durch blockierendes Gelände) · `char.create {char}` (wenn `settings.createChars`) · `char.set {id, path, value}` (Besitzer; path beginnt mit name|art|color|desc|values|items) ·
 `char.del {id, path}` (nur unter items) · `char.claim {id}` (pc ohne Besitzer) · `char.release {id}` · `token.place {char}` (eigene Figur auf aktive Szene) · `ping {x,y}` · `door {scene,x,y}` ·
 `draw.add {scene, draw}` · `draw.del {scene, id}` (Spieler nur eigene) · `vote {choice}` · `init.roll {char}` · `turn.end` · `player.set {name?, color?}`.
+Nur native App (Kisten, `token.loot`): `loot.open {scene, id}` · `loot.close {scene, id}` · `loot.take {scene, id, item, char, qty?}` (eigene Figur daneben; nur offene Kisten geben etwas her).
 
 Zusätzlich exportiert: `resolver(state, char) → (name) => Zahl` (Feldwerte inkl. calc mit Zyklenschutz), `fieldValue(state, char, field)`,
 `canControl(state, actor, cid)`. Log hält höchstens 1500 Einträge, Texte höchstens 4000 Zeichen.

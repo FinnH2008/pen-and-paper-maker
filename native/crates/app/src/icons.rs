@@ -92,7 +92,7 @@ mod tests {
                 assert!(render(&c.icon, "#fff", 16).is_some(), "{}", c.icon);
             }
         }
-        for name in crate::art::UI_ICONS.iter().chain(&crate::ui::figures::PORTRAITS) {
+        for name in crate::art::UI_ICONS.iter().chain(&crate::ui::figuren::PORTRAITS) {
             assert!(render(&format!("gi:{name}"), "#fff", 16).is_some(), "{name}");
         }
     }

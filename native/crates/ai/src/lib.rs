@@ -9,6 +9,7 @@ pub mod download;
 pub mod engine;
 pub mod hardware;
 pub mod prompts;
+pub mod queue;
 pub mod speech;
 
 pub use catalog::SpeechKind;
@@ -36,7 +37,10 @@ pub struct ModelInfo {
     pub size_gb: f64,
     pub min_ram_gb: f64,
     pub min_vram_gb: f64,
+    /// Vorgabe für diesen Rechner
     pub ctx: u32,
+    /// Wählbare Größen für [`Ai::load_with`]
+    pub ctx_options: Vec<CtxOption>,
     pub license: &'static str,
     pub desc: &'static str,
     pub downloaded: bool,
@@ -46,6 +50,13 @@ pub struct ModelInfo {
 }
 
 /// Spracherkennung oder Sprachausgabe
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct CtxOption {
+    pub ctx: u32,
+    /// `Gpu`, `Cpu` (langsamer) oder `No` (passt nicht)
+    pub fits: Fits,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeechInfo {
@@ -148,7 +159,12 @@ impl Ai {
                 size_gb: (m.size as f64 / 1e8).round() / 10.0,
                 min_ram_gb: m.min_ram_gb,
                 min_vram_gb: m.min_vram_gb,
-                ctx: m.ctx,
+                ctx: hardware::default_ctx(m, &specs),
+                ctx_options: hardware::CTX_SIZES
+                    .into_iter()
+                    .filter(|&ctx| ctx <= m.max_ctx)
+                    .map(|ctx| CtxOption { ctx, fits: hardware::ctx_fits(m, &specs, ctx) })
+                    .collect(),
                 license: catalog::LICENSE,
                 desc: m.desc,
                 downloaded,
@@ -253,8 +269,13 @@ impl Ai {
         remove(&download::part_path(&entry.download_path(models)))
     }
 
-    /// Lädt ein heruntergeladenes Sprachmodell. Blockiert; `unload` bricht ab.
+    /// Lädt ein heruntergeladenes Sprachmodell mit dem Kontext, der zum Rechner passt. Blockiert; `unload` bricht ab.
     pub fn load(&self, id: &str) -> Result<LoadInfo, String> {
+        self.load_with(id, None)
+    }
+
+    /// Wie [`Ai::load`], aber mit gewählter Kontextgröße (siehe `ModelInfo::ctx_options`).
+    pub fn load_with(&self, id: &str, ctx: Option<u32>) -> Result<LoadInfo, String> {
         let entry = Entry::find(id)?;
         let Entry::Llm(m) = entry else {
             return Err("Sprachmodule werden bei Bedarf von selbst geladen.".into());
@@ -262,7 +283,10 @@ impl Ai {
         if !entry.is_installed(&self.inner.models) {
             return Err("Dieses Modell ist noch nicht heruntergeladen.".into());
         }
-        let file = ModelFile { id: m.id.into(), path: entry.installed_path(&self.inner.models), ctx: m.ctx };
+        let specs = self.specs();
+        let ctx = ctx.map_or_else(|| hardware::default_ctx(m, &specs), |c| c.clamp(2048, m.max_ctx));
+        let full_cache = hardware::full_cache(m, &specs, ctx);
+        let file = ModelFile { id: m.id.into(), path: entry.installed_path(&self.inner.models), ctx, full_cache };
         self.inner.engine.load(file)
     }
 

@@ -4,6 +4,7 @@ mod forge;
 pub mod fx;
 pub mod math;
 pub mod roll;
+mod spin;
 mod widgets;
 
 pub use fx::Gate;
@@ -57,6 +58,7 @@ pub struct Kit {
     reduced: AtomicBool,
     fx: Mutex<fx::Fx>,
     icons: Mutex<HashMap<(u32, i64, u32, u32), TextureHandle>>,
+    spins: Mutex<spin::Spins>,
 }
 
 /// Bild aus assets/ui (ohne Endung): zuerst neben der exe unter assets/ui, so lässt es sich ohne Neubau
@@ -124,9 +126,16 @@ pub fn install(ctx: &Context, reduced: bool) {
             reduced: AtomicBool::new(reduced),
             fx: Mutex::default(),
             icons: Mutex::default(),
+            spins: Mutex::default(),
         }
     });
     ctx.data_mut(|d| d.insert_temp(Id::unique(KEY), Arc::new(kit)));
+    // Ziffern und Körper vorab rechnen, sonst stockt der erste Wurf
+    std::thread::spawn(|| {
+        for die in [4, 6, 8, 10, 12, 20].into_iter().map(|n| Die::new(n, 1)).chain(Die::percent(100)).chain([Die::fate(1)]) {
+            die.body();
+        }
+    });
 }
 
 /// Der Baukasten dieses Fensters.
@@ -136,6 +145,21 @@ pub fn kit(ctx: &Context) -> Arc<Kit> {
 
 pub fn now(ctx: &Context) -> f64 {
     ctx.input(|i| i.time)
+}
+
+/// Für Dauerbewegung (Wetter, Flackern, Glut, Dunst): jedes Bild neu im Bildschirmtakt. Gedrosselte
+/// Wiederholungen (alle 33 oder 120 ms) ergeben 8 bis 30 ungleichmäßige Bilder je Sekunde und ruckeln.
+/// Im Hintergrundfenster und wenn lange niemand die Maus bewegt, läuft es gemächlich weiter.
+pub fn keep_moving(ctx: &Context) {
+    if kit(ctx).reduced() {
+        return;
+    }
+    let (focused, idle) = ctx.input(|i| (i.focused, i.pointer.time_since_last_movement().min(i.time as f32)));
+    if focused && idle < 300.0 {
+        ctx.request_repaint();
+    } else {
+        ctx.request_repaint_after(std::time::Duration::from_millis(if focused { 500 } else { 100 }));
+    }
 }
 
 /// Deckkraft/Fortschritt 0..1 seit etwas zuletzt neu erschienen ist (verschwindet es, beginnt es von vorn).

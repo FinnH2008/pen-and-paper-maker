@@ -1,0 +1,20 @@
+//! Regelsystem von Pen & Paper Maker: drei Aktionen, Erfolgsgrade, Stufen 1–20, Zauberschmiede,
+//! Charaktererstellung als reine Schritt-Logik und Genehmigung von Vorschlägen. Ohne GUI; siehe README.md.
+
+pub mod approval;
+pub mod catalog;
+pub mod character;
+pub mod core_map;
+pub mod creation;
+pub mod forge;
+pub mod model;
+pub mod play;
+pub mod rng;
+
+pub use approval::{assess, weaken, Assessment, Content, Proposal, Status, Verdict};
+pub use catalog::{Catalog, Homebrew};
+pub use character::{Draft, InvItem, LevelChoice, PlayState, Sheet, Stats};
+pub use creation::{autobuild, validate, Problem, Slot, Step};
+pub use forge::{forge, random_spec, Spell, SpellEffect, SpellSpec};
+pub use model::*;
+pub use play::{degree, Degree, Turn};

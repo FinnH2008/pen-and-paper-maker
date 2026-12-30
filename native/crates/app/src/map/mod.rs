@@ -118,6 +118,8 @@ struct Chunk {
     hash: u64,
     pending: Option<u64>,
     used: u64,
+    /// Geländestand, für den `hash` geprüft wurde, und das Ergebnis
+    seen: (u64, u64),
 }
 
 type ChunkKey = (u32, i32, i32);
@@ -131,6 +133,8 @@ pub struct MapView {
     worker: Worker,
     rows: Rows,
     rows_src: Vec<String>,
+    /// zählt jede Geländeänderung; Zwischenspeicher vergleichen nur diese Zahl
+    rows_rev: u64,
     chunks: HashMap<ChunkKey, Chunk>,
     jobs: HashMap<u64, (ChunkKey, u64)>,
     job_seq: u64,
@@ -179,6 +183,7 @@ impl MapView {
             worker: Worker::new(ctx.clone()),
             rows: Rows::default(),
             rows_src: Vec::new(),
+            rows_rev: 0,
             chunks: HashMap::new(),
             jobs: HashMap::new(),
             job_seq: 0,
@@ -249,6 +254,7 @@ impl MapView {
         }
         if self.rows_src != sc.rows || self.overview.is_none() {
             self.rows_src = sc.rows.clone();
+            self.rows_rev += 1;
             self.rows = rows_of(&sc.rows);
             self.overview = Some(ctx.load_texture("übersicht", layers::overview(&self.rows, sc.w, sc.h), egui::TextureOptions::NEAREST));
         }

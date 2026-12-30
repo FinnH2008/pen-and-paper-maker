@@ -1,4 +1,4 @@
-//! Figuren: übernehmen, anlegen und auf die Karte stellen. (Bögen folgen in Etappe 3.)
+//! Reiter „Figuren“: übernehmen, anlegen und auf die Karte stellen. (Bögen und NSC bearbeiten folgen.)
 use super::Shell;
 use crate::session::Session;
 use crate::theme::{self, body, head};
@@ -25,7 +25,7 @@ pub const PAINTED: [&str; 8] = [
 ];
 
 #[derive(Default)]
-pub struct Figures {
+pub struct Figuren {
     open: bool,
     /// gerade aufgeklappt: hinrollen
     jump: bool,
@@ -39,8 +39,9 @@ pub struct Figures {
 
 const KINDS: [(&str, &str); 3] = [("pc", "Held"), ("npc", "Nebenfigur"), ("monster", "Monster")];
 
-impl Figures {
-    pub fn ui(&mut self, ui: &mut Ui, shell: &mut Shell, s: &Session, out: &mut Vec<Value>) {
+impl Figuren {
+    /// `_view` = die Szene, die gerade zu sehen ist.
+    pub fn ui(&mut self, ui: &mut Ui, shell: &mut Shell, s: &Session, _view: &str, out: &mut Vec<Value>) {
         egui::ScrollArea::vertical().id_salt("figuren").auto_shrink(false).show(ui, |ui| {
             egui::Frame::new().inner_margin(8).show(ui, |ui| {
                 ui.set_width(ui.available_width());
