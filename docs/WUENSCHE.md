@@ -26,3 +26,6 @@
 - Host-PC des Nutzers: Ryzen 7 5800X3D, RTX 3080 Ti (12 GB), 64 GB RAM → Empfehlung Gemma 4 12B, KI und Sprache auf der GPU (Vulkan-Build).
 - KI/NPCs: immer nur eine Stimme zur Zeit; Anfragen reihen sich ein.
 - Ziel: so frei wie möglich.
+- Eigene Items mit Einstellungen (Werte, Wirkung, Seltenheit …); eigene Bilder hochladen und in der App zuschneiden (Ausschnitt, rund/eckig, drehen, Hintergrund entfernen).
+- Sprach-Chat: alle reden frei. Mit einem NPC spricht immer nur eine Person zur Zeit (Rederecht); nur ihre Stimme geht an den NPC, die anderen hören sie weiterhin.
+- KI-Modell: Gemma 4 E4B (oder E2B) mit großem Kontext; NPCs mit Gedächtnis, eigenem Charakter, Geschichte und eigener live erzeugter Stimme; mit KI-Hilfe erstellbar.
