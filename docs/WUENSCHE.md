@@ -18,3 +18,5 @@
 - Zaubersprüche prozedural: Wirkung, Element, Stärke, Reichweite, Fläche, Dauer, Kosten selbst zusammenstellen; Effekt sichtbar animiert auf der Karte.
 - Darüber hinaus frei interpretieren: ausführlich, spaßig, möglichst keine Grenzen für Kreativität.
 - KI baut Szenen nur aus vorhandenen Bausteinen (keine Bildgenerierung).
+- Regeln an Pathfinder (2. Edition) angelehnt, mit eigenen Inhalten statt abgeschriebener Texte: Volk + Erbe, Hintergrund, Klasse, Talente je Stufe, Attribute, Fertigkeiten mit Übungsgraden, drei Aktionen pro Zug, kritisch bei ±10, Stufenaufstieg. So gut wie unendlich viele Kombinationen; alles auch selbst anlegbar.
+- Die bisherige Grafik und der Stil gefallen („genau die Richtung“) – beibehalten.
