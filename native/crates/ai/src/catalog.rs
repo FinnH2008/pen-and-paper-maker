@@ -25,7 +25,10 @@ pub struct Model {
     pub cpu_comfort: Option<(f64, usize)>,
     /// Mixture of Experts: rechnet pro Wort nur mit einem Bruchteil der Gewichte
     pub moe: bool,
-    pub ctx: u32,
+    /// Kontext, für den das Modell gebaut ist (laut Modellkarte); die Vorgabe hängt vom Rechner ab
+    pub max_ctx: u32,
+    /// Geschätzter Cache-Speicher je Token in KiB: (mit Sliding Window, voller Cache)
+    pub kv_kib: (u64, u64),
 }
 
 pub const LICENSE: &str = "Apache-2.0";
@@ -46,7 +49,8 @@ pub const MODELS: [Model; 5] = [
         min_vram_gb: 4.0,
         cpu_comfort: Some((8.0, 0)),
         moe: false,
-        ctx: 8192,
+        max_ctx: 131072,
+        kv_kib: (8, 36),
     },
     Model {
         id: "gemma4-e4b",
@@ -62,7 +66,8 @@ pub const MODELS: [Model; 5] = [
         min_vram_gb: 6.0,
         cpu_comfort: Some((16.0, 6)),
         moe: false,
-        ctx: 8192,
+        max_ctx: 131072,
+        kv_kib: (22, 86),
     },
     Model {
         id: "gemma4-12b",
@@ -78,7 +83,8 @@ pub const MODELS: [Model; 5] = [
         min_vram_gb: 10.0,
         cpu_comfort: None,
         moe: false,
-        ctx: 8192,
+        max_ctx: 262144,
+        kv_kib: (48, 190),
     },
     Model {
         id: "gemma4-26b",
@@ -94,7 +100,8 @@ pub const MODELS: [Model; 5] = [
         min_vram_gb: 18.0,
         cpu_comfort: Some((32.0, 8)),
         moe: true,
-        ctx: 16384,
+        max_ctx: 262144,
+        kv_kib: (40, 140),
     },
     Model {
         id: "gemma4-31b",
@@ -110,7 +117,8 @@ pub const MODELS: [Model; 5] = [
         min_vram_gb: 22.0,
         cpu_comfort: None,
         moe: false,
-        ctx: 16384,
+        max_ctx: 262144,
+        kv_kib: (80, 300),
     },
 ];
 
@@ -284,6 +292,7 @@ mod tests {
             assert_eq!(m.sha256.len(), 64);
             assert!(m.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
             assert_eq!(m.hf_revision.len(), 40);
+            assert!(m.max_ctx >= 131_072 && m.kv_kib.0 < m.kv_kib.1);
             // Die id wird zum Dateinamen
             assert!(m.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
             assert!(MODELS[..i].iter().all(|o| o.size < m.size && o.id != m.id && o.sha256 != m.sha256));

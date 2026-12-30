@@ -178,6 +178,81 @@ fn fix_item(id: &str, v: &Value) -> Item {
         roll: i.s("roll", 300),
         cat: i.e("cat", &["item", "skill"]),
         n: i.n("n", 0.0),
+        props: i.get("props").is_object().then(|| fix_props(i.get("props"))),
+    }
+}
+
+pub(crate) fn fix_props(v: &Value) -> ItemProps {
+    let p = In::of(v);
+    ItemProps {
+        kind: p.e("kind", &ITEM_KINDS_DEFAULT),
+        rarity: p.e("rarity", &RARITIES),
+        level: p.n_in("level", 1.0, 0.0, 20.0) as u32,
+        price: p.n_in("price", 0.0, 0.0, 1e9) as u32,
+        effects: p.list("effects", 8, |e| {
+            let e = In::of(e);
+            ItemEffect { z: e.s("z", 40), w: e.n_in("w", 0.0, -20.0, 20.0) as i32 }
+        }),
+        weight: p.get("weight").as_f64().map(|w| w.clamp(0.0, 1000.0)),
+        slots: p.get("slots").as_f64().map(|n| n.clamp(0.0, 100.0) as u32),
+        stack: p.n_in("stack", 0.0, 0.0, 1000.0) as u32,
+        bag: p.n_in("bag", 0.0, 0.0, 20.0) as u32,
+        need: p.get("need").is_object().then(|| fix_need(p.get("need"))),
+        heal: p.b("heal", false),
+        cures: words(p.get("cures"), 6),
+        once: p.b("once", false),
+    }
+}
+
+fn words(v: &Value, max: usize) -> Vec<String> {
+    v.as_array().into_iter().flatten().filter_map(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 40).take(max).map(str::to_string).collect()
+}
+
+fn fix_need(v: &Value) -> Need {
+    let n = In::of(v);
+    Need {
+        classes: words(n.get("classes"), 40),
+        ancestries: words(n.get("ancestries"), 40),
+        level: n.n_in("level", 0.0, 0.0, 20.0) as u32,
+        attr: n.s("attr", 8),
+        min: n.n_in("min", 0.0, -10.0, 30.0) as i32,
+    }
+}
+
+fn fix_deal(id: &str, v: &Value) -> Deal {
+    let d = In::of(v);
+    let side = |v: &Value| {
+        let s = In::of(v);
+        DealSide {
+            char: s.s("char", 100),
+            items: s.get("items").as_array().into_iter().flatten().take(20).map(|i| fix_item(&i["id"].as_str().unwrap_or("").chars().take(100).collect::<String>(), i)).collect(),
+            silver: s.n_in("silver", 0.0, 0.0, 1e9) as u32,
+        }
+    };
+    Deal {
+        id: id.into(),
+        from: d.s("from", 100),
+        rev: d.n_in("rev", 0.0, 0.0, 1e9) as u32,
+        turn: d.s("turn", 100),
+        a: side(d.get("a")),
+        b: side(d.get("b")),
+        paid: d.s("paid", 100),
+        n: d.n("n", 0.0),
+    }
+}
+
+fn fix_proposal(id: &str, v: &Value) -> Proposal {
+    let p = In::of(v);
+    Proposal {
+        id: id.into(),
+        from: p.s("from", 100),
+        char: p.s("char", 100),
+        item: fix_item(&p.get("item")["id"].as_str().unwrap_or(id).chars().take(100).collect::<String>(), p.get("item")),
+        note: p.s("note", 600),
+        status: p.e("status", &["open", "ok", "changed", "no"]),
+        comment: p.s("comment", 600),
+        original: p.get("original").is_object().then(|| fix_item(id, p.get("original"))),
+        n: p.n("n", 0.0),
     }
 }
 
@@ -195,6 +270,8 @@ pub(crate) fn fix_char(id: &str, v: &Value) -> Char {
         values: obj(c.get("values")).iter().filter_map(|(k, v)| fix_value(v).map(|v| (k.clone(), v))).collect(),
         items: coll(c.get("items"), fix_item),
         shared: c.b("shared", false),
+        sheet: c.s("sheet", crate::SHEET_MAX),
+        grants: c.s("grants", crate::SHEET_MAX),
         folder: c.s("folder", 80),
         ai: c.get("ai").is_object().then(|| {
             let a = In::of(c.get("ai"));
@@ -207,11 +284,12 @@ pub(crate) fn fix_char(id: &str, v: &Value) -> Char {
                 memory: a.s("memory", LONG),
                 voice: a.s("voice", 100),
                 voice_fx: if is_fx_id(&fx) { fx } else { String::new() },
+                story: a.s("story", LONG),
             }
         }),
         talk: c.b("talk", false),
         partial: c.b("partial", false),
-        extra: c.extra("id name kind art color owners desc gm values items shared folder ai talk partial"),
+        extra: c.extra("id name kind art color owners desc gm values items sheet grants shared folder ai talk partial"),
     }
 }
 
@@ -238,8 +316,12 @@ fn fix_token(id: &str, v: &Value) -> Token {
         vision: t.n_in("vision", 0.0, 0.0, 200.0),
         info: t.s("info", LONG),
         link: link.get("t").as_str().filter(|x| ["scene", "node", "handout"].contains(x)).map(|x| Link { t: x.into(), id: link.s("id", 100) }),
+        loot: t.get("loot").is_object().then(|| {
+            let l = In::of(t.get("loot"));
+            Loot { state: l.e("state", &["closed", "open", "locked"]), items: coll(l.get("items"), fix_item).into_iter().take(MAX_LOOT).collect() }
+        }),
         z: t.n("z", 0.0),
-        extra: t.extra("id layer name art color x y size rot flip char hidden locked conds light vision info link z"),
+        extra: t.extra("id layer name art color x y size rot flip char hidden locked conds light vision info link loot z"),
     }
 }
 
@@ -404,14 +486,31 @@ fn fix_entry(id: &str, v: &Value) -> LogEntry {
     }
 }
 
+/// Atmosphären und Musik (Spielstand oder gemerkter Klang einer Szene).
+pub(crate) fn fix_audio(v: &Value) -> Audio {
+    let audio = In::of(v);
+    let music = In::of(audio.get("music"));
+    let amb = obj(audio.get("amb"));
+    Audio {
+        amb: amb.keys().take(32).map(|k| (k.clone(), In(amb).n_in(k, 0.0, 0.0, 1.0))).collect::<IndexMap<_, _>>(),
+        music: audio.get("music").is_object().then(|| Music {
+            asset: music.s("asset", 200),
+            name: music.s("name", 200),
+            vol: music.n_in("vol", 0.7, 0.0, 1.0),
+            looped: music.b("loop", true),
+            at: music.n("at", 0.0),
+            on: music.b("on", false),
+        }),
+    }
+}
+
 /// Liest einen Zustand typsicher ein, ohne Szenen zu ergänzen oder Verbindungen zu verwerfen
 /// (für Änderungen der GM auf der JSON-Ebene).
 pub(crate) fn read_state(v: &Value) -> Campaign {
     let s = In::of(v);
-    let (story, combat, audio, settings) = (In::of(s.get("story")), In::of(s.get("combat")), In::of(s.get("audio")), In::of(s.get("settings")));
+    let (story, combat, settings) = (In::of(s.get("story")), In::of(s.get("combat")), In::of(s.get("settings")));
     let mut log = coll(s.get("log"), fix_entry);
     trim_log(&mut log);
-    let music = In::of(audio.get("music"));
     Campaign {
         v: VERSION,
         id: s.s("id", 100),
@@ -426,7 +525,8 @@ pub(crate) fn read_state(v: &Value) -> Campaign {
             locked: settings.b("locked", false),
             gm_rolls_hidden: settings.b("gmRollsHidden", false),
             npc_chat: settings.b("npcChat", true),
-            extra: settings.extra("createChars draw doors locked gmRollsHidden npcChat"),
+            free_sheets: settings.b("freeSheets", false),
+            extra: settings.extra("createChars draw doors locked gmRollsHidden npcChat freeSheets"),
         },
         system: fix_system(s.get("system")),
         players: coll(s.get("players"), |id, v| {
@@ -442,6 +542,7 @@ pub(crate) fn read_state(v: &Value) -> Campaign {
             }
         }),
         chars: coll(s.get("chars"), fix_char),
+        world: crate::world::fix(s.get("world"), &coll(s.get("scenes"), fix_scene)),
         scenes: coll(s.get("scenes"), fix_scene),
         scene: s.s("scene", 100),
         story: Story {
@@ -489,24 +590,38 @@ pub(crate) fn read_state(v: &Value) -> Campaign {
                     char: e.s("char", 100),
                     token: e.s("token", 100),
                     hidden: e.b("hidden", false),
+                    actions: e.n_in("actions", 0.0, 0.0, 4.0) as u8,
+                    reaction: e.b("reaction", false),
+                    attacks: e.n_in("attacks", 0.0, 0.0, 9.0) as u8,
+                    shield: e.b("shield", false),
+                    speed: e.n_in("speed", 0.0, 0.0, 60.0) as u8,
+                    steps: e.n_in("steps", 0.0, 0.0, 600.0),
                 }
             }),
         },
-        audio: Audio {
-            amb: obj(audio.get("amb")).keys().map(|k| (k.clone(), In(obj(audio.get("amb"))).n_in(k, 0.0, 0.0, 1.0))).collect::<IndexMap<_, _>>(),
-            music: audio.get("music").is_object().then(|| Music {
-                asset: music.s("asset", 200),
-                name: music.s("name", 200),
-                vol: music.n_in("vol", 0.7, 0.0, 1.0),
-                looped: music.b("loop", true),
-                at: music.n("at", 0.0),
-                on: music.b("on", false),
-            }),
-        },
+        audio: fix_audio(s.get("audio")),
         log,
         journal: coll(s.get("journal"), |id, v| {
             let j = In::of(v);
-            JournalEntry { id: id.into(), n: j.n("n", 0.0), at: j.i("at", 0), title: j.s("title", 200), text: j.s("text", LONG), until: j.i("until", 0), shared: j.b("shared", false) }
+            JournalEntry { id: id.into(), n: j.n("n", 0.0), at: j.i("at", 0), title: j.s("title", 200), text: j.s("text", LONG), until: j.i("until", 0), shared: j.b("shared", false), by: j.s("by", 100) }
+        }),
+        quests: coll(s.get("quests"), |id, v| {
+            let q = In::of(v);
+            let state = q.s("state", 10);
+            Quest {
+                id: id.into(),
+                n: q.n("n", 0.0),
+                title: q.s("title", 200),
+                text: q.s("text", LONG),
+                reward: q.s("reward", 500),
+                gm: q.s("gm", LONG),
+                state: if matches!(state.as_str(), "done" | "failed") { state } else { "open".into() },
+                shared: q.b("shared", false),
+                steps: q.get("steps").as_array().into_iter().flatten().take(40).map(|x| {
+                    let x = In::of(x);
+                    Step { text: x.s("text", 500), done: x.b("done", false), hidden: x.b("hidden", false) }
+                }).collect(),
+            }
         }),
         vc: coll(s.get("vc"), |_, v| {
             let c = In::of(v);
@@ -517,7 +632,10 @@ pub(crate) fn read_state(v: &Value) -> Campaign {
             let b = In::of(v);
             BoardKey { id: id.into(), name: b.s("name", 80), icon: b.a("icon"), sfx: file_id(b.s("sfx", 101)), asset: file_id(b.s("asset", 101)), vol: b.n_in("vol", 1.0, 0.0, 1.0), n: b.n("n", 0.0) }
         }),
-        extra: s.extra("v id name created updated view settings system players chars scenes scene story handouts notes tables combat audio log journal vc voiceFx board"),
+        library: coll(s.get("library"), fix_item).into_iter().take(MAX_LIBRARY).collect(),
+        deals: coll(s.get("deals"), fix_deal),
+        proposals: coll(s.get("proposals"), fix_proposal),
+        extra: s.extra("v id name created updated view settings system players chars scenes scene story handouts notes tables combat audio log journal quests vc voiceFx board library deals proposals world"),
     }
 }
 

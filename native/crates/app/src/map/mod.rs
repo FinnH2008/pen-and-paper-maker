@@ -1,8 +1,12 @@
 //! Die Karte: Kamera, Werkzeuge und Bedienung (wie js/map/engine.js). Weltkoordinaten sind Zellen.
 mod draw;
+pub mod exits;
+pub mod effects;
 pub mod layers;
 mod menu;
+pub mod sketch;
 pub use draw::health;
+pub use menu::Request;
 
 use crate::art::Art;
 use crate::terrain::{rows_of, Rows, Worker};
@@ -22,17 +26,19 @@ pub enum Tool {
     Fog,
     Measure,
     Ping,
+    Draw,
 }
 
 impl Tool {
     /// (Werkzeug, Name, Symbol, Taste, nur Spielleitung)
-    pub const ALL: [(Tool, &'static str, &'static str, Key, bool); 6] = [
+    pub const ALL: [(Tool, &'static str, &'static str, Key, bool); 7] = [
         (Tool::Select, "Auswählen und ziehen (V)", "arrow-cursor", Key::V, false),
         (Tool::Pan, "Karte schieben (H)", "hand", Key::H, false),
         (Tool::Paint, "Gelände malen (B)", "paint-brush", Key::B, true),
         (Tool::Fog, "Nebel (F)", "fog", Key::F, true),
         (Tool::Measure, "Messen (M)", "measure-tape", Key::M, false),
         (Tool::Ping, "Auf eine Stelle zeigen (P)", "radar-sweep", Key::P, false),
+        (Tool::Draw, "Auf der Karte zeichnen (Z)", "pencil", Key::Z, false),
     ];
 }
 
@@ -60,6 +66,7 @@ pub struct Options {
     pub fog_shape: Shape,
     pub fog_size: u32,
     pub measure: MeasureShape,
+    pub pen: sketch::PenOptions,
 }
 
 impl Default for Options {
@@ -73,6 +80,7 @@ impl Default for Options {
             fog_shape: Shape::Brush,
             fog_size: 3,
             measure: MeasureShape::Line,
+            pen: sketch::PenOptions::default(),
         }
     }
 }
@@ -93,6 +101,8 @@ enum DragKind {
     Stroke { cells: BTreeSet<usize>, prev: Vec2 },
     Click,
     Measure,
+    Sketch { pts: Vec<Vec2> },
+    Erase { gone: BTreeSet<String> },
 }
 
 struct Drag {
@@ -118,12 +128,16 @@ struct Chunk {
     hash: u64,
     pending: Option<u64>,
     used: u64,
+    /// Geländestand, für den `hash` geprüft wurde, und das Ergebnis
+    seen: (u64, u64),
 }
 
 type ChunkKey = (u32, i32, i32);
 
 pub struct MapView {
     pub opts: Options,
+    /// wer gerade im Sprach-Chat spricht: ihre Figuren bekommen einen Ring
+    pub talking: BTreeSet<String>,
     pub selection: BTreeSet<String>,
     cam: Camera,
     scene_id: String,
@@ -131,6 +145,8 @@ pub struct MapView {
     worker: Worker,
     rows: Rows,
     rows_src: Vec<String>,
+    /// zählt jede Geländeänderung; Zwischenspeicher vergleichen nur diese Zahl
+    rows_rev: u64,
     chunks: HashMap<ChunkKey, Chunk>,
     jobs: HashMap<u64, (ChunkKey, u64)>,
     job_seq: u64,
@@ -141,12 +157,20 @@ pub struct MapView {
     drag: Option<Drag>,
     hover: Option<Vec2>,
     /// gezogene, noch nicht bestätigte Positionen
-    pending: HashMap<String, (f64, f64, Instant)>,
+    /// gezogene Figuren bis zur Antwort: Ziel, Zeit, alter Platz
+    pending: HashMap<String, (f64, f64, Instant, (f64, f64))>,
     preview: Option<(BTreeSet<usize>, Option<char>, bool, Instant)>,
     measure: Option<(Vec2, Vec2)>,
     pings: Vec<Ping>,
     /// Stelle und Figur des Rechtsklicks
     context: (Vec2, Option<String>),
+    /// Wünsche aus dem Rechtsklick-Menü, die der Tisch erfüllt
+    pub requests: Vec<Request>,
+    /// gewählter Angriff, Zauber oder Gegner: der nächste Klick führt ihn aus
+    pub aim: Option<effects::Aim>,
+    /// der Rechtsklick hat gerade das Zielen abgebrochen und öffnet kein Kontextmenü
+    swallow_menu: bool,
+    effects: effects::Effects,
     last_rect: Rect,
     started: Instant,
 }
@@ -172,6 +196,7 @@ impl MapView {
     pub fn new(ctx: &egui::Context) -> MapView {
         MapView {
             opts: Options::default(),
+            talking: BTreeSet::new(),
             selection: BTreeSet::new(),
             cam: Camera { center: Vec2::ZERO, s: 48.0 },
             scene_id: String::new(),
@@ -179,6 +204,7 @@ impl MapView {
             worker: Worker::new(ctx.clone()),
             rows: Rows::default(),
             rows_src: Vec::new(),
+            rows_rev: 0,
             chunks: HashMap::new(),
             jobs: HashMap::new(),
             job_seq: 0,
@@ -193,9 +219,18 @@ impl MapView {
             measure: None,
             pings: Vec::new(),
             context: (Vec2::ZERO, None),
+            requests: Vec::new(),
+            aim: None,
+            swallow_menu: false,
+            effects: Default::default(),
             last_rect: Rect::ZERO,
             started: Instant::now(),
         }
+    }
+
+    /// Mitte des sichtbaren Ausschnitts in Feldern.
+    pub fn view_center(&self) -> (f64, f64) {
+        (f64::from(self.cam.center.x), f64::from(self.cam.center.y))
     }
 
     pub fn fit(&mut self) {
@@ -204,6 +239,13 @@ impl MapView {
 
     pub fn ping(&mut self, x: f64, y: f64, color: &str, name: &str) {
         self.pings.push(Ping { x, y, color: crate::theme::hex(color), name: name.to_string(), at: Instant::now() });
+    }
+
+    /// Kampf- oder Zaubereffekt abspielen.
+    pub fn effect(&mut self, kind: &pnp_core::EventKind, delay: f32) {
+        if let pnp_core::EventKind::Fx { scene, element, form, color, from, to, size, hits } = kind {
+            self.effects.add(delay, scene, element, form, color, *from, *to, *size, hits);
+        }
     }
 
     pub fn focus(&mut self, x: f64, y: f64) {
@@ -225,6 +267,23 @@ impl MapView {
         (p - rect.center()) / self.cam.s + self.cam.center
     }
 
+    /// Pulsierender Ring um die Figuren derer, die gerade sprechen.
+    fn draw_talking(&self, ctx: &egui::Context, p: &egui::Painter, rect: Rect, v: &View) {
+        if self.talking.is_empty() {
+            return;
+        }
+        let beat = if crate::design::kit(ctx).reduced() { 0.5 } else { (ctx.input(|i| i.time) * 7.0).sin() as f32 * 0.5 + 0.5 };
+        for t in v.scene.tokens.values().filter(|t| t.layer != "prop") {
+            let speaks = v.state.chars.get(&t.char).is_some_and(|c| c.owners.iter().any(|(id, on)| *on && self.talking.contains(id)));
+            if speaks {
+                let c = self.to_screen(rect, vec2(t.x as f32, t.y as f32));
+                let r = t.size as f32 * self.cam.s * 0.5;
+                p.circle_stroke(c, r + 2.0 + beat * 3.0, egui::Stroke::new(3.0, crate::theme::MOSS.gamma_multiply(0.6 + 0.4 * beat)));
+            }
+        }
+        crate::design::keep_moving(ctx);
+    }
+
     fn zoom_at(&mut self, factor: f32, at: Pos2) {
         let rect = self.last_rect;
         let before = self.to_world(rect, at);
@@ -244,16 +303,19 @@ impl MapView {
             self.pending.clear();
             self.preview = None;
             self.drag = None;
+            self.aim = None;
             self.measure = None;
             self.rows_src.clear();
         }
         if self.rows_src != sc.rows || self.overview.is_none() {
             self.rows_src = sc.rows.clone();
+            self.rows_rev += 1;
             self.rows = rows_of(&sc.rows);
             self.overview = Some(ctx.load_texture("übersicht", layers::overview(&self.rows, sc.w, sc.h), egui::TextureOptions::NEAREST));
         }
         self.selection.retain(|id| sc.tokens.contains_key(id));
-        self.pending.retain(|id, p| sc.tokens.get(id).is_some_and(|t| (t.x - p.0).abs() + (t.y - p.1).abs() > 0.01) && p.2.elapsed().as_millis() < 1200);
+        // sobald sich die Figur bewegt hat (auch kürzer, etwa in eine Falle), gilt wieder ihr echter Platz
+        self.pending.retain(|id, p| sc.tokens.get(id).is_some_and(|t| (t.x - p.3.0).abs() + (t.y - p.3.1).abs() < 0.01) && p.2.elapsed().as_millis() < 1200);
     }
 
     pub fn visible(&self, v: &View, t: &Token) -> bool {
@@ -400,6 +462,8 @@ impl MapView {
         }
         self.input(ui, &resp, v, out);
         self.draw(ui, rect, art, v);
+        self.draw_talking(ui.ctx(), &ui.painter_at(rect), rect, v);
+        self.draw_sketch(&ui.painter_at(rect), rect);
         self.context_menu(&resp, art, v, out);
         resp
     }
@@ -422,6 +486,7 @@ impl MapView {
         let over = resp.contains_pointer();
         self.hover = pos.filter(|_| over).map(|p| self.to_world(rect, p));
         if escape {
+            self.aim = None;
             self.drag = None;
             self.measure = None;
         }
@@ -447,7 +512,7 @@ impl MapView {
         }
         if let (Some(mut drag), Some(p)) = (self.drag.take(), pos) {
             let w = self.to_world(rect, p);
-            if !drag.moved && (p.distance(drag.start) > 4.0 || matches!(drag.kind, DragKind::Stroke { .. } | DragKind::Measure)) {
+            if !drag.moved && (p.distance(drag.start) > 4.0 || matches!(drag.kind, DragKind::Stroke { .. } | DragKind::Measure | DragKind::Sketch { .. } | DragKind::Erase { .. })) {
                 drag.moved = true;
                 if let DragKind::Empty { token, .. } = drag.kind {
                     drag.kind = if v.gm && !token && drag.button == PointerButton::Primary { DragKind::Box } else { DragKind::Pan };
@@ -480,6 +545,8 @@ impl MapView {
                         }
                         *prev = w;
                     }
+                    DragKind::Sketch { pts } => Self::sketch_move(self.opts.pen.pen, pts, w),
+                    DragKind::Erase { gone } => self.erase(v, w, gone, out),
                     DragKind::Measure => {
                         let b = measure_point(w, alt);
                         if let Some(m) = &mut self.measure {
@@ -518,6 +585,18 @@ impl MapView {
     #[allow(clippy::too_many_arguments)]
     fn press(&mut self, v: &View, w: Vec2, p: Pos2, button: PointerButton, space: bool, alt: bool, add: bool, out: &mut Vec<Value>) {
         let mut kind = DragKind::Pan;
+        if self.aim.is_some() {
+            // Zielen: Linksklick führt aus, Rechtsklick bricht ab; Schieben bleibt möglich.
+            if button == PointerButton::Primary && !space {
+                self.aim_click(v, w, out);
+                return;
+            }
+            if button == PointerButton::Secondary {
+                self.aim = None;
+                self.swallow_menu = true;
+                return;
+            }
+        }
         if button == PointerButton::Secondary {
             let token = self.hit(v, w);
             if let Some(id) = &token {
@@ -590,6 +669,8 @@ impl MapView {
                     kind = DragKind::Measure;
                 }
                 Tool::Ping => kind = DragKind::Click,
+                Tool::Draw if v.gm || v.state.settings.draw => kind = self.sketch_press(v, w, out),
+                Tool::Draw => {}
             }
         }
         self.drag = Some(Drag { kind, button, start: p, from: w, to: w, moved: false });
@@ -623,7 +704,7 @@ impl MapView {
                         continue;
                     }
                     moves.insert(id.clone(), json!([q.0, q.1]));
-                    self.pending.insert(id.clone(), (q.0, q.1, Instant::now()));
+                    self.pending.insert(id.clone(), (q.0, q.1, Instant::now(), (*x, *y)));
                 }
                 if moves.len() == 1 && (items.len() == 1 || !v.gm) {
                     if let Some((id, p)) = moves.iter().next() {
@@ -641,6 +722,7 @@ impl MapView {
                 self.selection = picked;
             }
             DragKind::Stroke { cells, .. } => self.commit(sc, cells, out),
+            DragKind::Sketch { pts } => self.sketch_release(v, pts, out),
             DragKind::Area => {
                 let mut cells = BTreeSet::new();
                 let (a, b) = (cell_of(drag.from.min(w)), cell_of(drag.from.max(w)));

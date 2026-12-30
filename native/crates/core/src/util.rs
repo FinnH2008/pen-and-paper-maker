@@ -148,6 +148,10 @@ pub fn is_art(a: &str) -> bool {
     if let Some(rest) = a.strip_prefix("ui:portraits/").or_else(|| a.strip_prefix("ui:props/")) {
         return (1..=60).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
     }
+    // gemalter Avatar: gepackte Einstellungen, jeder Rechner zeichnet ihn selbst
+    if let Some(rest) = a.strip_prefix("av:") {
+        return (1..=1500).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    }
     ["gi:", "em:", "up:"].iter().any(|p| {
         a.strip_prefix(p).is_some_and(|r| (1..=120).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)))
     })

@@ -51,6 +51,13 @@ fn main() {
     list.push_str(&format!("/// art-Kennung → gemaltes Kartenobjekt\npub static PROP_MAP: &str = {map:?};\n"));
     fs::write(out.join("ui_art.rs"), list).unwrap();
 
+    // Ohne Grafiktreiber fehlt vulkan-1.dll: erst beim ersten Zugriff laden, sonst startet die exe nicht
+    let msvc = env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|e| e == "msvc");
+    if msvc && env::var_os("CARGO_FEATURE_KI").is_some() {
+        println!("cargo:rustc-link-arg=/DELAYLOAD:vulkan-1.dll");
+        println!("cargo:rustc-link-arg=delayimp.lib");
+    }
+
     // Symbol der exe
     println!("cargo:rerun-if-changed=assets/app.rc");
     println!("cargo:rerun-if-changed=assets/app.ico");

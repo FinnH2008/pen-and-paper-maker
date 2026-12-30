@@ -4,8 +4,23 @@
 //! KI-Felder der Figur und, in [`PublicContext`], was ein Fremder am Tisch sieht. Die Eingaben sind eigene
 //! schlichte Strukturen; der Aufrufer füllt sie aus seinem Spielstand.
 
+mod adventure;
+mod create;
+mod lines;
+mod memory;
 mod parse;
+mod scene;
+pub use adventure::{
+    node_messages, outline_messages, parse_node, parse_outline, write_adventure, Adventure, AdventureRequest, CheckDraft,
+    ChoiceDraft, HandoutDraft, NodeDraft, Plan, MAX_NODES, MIN_NODES,
+};
+pub use create::{create_npc_messages, parse_npc_creation, pick_voice, NpcCreation, VoiceChoice, VOICE_FILTERS};
+pub use memory::{remembering_messages, Line, NpcMemory, NpcProfile, Said, Thread};
 pub use parse::{json_objects, parse_ensemble, parse_story, NpcDraft, StoryDraft};
+pub use scene::{
+    parse_scene_beings, parse_scene_place, scene_being_messages, scene_place_messages, write_scene, ChestSpec, ItemSpec,
+    MerchantSpec, MonsterSpec, ObjectSpec, SceneSpec,
+};
 
 use crate::chat::{Message, Role};
 use regex::Regex;

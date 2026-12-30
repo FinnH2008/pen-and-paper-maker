@@ -52,6 +52,27 @@ struct Music {
     gain: Smooth,
 }
 
+/// Zeitkonstante beim Überblenden der Musik (s).
+const FADE: f32 = 0.6;
+
+impl Music {
+    fn add(&mut self, out: &mut [[f32; 2]]) {
+        for o in out {
+            if self.pos >= self.clip.len() as f64 {
+                if !self.looped {
+                    self.done = true;
+                    break;
+                }
+                self.pos -= self.clip.len() as f64;
+            }
+            let g = self.gain.tick();
+            let s = self.clip.at(self.pos);
+            *o = [o[0] + s[0] * g, o[1] + s[1] * g];
+            self.pos += self.clip.step();
+        }
+    }
+}
+
 struct Speech {
     data: Vec<f32>,
     pos: usize,
@@ -126,6 +147,8 @@ pub(crate) struct Mixer {
     ambiences: HashMap<String, Ambience>,
     shots: Vec<Shot>,
     music: Option<Music>,
+    /// Stücke, die gerade ausgeblendet werden, mit Restzeit
+    leaving: Vec<(Music, usize)>,
     queue: VecDeque<(Vec<f32>, VoiceChain)>,
     speech: Option<Speech>,
     tails: Vec<(VoiceChain, usize)>,
@@ -133,6 +156,9 @@ pub(crate) struct Mixer {
     pub effects: HashMap<String, String>,
     pub volumes: HashMap<String, f32>,
     pub deafened: bool,
+    /// Erzählerstimme (Aufnahme) mit Abspielstelle; dämpft solange Atmosphäre und Musik
+    narration: Option<(Arc<Clip>, f64)>,
+    duck: Smooth,
     limiter: Limiter,
     pub level: f32,
 }
@@ -152,6 +178,7 @@ impl Mixer {
             ambiences: HashMap::new(),
             shots: Vec::new(),
             music: None,
+            leaving: Vec::new(),
             queue: VecDeque::new(),
             speech: None,
             tails: Vec::new(),
@@ -159,6 +186,8 @@ impl Mixer {
             effects: HashMap::new(),
             volumes: HashMap::new(),
             deafened: false,
+            narration: None,
+            duck: Smooth::new(1.0, 0.25),
             limiter: Limiter::new(-8.0, 6.0, 14.0, 0.25),
             level: 0.0,
         }
@@ -229,7 +258,8 @@ impl Mixer {
     pub fn set_music(&mut self, id: &str, clip: Arc<Clip>, volume: f32, looped: bool, position: f64) {
         let fresh = self.music.as_ref().is_none_or(|m| m.id != id);
         if fresh {
-            let gain = Smooth::new(0.0, 0.2);
+            self.fade_out_music();
+            let gain = Smooth::new(0.0, FADE);
             self.music = Some(Music { id: id.into(), clip, pos: 0.0, looped, paused: false, done: false, gain });
         }
         let Some(m) = &mut self.music else { return };
@@ -256,7 +286,17 @@ impl Mixer {
     }
 
     pub fn stop_music(&mut self) {
-        self.music = None;
+        self.fade_out_music();
+    }
+
+    /// Das laufende Stück klingt aus, während das nächste einsetzt.
+    fn fade_out_music(&mut self) {
+        let Some(mut old) = self.music.take().filter(|m| !m.paused && !m.done) else { return };
+        old.gain.target = 0.0;
+        self.leaving.push((old, (5.0 * FADE * SR) as usize));
+        if self.leaving.len() > 3 {
+            self.leaving.remove(0);
+        }
     }
 
     pub fn music_id(&self) -> Option<&str> {
@@ -275,6 +315,16 @@ impl Mixer {
 
     pub fn speech_playing(&self) -> bool {
         self.speech.is_some() || !self.queue.is_empty()
+    }
+
+    pub fn narrate(&mut self, clip: Option<Arc<Clip>>) {
+        self.duck.target = if clip.is_some() { 0.35 } else { 1.0 };
+        self.narration = clip.map(|c| (c, 0.0));
+    }
+
+    /// (gespielte, gesamte Sekunden) der laufenden Erzählung.
+    pub fn narration(&self) -> Option<(f64, f64)> {
+        self.narration.as_ref().map(|(c, pos)| (pos / c.rate() as f64, c.seconds()))
     }
 
     pub fn receive(&mut self, pid: &str, packet: &[u8]) {
@@ -370,20 +420,13 @@ impl Mixer {
         });
 
         if let Some(m) = self.music.as_mut().filter(|m| !m.paused && !m.done) {
-            for o in &mut music[..n] {
-                if m.pos >= m.clip.len() as f64 {
-                    if !m.looped {
-                        m.done = true;
-                        break;
-                    }
-                    m.pos -= m.clip.len() as f64;
-                }
-                let g = m.gain.tick();
-                let s = m.clip.at(m.pos);
-                *o = [s[0] * g, s[1] * g];
-                m.pos += m.clip.step();
-            }
+            m.add(&mut music[..n]);
         }
+        self.leaving.retain_mut(|(m, left)| {
+            m.add(&mut music[..n]);
+            *left = left.saturating_sub(n);
+            *left > 0 && !m.done
+        });
 
         for s in &mut speech[..n] {
             if self.speech.is_none() {
@@ -408,12 +451,24 @@ impl Mixer {
             *left > 0
         });
 
+        let mut told = [[0.0f32; 2]; BLOCK];
+        if let Some((clip, pos)) = &mut self.narration {
+            for s in &mut told[..n] {
+                *s = clip.at(*pos);
+                *pos += clip.step();
+            }
+            if *pos >= clip.len() as f64 {
+                self.narrate(None);
+            }
+        }
+
         let mut peak_sum = 0.0;
         for (i, frame) in out.iter_mut().enumerate() {
             let [master, a, e, m, voice] = std::array::from_fn(|b| self.volume[b].tick());
+            let duck = self.duck.tick();
             let mut mix = [0.0f32; 2];
             for c in 0..2 {
-                mix[c] = (amb[i][c] * a + sfx[i][c] * e + music[i][c] * m + speech[i]) * master;
+                mix[c] = ((amb[i][c] * a + music[i][c] * m) * duck + sfx[i][c] * e + speech[i] + told[i][c] * voice) * master;
             }
             let g = self.limiter.gain(mix[0].abs().max(mix[1].abs()));
             let mut chat = 0.0;

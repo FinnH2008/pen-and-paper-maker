@@ -1,0 +1,12 @@
+[package]
+name = "pnp-avatar"
+version.workspace = true
+edition.workspace = true
+description = "Per Code gezeichnete 2D-Charakteravatare (Papierpuppe) mit gemalter Anmutung"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+tiny-skia = "0.12.0"
+
+[dev-dependencies]
+serde_json = "1"

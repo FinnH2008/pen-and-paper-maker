@@ -70,6 +70,7 @@ impl MapView {
         self.draw_light(&ctx, &p, world, sc, &tokens);
         self.draw_shapes(&p, rect, sc);
         self.draw_fog(&ctx, &p, world, sc, v.gm);
+        self.draw_exits(&p, rect, art, v);
         for t in &tokens {
             self.draw_decor(&p, rect, art, v, t);
         }
@@ -78,6 +79,7 @@ impl MapView {
         let rail = corner * 0.15;
         p.add(kit.window.shape(world.expand(rail), corner, Color32::WHITE));
         self.draw_overlay(&ctx, &p, rect, art, v, &tokens);
+        self.draw_combat(&ctx, &p, rect, v);
     }
 
     fn draw_terrain(&mut self, ctx: &egui::Context, p: &Painter, rect: Rect, world: Rect, sc: &Scene) {
@@ -100,15 +102,18 @@ impl MapView {
         let (cw, ch) = ((sc.w as i32 + N - 1) / N, (sc.h as i32 + N - 1) / N);
         for cy in (a.y as i32 / N).max(0)..=(b.y as i32 / N).min(ch - 1) {
             for cx in (a.x as i32 / N).max(0)..=(b.x as i32 / N).min(cw - 1) {
-                // Inhalt samt Umfeld (verschneites Dickicht wirkt 5 Zellen weit)
-                let area: Vec<&[char]> = self.rows[(cy * N - 5).max(0) as usize..((cy + 1) * N + 5).min(self.rows.len() as i32).max(0) as usize]
-                    .iter()
-                    .map(|r| &r[(cx * N - 5).max(0) as usize..(((cx + 1) * N + 5).max(0) as usize).min(r.len())])
-                    .collect();
-                let hash = hash_of((&area, sc.w, sc.h));
                 let key = (res, cx, cy);
                 let chunk = self.chunks.entry(key).or_default();
                 chunk.used = self.frame;
+                if chunk.seen.0 != self.rows_rev {
+                    // Inhalt samt Umfeld (verschneites Dickicht wirkt 5 Zellen weit)
+                    let area: Vec<&[char]> = self.rows[(cy * N - 5).max(0) as usize..((cy + 1) * N + 5).min(self.rows.len() as i32).max(0) as usize]
+                        .iter()
+                        .map(|r| &r[(cx * N - 5).max(0) as usize..(((cx + 1) * N + 5).max(0) as usize).min(r.len())])
+                        .collect();
+                    chunk.seen = (self.rows_rev, hash_of((&area, sc.w, sc.h)));
+                }
+                let hash = chunk.seen.1;
                 let (w, h) = ((sc.w as i32 - cx * N).min(N), (sc.h as i32 - cy * N).min(N));
                 if (chunk.tex.is_none() || chunk.hash != hash) && chunk.pending != Some(hash) {
                     chunk.pending = Some(hash);
@@ -180,7 +185,7 @@ impl MapView {
         let key = hash_of((
             &sc.tint,
             &sc.id,
-            &self.rows_src,
+            self.rows_rev,
             lit.iter().map(|(t, pos)| (pos.0.to_bits(), pos.1.to_bits(), t.light.to_bits(), &t.color)).collect::<Vec<_>>(),
         ));
         if self.light.as_ref().is_none_or(|l| l.0 != key) {
@@ -223,9 +228,15 @@ impl MapView {
                     p.text(first, Align2::CENTER_CENTER, &d.text, bold(size), color);
                 }
                 ("rect", Some(&b)) => {
+                    if super::sketch::filled(d) {
+                        p.rect_filled(Rect::from_two_pos(first, b), 0, color.gamma_multiply(0.4));
+                    }
                     p.rect_stroke(Rect::from_two_pos(first, b), 0, stroke, StrokeKind::Middle);
                 }
                 ("circle", Some(&b)) => {
+                    if super::sketch::filled(d) {
+                        p.circle_filled(first, first.distance(b), color.gamma_multiply(0.4));
+                    }
                     p.circle_stroke(first, first.distance(b), stroke);
                 }
                 _ => {
@@ -236,7 +247,7 @@ impl MapView {
     }
 
     fn draw_fog(&mut self, ctx: &egui::Context, p: &Painter, world: Rect, sc: &Scene, gm: bool) {
-        let key = hash_of((&sc.id, &sc.fog.mode, &sc.fog.rows, gm, if gm { None } else { Some(&self.rows_src) }));
+        let key = hash_of((&sc.id, &sc.fog.mode, &sc.fog.rows, gm, self.rows_rev));
         if self.fog.as_ref().is_none_or(|f| f.0 != key) {
             self.fog = Some((key, layers::fog_mask(sc, &self.rows, gm).map(|i| ctx.load_texture("nebel", i, TextureOptions::LINEAR))));
         }
@@ -291,7 +302,8 @@ impl MapView {
             let n = conds.len().min(8);
             let step = (std::f32::consts::TAU / n as f32).min(br * 2.05 / r);
             for (i, id) in conds.iter().take(8).enumerate() {
-                let def = v.state.system.conditions.iter().find(|c| &c.id == *id);
+                // Regelwerke ohne die Kampfzustände leihen sich Farbe und Symbol aus dem Kampf-Katalog
+                let def = v.state.system.conditions.iter().find(|c| &c.id == *id).or_else(|| crate::fight::condition(id));
                 let a = -std::f32::consts::FRAC_PI_2 + (i as f32 - (n as f32 - 1.0) / 2.0) * step;
                 let at = c + Vec2::angled(a) * r * 1.02;
                 p.circle(at, br, def.map_or(Color32::from_rgb(0xb0, 0x5a, 0xd0), |d| theme::hex(&d.color)), Stroke::new(br * 0.22, Color32::from_black_alpha(235)));
@@ -306,7 +318,7 @@ impl MapView {
     }
 
     fn draw_weather(&self, ctx: &egui::Context, p: &Painter, rect: Rect, weather: &str) {
-        if weather == "none" || weather.is_empty() {
+        if weather == "none" || weather.is_empty() || !crate::design::kit(ctx).effects() {
             return;
         }
         let t = if crate::design::kit(ctx).reduced() { 3.0 } else { self.started.elapsed().as_secs_f32() };
@@ -354,9 +366,7 @@ impl MapView {
             }
             _ => return,
         }
-        if !crate::design::kit(ctx).reduced() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(33));
-        }
+        crate::design::keep_moving(ctx);
     }
 
     fn draw_overlay(&mut self, ctx: &egui::Context, p: &Painter, rect: Rect, art: &mut Art, v: &View, tokens: &[&Token]) {

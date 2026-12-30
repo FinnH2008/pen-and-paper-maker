@@ -91,6 +91,17 @@ pub enum EventKind {
     Sound { asset: String, vol: f64 },
     SoundStop,
     Npc { char: String, from: String, n: i64 },
+    /// Kampf- und Zaubereffekt auf der Karte; Punkte in Feldern, `size` = Radius bzw. Länge
+    Fx { scene: String, element: String, form: String, color: String, from: [f64; 2], to: [f64; 2], size: f64, hits: Vec<FxHit> },
+}
+
+/// Getroffene Stelle mit schwebendem Text; `kind`: "dmg" | "heal" | "miss" | "cond"
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FxHit {
+    pub x: f64,
+    pub y: f64,
+    pub text: String,
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -172,7 +183,16 @@ pub enum Action {
     #[serde(rename = "npc.memory")]
     NpcMemory { char: String, memory: String },
     #[serde(rename = "voice.fx")]
-    VoiceFx { id: String, effect: String },
+    VoiceFx {
+        id: String,
+        effect: String,
+        /// Dauer in Sekunden, 0 = bis aufgehoben
+        #[serde(default)]
+        secs: u32,
+    },
+    /// verdict: "ok" | "changed" (dann mit `item`) | "no"
+    #[serde(rename = "prop.decide")]
+    PropDecide { id: String, verdict: String, #[serde(default)] item: Option<Value>, #[serde(default)] comment: String },
     // ── alle (Spieler mit Prüfung) ──
     #[serde(rename = "chat")]
     Chat {
@@ -234,13 +254,46 @@ pub enum Action {
     VoiceSet { peer: String, #[serde(default)] muted: bool },
     #[serde(rename = "voice.leave")]
     VoiceLeave,
+    #[serde(rename = "loot.open")]
+    LootOpen { scene: String, id: String },
+    #[serde(rename = "loot.close")]
+    LootClose { scene: String, id: String },
+    #[serde(rename = "prop.submit")]
+    PropSubmit { char: String, item: Value, #[serde(default)] note: String },
+    #[serde(rename = "prop.withdraw")]
+    PropWithdraw { id: String },
+    #[serde(rename = "item.give")]
+    ItemGive { from: String, to: String, item: String, #[serde(default)] qty: Option<f64> },
+    #[serde(rename = "item.drop")]
+    ItemDrop { scene: String, char: String, item: String, #[serde(default)] qty: Option<f64> },
+    #[serde(rename = "item.use")]
+    ItemUse { char: String, item: String, #[serde(default, skip_serializing_if = "Option::is_none")] on: Option<String> },
+    /// eigene Zeichnung (`up:`-Bild) als Gegenstand auf die Karte
+    #[serde(rename = "sketch.place")]
+    SketchPlace { scene: String, art: String, x: f64, y: f64, #[serde(default)] size: Option<f64>, #[serde(default)] name: String },
+    #[serde(rename = "sketch.del")]
+    SketchDel { scene: String, id: String },
+    /// Gegenstand aus einer offenen Kiste in den Bogen einer Figur; ohne `qty` den ganzen Stapel.
+    /// durch einen Ausgang reisen; `tokens` nur für die Spielleitung, ohne = alle Helden der Karte
+    /// Logbuch: neuer Eintrag (ohne `id`) oder eigenen ändern; die Spielleitung darf jeden
+    #[serde(rename = "journal.write")]
+    JournalWrite { #[serde(default)] id: Option<String>, title: String, text: String },
+    #[serde(rename = "journal.remove")]
+    JournalRemove { id: String },
+    #[serde(rename = "exit.use")]
+    ExitUse { exit: String, #[serde(default)] tokens: Option<Vec<String>> },
+    #[serde(rename = "loot.take")]
+    LootTake { scene: String, id: String, item: String, char: String, #[serde(default)] qty: Option<f64> },
 }
+
+/// So viele Logbuch-Einträge darf eine Person höchstens haben.
+const JOURNAL_PER_PLAYER: usize = 100;
 
 const GM_ONLY: &str = "set del merge batch scene.activate story.goto story.choose story.show combat.start combat.next combat.prev combat.end \
 combat.add combat.del combat.set sfx board.play board.stop focus player.kick table.roll terrain.paint fog.paint fog.all tokens.move tokens.del \
-handout.show log.clear npc.reply npc.memory voice.fx";
+handout.show log.clear npc.reply npc.memory voice.fx prop.decide";
 const FOR_ALL: &str = "chat roll token.move char.create char.set char.del char.claim char.release token.place ping door draw.add draw.del vote \
-init.roll turn.end player.set npc.say voice.set voice.leave";
+init.roll turn.end player.set npc.say voice.set voice.leave loot.open loot.close loot.take prop.submit prop.withdraw item.give item.drop item.use sketch.place sketch.del exit.use journal.write journal.remove";
 
 impl Action {
     pub fn is_gm_only(&self) -> bool {
@@ -249,7 +302,9 @@ impl Action {
             self,
             Chat { .. } | Roll { .. } | TokenMove { .. } | CharCreate { .. } | CharSet { .. } | CharDel { .. } | CharClaim { .. } | CharRelease { .. }
                 | TokenPlace { .. } | Ping { .. } | Door { .. } | DrawAdd { .. } | DrawDel { .. } | Vote { .. } | InitRoll { .. } | TurnEnd
-                | PlayerSet { .. } | NpcSay { .. } | VoiceSet { .. } | VoiceLeave
+                | PlayerSet { .. } | NpcSay { .. } | VoiceSet { .. } | VoiceLeave | LootOpen { .. } | LootClose { .. } | LootTake { .. }
+                | PropSubmit { .. } | PropWithdraw { .. } | ItemGive { .. } | ItemDrop { .. } | ItemUse { .. } | SketchPlace { .. } | SketchDel { .. } | ExitUse { .. }
+                | JournalWrite { .. } | JournalRemove { .. }
         )
     }
 }
@@ -578,7 +633,9 @@ fn item_input(iid: &str, v: Option<&Value>, prev: Option<&Item>) -> R<Value> {
     let mut it = serde_json::to_value(prev.cloned().unwrap_or_default()).map_err(|e| e.to_string())?;
     it["id"] = iid.into();
     let input = object(v)?;
-    for k in ITEM_KEYS {
+    // bestätigte Gegenstände (mit Eigenschaften): nur die Menge
+    let fixed = prev.is_some_and(|p| p.props.is_some());
+    for k in ITEM_KEYS.into_iter().filter(|k| !fixed || *k == "qty") {
         if let Some(x) = input.get(k) {
             it[k] = item_prop(k, Some(x))?;
         }
@@ -602,6 +659,10 @@ fn player_edit(s: &Campaign, ch: &Char, path: &[String], v: Option<&Value>) -> R
         ["art"] => (same(), Some(image(v)?.into())),
         ["color"] => (same(), Some(color(v)?.into())),
         ["desc"] => (same(), Some(text(v, TEXT_MAX)?.into())),
+        ["sheet"] => match v.and_then(Value::as_str) {
+            Some(t) if t.len() <= SHEET_MAX => (same(), Some(t.into())),
+            _ => return fail("Der Charakterbogen ist zu groß."),
+        },
         ["values"] => {
             let mut out = serde_json::Map::new();
             for (fid, val) in object(v)? {
@@ -643,7 +704,12 @@ fn player_edit(s: &Campaign, ch: &Char, path: &[String], v: Option<&Value>) -> R
             }
             (same(), Some(item_input(key, v, prev)?))
         }
-        ["items", key, prop] if ch.items.contains_key(*key) && ITEM_KEYS.contains(prop) => (same(), Some(item_prop(prop, v)?)),
+        ["items", key, prop] if ch.items.contains_key(*key) && ITEM_KEYS.contains(prop) => {
+            if *prop != "qty" && ch.items.get(*key).is_some_and(|i| i.props.is_some()) {
+                return fail("Diesen Gegenstand hat die Spielleitung bestätigt.");
+            }
+            (same(), Some(item_prop(prop, v)?))
+        }
         _ => return fail("Diesen Wert kannst du nicht ändern."),
     })
 }
@@ -702,6 +768,29 @@ fn move_token(scene: &mut Scene, tid: &str, x: f64, y: f64) {
     if let Some(t) = scene.tokens.get_mut(tid) {
         (t.x, t.y) = (x.clamp(0.0, w), y.clamp(0.0, h));
     }
+}
+
+/// Bewegung eines Mitspielers im Kampf: nur im eigenen Zug und nur so weit, wie die Aktionen reichen.
+/// Liefert den Kampfeintrag samt neuem Stand (Aktionen, bezahlte Felder), falls es etwas zu verbuchen gibt.
+fn walk_cost(cb: &Combat, t: &Token, to: (f64, f64)) -> R<Option<(String, u8, f64)>> {
+    let mine = |e: &&Combatant| e.token == t.id || (e.token.is_empty() && e.char == t.char);
+    let Some(e) = cb.list.values().find(mine) else { return Ok(None) };
+    if cb.turn != e.id {
+        return fail("Im Kampf bewegst du dich, wenn du am Zug bist.");
+    }
+    if e.speed == 0 {
+        return Ok(None);
+    }
+    // Diagonalen zählen anderthalb; das halbe Feld Spielraum fängt das Einrasten ab
+    let (dx, dy) = ((to.0 - t.x).abs(), (to.1 - t.y).abs());
+    let way = dx.max(dy) + dx.min(dy) / 2.0;
+    let speed = f64::from(e.speed);
+    let need = ((way - e.steps - 0.5) / speed).ceil().max(0.0);
+    if need > f64::from(e.actions) {
+        let left = (e.steps + f64::from(e.actions) * speed).floor();
+        return fail(&format!("Zu weit – in diesem Zug kommst du noch {left} Felder."));
+    }
+    Ok(Some((e.id.clone(), e.actions - need as u8, (e.steps + need * speed - way).max(0.0))))
 }
 
 /// Setzt für eine Liste [x,y,x,y,…] das Zeichen ch.
@@ -767,7 +856,7 @@ fn add_combatant(s: &mut Campaign, c: &mut Ctx, token: Option<&Token>, cid: &str
     // Spielerfiguren würfeln selbst
     let init = (!pc).then(|| roll_init(s, c, cid).map_or(0.0, |r| r.total));
     let id = uid("k", 10);
-    let entry = Combatant { id: id.clone(), name, init, art, color, char, token: token.map(|t| t.id.clone()).unwrap_or_default(), hidden: token.is_some_and(|t| t.hidden) };
+    let entry = Combatant { id: id.clone(), name, init, art, color, char, token: token.map(|t| t.id.clone()).unwrap_or_default(), hidden: token.is_some_and(|t| t.hidden), ..Combatant::default() };
     s.combat.list.insert(id, entry);
 }
 
@@ -830,6 +919,87 @@ fn edit_json(s: &mut Campaign, f: impl FnOnce(&mut Value) -> R) -> R {
     *s = read_state(&v);
     Ok(())
 }
+
+// ───────────── Kisten ─────────────
+
+/// Die Kiste, falls der Handelnde an sie herankommt. Spieler brauchen eine eigene Figur (`char`: genau diese) daneben.
+fn chest<'s>(s: &'s Campaign, c: &Ctx, scene: &str, id: &str, char: Option<&str>) -> R<&'s Loot> {
+    let sc = c.scene_for(s, scene)?;
+    let Some((t, loot)) = sc.tokens.get(id).filter(|t| c.gm() || !t.hidden).and_then(|t| Some((t, t.loot.as_ref()?))) else {
+        return fail("Hier gibt es nichts zu öffnen.");
+    };
+    if !c.gm() {
+        let reach = |o: &Token| DOOR_REACH + (t.size.max(1.0) - 1.0) / 2.0 + (o.size.max(1.0) - 1.0) / 2.0 + 1e-9;
+        let near = sc.tokens.values().any(|o| {
+            !o.char.is_empty() && char.is_none_or(|x| o.char == x) && can_control(s, c.actor, &o.char) && hypot(o.x - t.x, o.y - t.y) <= reach(o)
+        });
+        if !near {
+            return fail("Du stehst zu weit weg.");
+        }
+    }
+    Ok(loot)
+}
+
+fn take_loot(s: &mut Campaign, c: &mut Ctx, scene: &str, id: &str, item: &str, char: &str, qty: Option<f64>) -> R<()> {
+    let mut ch = c.my_char(s, char)?.clone();
+    let had = ch.clone();
+    let loot = chest(s, c, scene, id, Some(char))?;
+    if loot.state != "open" {
+        return fail("Erst öffnen.");
+    }
+    let Some(found) = loot.items.get(item).cloned() else { return fail("Das hat schon jemand genommen.") };
+    let want = match qty {
+        Some(q) => finite(q)?,
+        None => found.qty,
+    };
+    if want <= 0.0 && found.qty > 0.0 {
+        return fail("Die Menge muss größer als null sein.");
+    }
+    let amount = want.min(found.qty);
+    // gleiche Sachen liegen im Bogen auf einem Stapel
+    let same = ch.items.values_mut().find(|i| same_item(i, &found));
+    match same {
+        Some(i) => i.qty = (i.qty + amount).min(BIG),
+        None => {
+            if ch.items.len() >= MAX_ITEMS {
+                return fail("Dein Inventar ist voll.");
+            }
+            let key = if ch.items.contains_key(item) || !safe_key(item) { uid("i", 10) } else { item.to_string() };
+            ch.items.insert(key.clone(), Item { id: key, qty: amount, ..found.clone() });
+        }
+    }
+    if !c.gm() {
+        crate::carry::check(s, char, &had, &ch)?;
+    }
+    let from = scene_mut(s, scene)?.tokens.get_mut(id).ok_or("Hier gibt es nichts zu öffnen.")?;
+    let title = if from.name.is_empty() { "der Kiste".to_string() } else { from.name.clone() };
+    if let Some(l) = from.loot.as_mut() {
+        if amount < found.qty {
+            if let Some(i) = l.items.get_mut(item) {
+                i.qty -= amount;
+            }
+        } else {
+            l.items.shift_remove(item);
+        }
+    }
+    // ein leer geräumter Beutel verschwindet
+    if from.extra.get("bag").is_some() && from.loot.as_ref().is_some_and(|l| l.items.is_empty()) {
+        scene_mut(s, scene)?.tokens.shift_remove(id);
+    }
+    let count = if amount == 1.0 { String::new() } else { format!("{}× ", fmt_num(amount)) };
+    let text = format!("{} nimmt {count}{} aus: {title}.", ch.name, found.name);
+    s.chars.insert(char.to_string(), ch);
+    add_log(s, LogEntry { kind: "sys".into(), text, ..LogEntry::default() }, c.env.now);
+    Ok(())
+}
+
+#[path = "things.rs"]
+mod things;
+pub use things::{put, refund_action, spend_action, take, together};
+use things::same_item;
+
+#[path = "travel.rs"]
+mod travel;
 
 // ───────────── Ausführen ─────────────
 
@@ -1014,15 +1184,16 @@ fn run(s: &mut Campaign, a: &Action, c: &mut Ctx) -> R {
             }
             s.story.votes.shift_remove(id);
             s.vc.shift_remove(id);
-            s.voice_fx.shift_remove(id);
+            crate::state::set_voice_fx(s, id, "", 0, 0);
             for ch in s.chars.values_mut() {
                 ch.owners.shift_remove(id);
             }
         }
         A::TableRoll { id, hidden } => {
-            let Some(t) = s.tables.get(id) else { return fail("Diese Tabelle gibt es nicht.") };
+            let all = crate::tables::with_builtin(&s.tables);
+            let Some(t) = all.get(id) else { return fail("Diese Tabelle gibt es nicht.") };
             let name = t.name.clone();
-            let result = cut(&roll_table(&s.tables, id, &mut *c.env.rng), TEXT_MAX);
+            let result = cut(&roll_table(&all, id, &mut *c.env.rng), TEXT_MAX);
             c.result = Some(result.clone().into());
             add_log(s, LogEntry { kind: "table".into(), name, text: result, hidden: *hidden, ..LogEntry::default() }, c.env.now);
         }
@@ -1098,17 +1269,14 @@ fn run(s: &mut Campaign, a: &Action, c: &mut Ctx) -> R {
             let Some(ai) = s.chars.get_mut(char).and_then(|c| c.ai.as_mut()) else { return fail("Diese Figur hat kein Gedächtnis.") };
             ai.memory = cut(memory, TEXT_MAX);
         }
-        A::VoiceFx { id, effect } => {
+        A::VoiceFx { id, effect, secs } => {
             if id != "gm" && !s.players.contains_key(id) {
                 return fail("Diese Person sitzt nicht am Tisch.");
             }
-            if effect.is_empty() {
-                s.voice_fx.shift_remove(id);
-            } else if effect.len() <= 24 && effect.bytes().all(|b| b.is_ascii_lowercase()) {
-                s.voice_fx.insert(id.clone(), effect.clone());
-            } else {
+            if effect.len() > 24 || !effect.bytes().all(|b| b.is_ascii_lowercase()) {
                 return fail("Diesen Stimmfilter gibt es nicht.");
             }
+            crate::state::set_voice_fx(s, id, effect, *secs, c.env.now);
         }
 
         A::Chat { text, to, as_char, emote } => {
@@ -1141,6 +1309,7 @@ fn run(s: &mut Campaign, a: &Action, c: &mut Ctx) -> R {
             c.result = serde_json::to_value(&res).ok();
             c.log_roll(s, who, &label, res, hidden);
         }
+        A::ExitUse { exit, tokens } => travel::travel(s, c, exit, tokens.as_deref())?,
         A::TokenMove { scene, id, x, y } => {
             let sc = c.scene_for(s, scene)?;
             let Some(t) = sc.tokens.get(id) else { return fail("Diese Figur steht nicht auf der Karte.") };
@@ -1157,6 +1326,12 @@ fn run(s: &mut Campaign, a: &Action, c: &mut Ctx) -> R {
                 }
                 if !can_walk(sc, (t.x, t.y), (x, y)) {
                     return fail("Da kommst du nicht durch.");
+                }
+                let paid = if s.combat.on { walk_cost(&s.combat, t, (x, y))? } else { None };
+                if let Some((entry, actions, steps)) = paid {
+                    if let Some(e) = s.combat.list.get_mut(&entry) {
+                        (e.actions, e.steps) = (actions, steps);
+                    }
                 }
             }
             move_token(scene_mut(s, scene)?, id, x, y);
@@ -1195,12 +1370,13 @@ fn run(s: &mut Campaign, a: &Action, c: &mut Ctx) -> R {
             } else {
                 // Besitzer, Art, GM-Notizen und KI legt nie der Spieler fest.
                 let mut ch = Char { id: id.clone(), owners: Flags::from([(c.from(), true)]), ..Char::default() };
-                for k in ["name", "art", "color", "desc", "values", "items"] {
+                for k in ["name", "art", "color", "desc", "values", "items", "sheet"] {
                     if let Some(x) = raw.get(k) {
                         let (path, value) = player_edit(s, &ch, &[k.to_string()], Some(x))?;
                         ch = edit_char(&id, &ch, &path, value)?;
                     }
                 }
+                crate::carry::check(s, &id, &Char { items: Coll::new(), ..ch.clone() }, &ch)?;
                 ch
             };
             c.result = Some(id.clone().into());
@@ -1218,8 +1394,17 @@ fn run(s: &mut Campaign, a: &Action, c: &mut Ctx) -> R {
                 edit_char(id, ch, path, value.clone())?
             } else {
                 let (path, value) = player_edit(s, ch, path, value.as_ref())?;
-                edit_char(id, ch, &path, value)?
+                let next = edit_char(id, ch, &path, value)?;
+                crate::carry::check(s, id, ch, &next)?;
+                next
             };
+            // neues Aussehen: Figuren auf den Karten, die noch das alte Bild tragen, ziehen mit
+            if next.art != ch.art {
+                let old = ch.art.clone();
+                for t in s.scenes.values_mut().flat_map(|sc| sc.tokens.values_mut()).filter(|t| t.char == *id && t.art == old) {
+                    t.art = next.art.clone();
+                }
+            }
             s.chars.insert(id.clone(), next);
         }
         A::CharDel { id, path } => {
@@ -1296,7 +1481,33 @@ fn run(s: &mut Campaign, a: &Action, c: &mut Ctx) -> R {
             let ch = if door == "open" { 'D' } else { 'O' };
             let sc = scene_mut(s, scene)?;
             sc.rows = paint_rows(&sc.rows, &[x, y], ch)?;
+            let to = if *scene == s.scene { "all" } else { "gm" };
+            c.event(to, EventKind::Sfx { id: "door".into() });
         }
+        A::LootOpen { scene, id } | A::LootClose { scene, id } => {
+            let open = matches!(a, A::LootOpen { .. });
+            let loot = chest(s, c, scene, id, None)?;
+            if !c.gm() && loot.state == "locked" {
+                return fail("Das ist verschlossen.");
+            }
+            let state = if open { "open" } else { "closed" };
+            if open && loot.state != "open" {
+                let to = if *scene == s.scene { "all" } else { "gm" };
+                c.event(to, EventKind::Sfx { id: "chest".into() });
+            }
+            if let Some(l) = scene_mut(s, scene)?.tokens.get_mut(id).and_then(|t| t.loot.as_mut()) {
+                l.state = state.into();
+            }
+        }
+        A::LootTake { scene, id, item, char, qty } => take_loot(s, c, scene, id, item, char, *qty)?,
+        A::PropSubmit { char, item, note } => things::submit(s, c, char, item, note)?,
+        A::PropWithdraw { id } => things::withdraw(s, c, id)?,
+        A::PropDecide { id, verdict, item, comment } => things::decide(s, c, id, verdict, item.as_ref(), comment)?,
+        A::ItemGive { from, to, item, qty } => things::give(s, c, from, to, item, *qty)?,
+        A::ItemDrop { scene, char, item, qty } => things::drop_item(s, c, scene, char, item, *qty)?,
+        A::ItemUse { char, item, on } => things::use_item(s, c, char, item, on.as_deref())?,
+        A::SketchPlace { scene, art, x, y, size, name } => things::sketch_place(s, c, scene, art, (*x, *y), *size, name)?,
+        A::SketchDel { scene, id } => things::sketch_del(s, c, scene, id)?,
         A::DrawAdd { scene, draw } => {
             let sc = c.scene_for(s, scene)?;
             if !c.gm() && !s.settings.draw {
@@ -1442,6 +1653,36 @@ fn run(s: &mut Campaign, a: &Action, c: &mut Ctx) -> R {
             }
             s.vc.insert(c.from(), Vc { peer: peer.clone(), muted: *muted });
         }
+        A::JournalWrite { id, title, text } => {
+            let text = body(text, "Der Eintrag ist leer.")?;
+            let title = one_line(title, 120);
+            let title = if title.is_empty() { "Notiz".to_string() } else { title };
+            let me = if c.gm() { String::new() } else { c.actor.key().to_string() };
+            match id {
+                Some(id) => {
+                    let Some(j) = s.journal.get_mut(id).filter(|j| c.gm() || j.by == me) else { return fail("Diesen Eintrag kannst du nicht ändern.") };
+                    (j.title, j.text) = (title, text);
+                }
+                None => {
+                    if !c.gm() && s.journal.values().filter(|j| j.by == me).count() >= JOURNAL_PER_PLAYER {
+                        return fail("Dein Logbuch ist voll – lösche erst alte Einträge.");
+                    }
+                    let id = uid("j", 8);
+                    let n = s.journal.values().fold(0.0f64, |m, j| m.max(j.n)) + 1.0;
+                    // Einträge von Mitspielern sehen alle; die der Spielleitung zeigt sie selbst.
+                    let shared = !c.gm();
+                    s.journal.insert(id.clone(), JournalEntry { id: id.clone(), n, at: c.env.now, title, text, until: 0, shared, by: me });
+                    c.result = Some(id.into());
+                }
+            }
+        }
+        A::JournalRemove { id } => {
+            let me = c.actor.key();
+            if !s.journal.get(id).is_some_and(|j| c.gm() || j.by == me) {
+                return fail("Diesen Eintrag kannst du nicht löschen.");
+            }
+            s.journal.shift_remove(id);
+        }
         A::VoiceLeave => {
             s.vc.shift_remove(c.actor.key());
         }
@@ -1463,6 +1704,7 @@ fn add_combatant_pending(s: &mut Campaign, cid: &str, token: Option<&Token>, ent
         token: token.map(|t| t.id.clone()).unwrap_or_default(),
         hidden: token.is_some_and(|t| t.hidden),
         init: None,
+        ..Combatant::default()
     };
     s.combat.list.insert(id.clone(), e);
     entries.push(id);
@@ -1477,6 +1719,18 @@ fn sight<'a>(s: &Campaign, scene: &'a Scene) -> Vec<(&'a str, f64, f64, f64, f64
 fn finish(prev: &Campaign, s: &mut Campaign, now: i64) {
     if !s.scenes.contains_key(&s.scene) {
         s.scene = s.scenes.keys().next().cloned().unwrap_or_default();
+    }
+    // neue Szene, neuer Klang – außer die Aktion hat ihn selbst gesetzt (Story-Knoten)
+    if prev.scene != s.scene && prev.audio == s.audio {
+        crate::sound::enter_scene(s, now);
+    }
+    // Was die Gruppe gesehen hat, bleibt im Atlas besucht.
+    if prev.scene != s.scene && !prev.scene.is_empty() && !s.scene.is_empty() {
+        for id in [&prev.scene, &s.scene] {
+            if s.scenes.contains_key(id) {
+                s.world.visited.insert(id.clone(), true);
+            }
+        }
     }
     let mut revealed = Vec::new();
     for (sid, scene) in s.scenes.iter().filter(|(_, sc)| sc.fog.mode == "auto") {

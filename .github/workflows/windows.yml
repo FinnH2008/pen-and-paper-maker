@@ -3,6 +3,7 @@ name: Windows-App
 on:
   push:
     branches: [main, "claude/**"]
+    paths: ["native/**", "assets/**", ".github/workflows/windows.yml"]
   workflow_dispatch:
 
 permissions:
@@ -12,24 +13,19 @@ concurrency:
   group: windows-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  VULKAN_VERSION: 1.4.357.0
-  # Muss zur Version von sherpa-onnx in src-tauri/Cargo.lock passen
-  SHERPA_VERSION: 2.0.4
-  SHERPA_SHA256: e20324f24f74efd6977b7b17bd21f0304e019c49f57f03fc81b40302c29a2be3
-  # Kurzer Pfad: Die Vulkan-Shader von llama.cpp sprengen sonst die 260-Zeichen-Grenze
-  CARGO_TARGET_DIR: C:\t
-
 jobs:
   build:
     runs-on: windows-latest
     timeout-minutes: 120
+    env:
+      VULKAN_VERSION: 1.4.357.0
+      # Muss zur Version von sherpa-onnx in native/Cargo.lock passen
+      SHERPA_VERSION: 2.0.4
+      SHERPA_SHA256: e20324f24f74efd6977b7b17bd21f0304e019c49f57f03fc81b40302c29a2be3
+      # Kurzer Pfad: Die Vulkan-Shader von llama.cpp sprengen sonst die 260-Zeichen-Grenze
+      CARGO_TARGET_DIR: C:\t
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
 
       - name: Rust einrichten
         run: |
@@ -38,7 +34,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri -> C:\t
+          workspaces: native -> C:\t
 
       - name: Vulkan-SDK installieren
         run: |
@@ -61,31 +57,38 @@ jobs:
           if ((Get-FileHash "$dir\$name" -Algorithm SHA256).Hash -ne $env:SHERPA_SHA256) { throw "Prüfsumme falsch" }
           Add-Content $env:GITHUB_ENV "SHERPA_ONNX_ARCHIVE_DIR=$dir"
 
-      - name: Oberfläche zusammenstellen
-        run: node tools/build-web.mjs
+      # Der Visual-Studio-Generator scheitert beim Vulkan-Teil von llama.cpp, deshalb Ninja mit MSVC-Umgebung.
+      - name: MSVC-Umgebung für Ninja
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
+            if ($_ -match '^(INCLUDE|LIB|LIBPATH|Path|WindowsSdkDir|WindowsSDKVersion|WindowsSdkBinPath|VCToolsInstallDir|VCINSTALLDIR|UCRTVersion|UniversalCRTSdkDir)=(.*)$') {
+              Add-Content $env:GITHUB_ENV "$($Matches[1])=$($Matches[2])"
+            }
+          }
+          Add-Content $env:GITHUB_ENV "CMAKE_GENERATOR=Ninja"
+          ninja --version
 
-      # Im Ordner src-tauri, damit .cargo/config.toml gilt
-      - name: App und Installer bauen
-        working-directory: src-tauri
-        run: npx --yes @tauri-apps/cli@2.13.1 build --features vulkan --ci -- --locked
+      # Im Ordner native, damit .cargo/config.toml gilt
+      - name: App bauen
+        working-directory: native
+        run: cargo build --release -p pnp-app --locked
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Pen-and-Paper-Maker-Windows
-          path: C:\t\release\bundle\nsis\*.exe
+          name: PenAndPaper-Windows
+          path: C:\t\release\PenAndPaper.exe
           if-no-files-found: error
 
-      # Merkt fehlende DLLs und Abstürze beim Start
-      - name: App startet
+      # Die Bau-Rechner haben keine Grafikkarte, deshalb darf der Startversuch scheitern.
+      - name: Startversuch
+        continue-on-error: true
         run: |
-          $app = Start-Process -PassThru "C:\t\release\pen-and-paper-maker.exe"
+          $app = Start-Process -PassThru "C:\t\release\PenAndPaper.exe"
           Start-Sleep 15
-          if ($app.HasExited) { throw "Die App hat sich sofort beendet (Code $($app.ExitCode))" }
+          if ($app.HasExited) { throw "Die App hat sich beendet (Code $($app.ExitCode))" }
           Stop-Process -Id $app.Id
 
-      # Testprogramme von Tauri-Apps bekommen kein Windows-Manifest und starten deshalb nicht überall.
-      # Der Installer ist dann trotzdem in Ordnung.
       - name: Tests
-        continue-on-error: true
-        working-directory: src-tauri
-        run: cargo test --release --features vulkan --locked
+        working-directory: native
+        run: cargo test --release --locked -p pnp-core -p pnp-rules -p pnp-avatar -p pnp-net -p pnp-audio -p pnp-app

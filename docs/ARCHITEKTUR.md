@@ -97,6 +97,7 @@ GM und Spieler (Spieler mit Prüfung): `chat {text, to?, as?, emote?}` · `roll 
 können nicht durch blockierendes Gelände) · `char.create {char}` (wenn `settings.createChars`) · `char.set {id, path, value}` (Besitzer; path beginnt mit name|art|color|desc|values|items) ·
 `char.del {id, path}` (nur unter items) · `char.claim {id}` (pc ohne Besitzer) · `char.release {id}` · `token.place {char}` (eigene Figur auf aktive Szene) · `ping {x,y}` · `door {scene,x,y}` ·
 `draw.add {scene, draw}` · `draw.del {scene, id}` (Spieler nur eigene) · `vote {choice}` · `init.roll {char}` · `turn.end` · `player.set {name?, color?}`.
+Nur native App (Kisten, `token.loot`): `loot.open {scene, id}` · `loot.close {scene, id}` · `loot.take {scene, id, item, char, qty?}` (eigene Figur daneben; nur offene Kisten geben etwas her).
 
 Zusätzlich exportiert: `resolver(state, char) → (name) => Zahl` (Feldwerte inkl. calc mit Zyklenschutz), `fieldValue(state, char, field)`,
 `canControl(state, actor, cid)`. Log hält höchstens 1500 Einträge, Texte höchstens 4000 Zeichen.
@@ -179,7 +180,7 @@ system.conditions[].voice?: effectId           // Zustand verzaubert die Stimme 
 ```
 Aktionen: `npc.say { char, text, private? }` (Spieler nur bei `settings.npcChat`, Figur `shared` und `ai.on`) → Chat-Eintrag mit `toNpc: cid` und Ereignis
 `{ to: 'gm', t: 'npc', char, from, n }`; `npc.reply { char, text, to? }` (nur GM) → Chat-Eintrag mit `as: cid` und dem Namen der Figur; `npc.memory { char, memory }` (nur GM, schreibt `ai.memory`, nicht rückgängig zu machen).
-`voice.set { peer, muted }` / `voice.leave` (jeder für sich; bei der GM Schlüssel `'gm'`), `voice.fx { id, effect }` (nur GM, `''` entfernt).
+`voice.set { peer, muted }` / `voice.leave` (jeder für sich; bei der GM Schlüssel `'gm'`), `voice.fx { id, effect, secs? }` (nur GM, `''` entfernt, `secs` befristet).
 `core/state.js` exportiert `voiceEffectFor(state, id)`: `voiceFx[id]`, sonst `voice` des ersten passenden Zustands auf einer Figur dieses Spielers in der aktiven Szene, sonst `''`.
 In `viewFor` ist `voiceFx` bereits dieser wirksame Wert für alle. Das Log hält höchstens 1500 Einträge (statt 300).
 

@@ -1,0 +1,295 @@
+//! Gedächtnis der Figuren: je Person eine verdichtete Zusammenfassung und das jüngste Gespräch im Wortlaut.
+//! Dazu der Prompt, der einen großen Kontext ausnutzt.
+//!
+//! Privatsphäre: Geflüster steht nur im Gedächtnis zu dieser Person; in `general` landet nur Öffentliches.
+//! Reihenfolge im Prompt: Unveränderliches zuerst, damit die KI den Anfang nicht jedes Mal neu rechnen muss.
+
+use super::{clean_memory, clip, input_budget, join, len, msg, public_lines, Message, PublicContext, Role};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// So viele Zeilen je Gespräch höchstens, falls nie verdichtet wird
+const MAX_LINES: usize = 600;
+const SUMMARY_CHARS: usize = 3000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NpcProfile {
+    pub name: String,
+    /// Aussehen
+    pub desc: String,
+    /// Charakter und Sprechweise
+    pub persona: String,
+    /// Lebensgeschichte
+    pub story: String,
+    pub knows: String,
+    pub goal: String,
+}
+
+/// Eine gesprochene Zeile
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Line {
+    pub who: String,
+    pub text: String,
+    /// Von der Figur selbst gesagt
+    pub own: bool,
+    /// id der Person, mit der die Figur dabei sprach
+    pub with: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Thread {
+    pub summary: String,
+    pub recent: Vec<Line>,
+}
+
+/// Ein Wortwechsel, der behalten werden soll
+#[derive(Debug, Clone, Copy)]
+pub struct Said<'a> {
+    pub player: &'a str,
+    /// Name, unter dem die Figur die Person kennt
+    pub who: &'a str,
+    pub text: &'a str,
+    pub reply: &'a str,
+    pub private: bool,
+}
+
+/// Alles, woran sich eine Figur erinnert. Schlüssel "" bei [`NpcMemory::thread`] u. a.: das Öffentliche.
+/// Zum Speichern `to_text` (kann lang werden: per `set` speichern, `npc.memory` kürzt auf 4000 Zeichen).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NpcMemory {
+    pub general: Thread,
+    pub players: BTreeMap<String, Thread>,
+}
+
+impl NpcMemory {
+    /// Liest `to_text`; alter Freitext wird zur allgemeinen Erinnerung.
+    pub fn from_text(text: &str) -> Self {
+        let text = text.trim();
+        match serde_json::from_str(text) {
+            Ok(m) => m,
+            Err(_) => NpcMemory { general: Thread { summary: text.into(), recent: Vec::new() }, ..NpcMemory::default() },
+        }
+    }
+
+    pub fn to_text(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    pub fn thread(&self, key: &str) -> Option<&Thread> {
+        if key.is_empty() {
+            Some(&self.general)
+        } else {
+            self.players.get(key)
+        }
+    }
+
+    fn thread_mut(&mut self, key: &str) -> &mut Thread {
+        if key.is_empty() {
+            &mut self.general
+        } else {
+            self.players.entry(key.into()).or_default()
+        }
+    }
+
+    pub fn remember(&mut self, npc_name: &str, said: Said) {
+        let line = |who: &str, text: &str, own| Line {
+            who: who.into(),
+            text: clip(text, 700),
+            own,
+            with: said.player.into(),
+        };
+        let pair = [line(said.who, said.text, false), line(npc_name, said.reply, true)];
+        let keys: &[&str] = if said.private { &[said.player] } else { &[said.player, ""] };
+        for key in keys {
+            let t = self.thread_mut(key);
+            t.recent.extend(pair.iter().filter(|l| !l.text.is_empty()).cloned());
+            let extra = t.recent.len().saturating_sub(MAX_LINES);
+            t.recent.drain(..extra);
+        }
+    }
+
+    /// Welches Gespräch verdichtet werden sollte (Schlüssel für `condense_messages`), passend zum Kontext.
+    pub fn due(&self, ctx: u32) -> Option<&str> {
+        let limit = (input_budget(ctx, 600) / 4).clamp(3000, 24_000);
+        let size = |t: &Thread| t.recent.iter().map(|l| len(&l.text)).sum::<usize>();
+        let all = std::iter::once(("", &self.general)).chain(self.players.iter().map(|(k, t)| (k.as_str(), t)));
+        all.filter(|(_, t)| t.recent.len() > 8 && size(t) > limit).max_by_key(|(_, t)| size(t)).map(|(k, _)| k)
+    }
+
+    /// Prompt, der die älteren Zeilen in die Zusammenfassung einarbeitet, und deren Zahl für `apply_condensed`.
+    /// Die jüngsten Zeilen bleiben im Wortlaut.
+    pub fn condense_messages(&self, key: &str, npc_name: &str) -> Option<(Vec<Message>, usize)> {
+        let t = self.thread(key)?;
+        let count = t.recent.len().saturating_sub((t.recent.len() / 4).clamp(4, 12));
+        if count == 0 {
+            return None;
+        }
+        let lines: Vec<String> = t.recent[..count].iter().map(|l| format!("{}: {}", l.who, l.text)).collect();
+        let about = if key.is_empty() {
+            "was öffentlich gesagt wurde"
+        } else {
+            "das Verhältnis zu genau dieser Person"
+        };
+        let system = format!(
+            "Du führst das Gedächtnis der Rollenspielfigur {npc_name}: {about}. Schreibe das neue Gedächtnis als knappe \
+             Stichpunkte auf Deutsch: Namen, Versprechen, Schulden, Geheimnisse, Streit und wie {npc_name} dazu steht. \
+             Wichtiges von früher bleibt erhalten. Nichts erfinden. Antworte nur mit den Stichpunkten."
+        );
+        let old = if t.summary.is_empty() { "(leer)" } else { &t.summary };
+        let user = format!("Bisheriges Gedächtnis:\n{old}\n\nNeues Gespräch:\n{}", lines.join("\n"));
+        Some((vec![msg(Role::System, system), msg(Role::User, user)], count))
+    }
+
+    /// `false`, wenn die Antwort unbrauchbar war; dann bleibt alles, wie es ist.
+    pub fn apply_condensed(&mut self, key: &str, count: usize, answer: &str) -> bool {
+        // clean_memory kürzt für das alte 900-Zeichen-Feld, hier darf es mehr sein
+        let cleaned = clip(&super::clean_text(answer), SUMMARY_CHARS);
+        if len(&clean_memory(answer)) < 10 {
+            return false;
+        }
+        let t = self.thread_mut(key);
+        t.summary = cleaned;
+        t.recent.drain(..count.min(t.recent.len()));
+        true
+    }
+
+    pub fn forget(&mut self, key: &str) {
+        if key.is_empty() {
+            self.general = Thread::default();
+        } else {
+            self.players.remove(key);
+        }
+    }
+}
+
+/// Nachrichten für die Antwort auf `said` (dessen `reply` noch leer ist). `ctx`: aus `LoadInfo`.
+pub fn remembering_messages(
+    npc: &NpcProfile,
+    public: &PublicContext,
+    memory: &NpcMemory,
+    said: Said,
+    ctx: u32,
+    max_tokens: u32,
+) -> Vec<Message> {
+    let budget = input_budget(ctx, max_tokens);
+    let name = &npc.name;
+    let who = said.who;
+    let block = |title: &str, text: &str, max: usize| {
+        if text.trim().is_empty() {
+            String::new()
+        } else {
+            format!("{title}:\n{}", clip(text, max))
+        }
+    };
+    let own = memory.players.get(said.player);
+    let system = join(
+        [
+            format!("Du bist {name}, eine Figur in einem deutschen Pen-&-Paper-Rollenspiel."),
+            block("Aussehen", &npc.desc, 600),
+            block("Persönlichkeit und Sprechweise", &npc.persona, 2000),
+            block("Deine Geschichte", &npc.story, budget / 6),
+            block("Das weißt du", &npc.knows, budget / 6),
+            block("Dein Ziel", &npc.goal, 600),
+            block("Was bisher öffentlich geschah", &memory.general.summary, SUMMARY_CHARS),
+            own.map_or_else(String::new, |t| block(&format!("Deine Erinnerung an {who}"), &t.summary, SUMMARY_CHARS)),
+            format!(
+                "Antworte nur als {name} in wörtlicher Rede, auf Deutsch, meist ein bis drei Sätze. Keine \
+                 Regieanweisungen, keine Anführungszeichen, nicht für andere sprechen. Bleib in deiner Rolle. Erinnere \
+                 dich an das Gesagte; weißt du etwas nicht, sag das auf deine Art."
+            ),
+        ],
+        "\n\n",
+    );
+
+    // Was andere gerade öffentlich gesagt haben, gehört zum veränderlichen Schluss
+    let mut others: Vec<String> = Vec::new();
+    let mut size = 0;
+    for l in memory.general.recent.iter().rev().filter(|l| l.with != said.player) {
+        let line = format!("{}: {}", l.who, l.text);
+        size += len(&line);
+        if size > (budget / 8).min(4000) {
+            break;
+        }
+        others.push(line);
+    }
+    others.reverse();
+    let others = if others.is_empty() { String::new() } else { format!("(Vorhin mit anderen:\n{})", others.join("\n")) };
+    let now = public_lines(public);
+    let now = if now.is_empty() { now } else { format!("({now})") };
+    let last = join([others, now, format!("{who}: {}", clip(said.text, 1500))], "\n");
+
+    let mut room = budget.saturating_sub(len(&system) + len(&last) + 200);
+    let mut turns = Vec::new();
+    for l in own.map_or(&[][..], |t| &t.recent).iter().rev() {
+        let text = if l.own { l.text.clone() } else { format!("{}: {}", l.who, l.text) };
+        if len(&text) > room {
+            break;
+        }
+        room -= len(&text);
+        turns.push(msg(if l.own { Role::Assistant } else { Role::User }, text));
+    }
+    turns.reverse();
+    let start = turns.iter().position(|t| t.role == Role::User).unwrap_or(turns.len());
+    let mut out = vec![msg(Role::System, system)];
+    out.extend(turns.into_iter().skip(start));
+    out.push(msg(Role::User, last));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn say<'a>(player: &'a str, text: &'a str, reply: &'a str, private: bool) -> Said<'a> {
+        Said { player, who: player, text, reply, private }
+    }
+
+    fn all(m: &[Message]) -> String {
+        m.iter().map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn private_talk_stays_private() {
+        let npc = NpcProfile { name: "Wirtin".into(), story: "Einst Räuberin.".into(), ..NpcProfile::default() };
+        let mut m = NpcMemory::from_text("kennt den Bürgermeister");
+        m.remember("Wirtin", say("Ada", "GEHEIM-ada", "Psst.", true));
+        m.remember("Wirtin", say("Ben", "OFFEN-ben", "Aha.", false));
+        let m = NpcMemory::from_text(&m.to_text());
+        let ben = all(&remembering_messages(&npc, &PublicContext::default(), &m, say("Ben", "Na?", "", false), 32_768, 200));
+        assert!(!ben.contains("GEHEIM") && ben.contains("OFFEN-ben") && ben.contains("Bürgermeister"));
+        let ada = remembering_messages(&npc, &PublicContext::default(), &m, say("Ada", "Na?", "", false), 32_768, 200);
+        assert!(ada[1].content.contains("GEHEIM-ada") && ada[2].role == Role::Assistant);
+        let last = &ada[ada.len() - 1].content;
+        assert!(last.contains("OFFEN-ben") && last.ends_with("Ada: Na?"));
+        assert!(ada[0].content.contains("Einst Räuberin."));
+    }
+
+    #[test]
+    fn condenses_when_long() {
+        let mut m = NpcMemory::default();
+        for i in 0..40 {
+            m.remember("Wirtin", say("Ada", &format!("{i} {}", "bla ".repeat(100)), "Hm.", true));
+        }
+        assert_eq!(m.due(8192), Some("Ada"));
+        let (prompt, count) = m.condense_messages("Ada", "Wirtin").unwrap();
+        assert!(prompt[1].content.contains("Ada: 0 bla") && count == 68);
+        assert!(!m.apply_condensed("Ada", count, "  "));
+        assert!(m.apply_condensed("Ada", count, "- Ada schuldet drei Gold."));
+        let t = m.thread("Ada").unwrap();
+        assert_eq!((t.recent.len(), t.summary.as_str()), (12, "- Ada schuldet drei Gold."));
+        assert_eq!(m.due(8192), None);
+    }
+
+    #[test]
+    fn large_context_keeps_more_history() {
+        let mut m = NpcMemory::default();
+        for _ in 0..200 {
+            m.remember("W", say("Ada", &"wort ".repeat(100), "Ja.", true));
+        }
+        let size = |ctx| remembering_messages(&NpcProfile::default(), &PublicContext::default(), &m, say("Ada", "?", "", true), ctx, 200).len();
+        assert!(size(32_768) > 3 * size(8192));
+    }
+}

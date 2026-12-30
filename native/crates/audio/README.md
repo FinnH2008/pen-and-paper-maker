@@ -14,6 +14,9 @@ audio.apply_ambiences([("rain", 0.6), ("fire", 0.3)]); // state.audio.amb; oder 
 audio.play_sfx("thunder");                             // Listen: AMBIENCES, SFX, VOICE_FX
 audio.stop_sounds();                                   // Geräusche, Dateien, NPC-Stimmen
 
+audio.stop_effects();                                  // nur Geräusche und Dateien, Stimmen reden weiter
+// set_music mit neuer id und stop_music blenden das alte Stück aus (Überblenden)
+
 // Eigene Dateien (wav, mp3, ogg/vorbis, flac, m4a/aac; max. 20 min). decode nicht im GUI-Thread.
 let clip = Arc::new(Clip::decode(bytes)?);
 audio.play_clip(clip.clone(), 1.0);                    // Soundboard
@@ -22,12 +25,16 @@ audio.set_music(asset_id, clip, vol, looped, position_secs);  // music_id(), pau
 // NPC-Stimme (pnp-ai liefert f32 mono); nacheinander
 audio.play_speech(&samples, sample_rate, "ghost");     // stop_speech(), speech_playing()
 
+// Erzähler (Einführung): eine Aufnahme, Lautstärke „Stimmen“, dämpft Musik und Atmosphäre
+audio.narrate(clip); audio.stop_narration(); audio.narration(); // Some((gespielt, gesamt)) in Sekunden
+
 // Sprach-Chat
 audio.set_own_id(pid);                                 // Spielleitung z. B. "gm"
 audio.set_packet_sink(move |p| client.send_voice(&p)); // oder audio.poll_packets()
 audio.voice_join();                                    // öffnet das Mikrofon; voice_leave()
 audio.receive(&from, &data);                           // Voice-Ereignis von pnp-net (leer = "gm" einsetzen)
 audio.set_muted(b); audio.set_deafened(b);
+audio.set_gate(0.008);                                 // Schwelle fürs offene Mikrofon; clear_packet_sink()
 audio.set_peer_volume(&pid, 1.5);                      // 0..2
 audio.set_voice_effects([("p1", "hex")]);              // voiceFx aus der Sicht; Filter beim Empfänger
 audio.remove_peer(&pid);                               // wenn jemand aus vc verschwindet

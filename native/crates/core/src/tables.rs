@@ -36,6 +36,15 @@ pub fn find_table<'a>(tables: &'a IndexMap<String, Table>, name: &str) -> Option
     })
 }
 
+/// Eigene Tabellen der Kampagne und dahinter die mitgelieferten Vorlagen (gleiche id oder gleicher Name: die eigene zählt).
+pub fn with_builtin(own: &IndexMap<String, Table>) -> IndexMap<String, Table> {
+    let mut all = own.clone();
+    for t in crate::data::tables() {
+        all.entry(t.id.clone()).or_insert_with(|| t.clone());
+    }
+    all
+}
+
 struct Roller<'a> {
     tables: &'a IndexMap<String, Table>,
     rng: &'a mut dyn FnMut() -> f64,

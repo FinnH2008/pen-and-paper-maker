@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/ai", "crates/net", "crates/app", "crates/audio"]
+members = ["crates/core", "crates/ai", "crates/net", "crates/app", "crates/audio", "crates/avatar", "crates/rules"]
 
 [workspace.package]
 version = "1.0.0"
@@ -26,4 +26,10 @@ opt-level = 2
 
 # Bilder und Würfel werden gerechnet: auch in Entwicklungs-Builds flott
 [profile.dev.package.pnp-app]
+opt-level = 2
+
+[profile.dev.package.pnp-avatar]
+opt-level = 2
+
+[profile.dev.package.tiny-skia]
 opt-level = 2

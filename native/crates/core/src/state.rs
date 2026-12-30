@@ -12,6 +12,11 @@ pub const VERSION: u32 = 1;
 pub const MAX_MAP: usize = 80;
 pub const LOG_MAX: usize = 1500;
 pub const TEXT_MAX: usize = 4000;
+/// Höchstgröße des gespeicherten Charakterbogens (bleibt unter der Netzgrenze für Aktionen).
+pub const SHEET_MAX: usize = 60_000;
+/// höchstens so viele Einträge in einer Kiste
+pub const MAX_LOOT: usize = 100;
+pub const MAX_LIBRARY: usize = 500;
 pub const TINTS: [&str; 7] = ["day", "dusk", "night", "cave", "blood", "toxic", "neon"];
 pub const WEATHER: [&str; 8] = ["none", "rain", "storm", "snow", "fog", "embers", "leaves", "stars"];
 pub const FIELD_TYPES: [&str; 9] = ["num", "bar", "text", "long", "check", "pips", "select", "calc", "dice"];
@@ -20,6 +25,18 @@ pub const DRAW_KINDS: [&str; 5] = ["free", "line", "rect", "circle", "text"];
 pub type Coll<T> = IndexMap<String, T>;
 pub type Flags = IndexMap<String, bool>;
 pub type Extra = Map<String, Value>;
+
+fn zero(n: &u8) -> bool {
+    *n == 0
+}
+
+fn zero_u(n: &u32) -> bool {
+    *n == 0
+}
+
+fn zero_f(n: &f64) -> bool {
+    *n == 0.0
+}
 
 fn no(b: &bool) -> bool {
     !*b
@@ -69,9 +86,18 @@ record_with!(Campaign {
     audio: Audio = Audio::default(),
     log: Coll<LogEntry> = Coll::new(),
     journal: Coll<JournalEntry> = Coll::new(),
+    #[serde(skip_serializing_if = "IndexMap::is_empty")] quests: Coll<Quest> = Coll::new(),
     vc: Coll<Vc> = Coll::new(),
     voice_fx: Coll<String> = Coll::new(),
     board: Coll<BoardKey> = Coll::new(),
+    /// Vorratskammer der Spielleitung: selbst angelegte Gegenstände (nie in Spielersichten).
+    #[serde(skip_serializing_if = "IndexMap::is_empty")] library: Coll<Item> = Coll::new(),
+    /// offene Angebote zwischen Figuren (Weitergeben und Tauschen).
+    #[serde(skip_serializing_if = "IndexMap::is_empty")] deals: Coll<Deal> = Coll::new(),
+    /// Vorschläge der Spieler; jeder sieht nur seine eigenen.
+    #[serde(skip_serializing_if = "IndexMap::is_empty")] proposals: Coll<Proposal> = Coll::new(),
+    /// Atlas der Spielleitung: Lage der Karten, Ausgänge, Regionen.
+    #[serde(skip_serializing_if = "crate::world::World::is_default")] world: crate::world::World = Default::default(),
     #[serde(flatten)] extra: Extra = Extra::new(),
 });
 
@@ -82,6 +108,8 @@ record_with!(Settings {
     locked: bool = false,
     gm_rolls_hidden: bool = false,
     npc_chat: bool = true,
+    /// Spieler dürfen ihren Bogen frei ändern (Standard: aus, siehe `pnp_rules::guard`)
+    free_sheets: bool = false,
     #[serde(flatten)] extra: Extra = Extra::new(),
 });
 
@@ -142,6 +170,10 @@ record_with!(Char {
     #[serde(skip_serializing_if = "String::is_empty")] gm: String = String::new(),
     values: IndexMap<String, Value> = IndexMap::new(),
     items: Coll<Item> = Coll::new(),
+    /// Charakterbogen der App (JSON); gehört dem Besitzer
+    #[serde(skip_serializing_if = "String::is_empty")] sheet: String = String::new(),
+    /// Entscheidungen der Spielleitung über eigene Zauber/Talente (JSON); setzt nur sie
+    #[serde(skip_serializing_if = "String::is_empty")] grants: String = String::new(),
     shared: bool = false,
     #[serde(skip_serializing_if = "String::is_empty")] folder: String = String::new(),
     #[serde(skip_serializing_if = "Option::is_none")] ai: Option<Ai> = None,
@@ -152,7 +184,18 @@ record_with!(Char {
     #[serde(flatten)] extra: Extra = Extra::new(),
 });
 
-record!(Ai { on: bool, persona: String, knows: String, goal: String, memory: String, voice: String, voice_fx: String });
+record!(Ai {
+    on: bool,
+    persona: String,
+    knows: String,
+    goal: String,
+    memory: String,
+    /// Stimme aus `pnp-ai`, optional mit Tempo: "f2-tief@1.10"
+    voice: String,
+    voice_fx: String,
+    /// Lebensgeschichte
+    #[serde(skip_serializing_if = "String::is_empty")] story: String,
+});
 
 record_with!(Item {
     id: String = String::new(),
@@ -164,7 +207,96 @@ record_with!(Item {
     /// "item" | "skill"
     cat: String = "item".into(),
     n: f64 = 0.0,
+    /// Eigenschaften selbst angelegter Gegenstände
+    #[serde(skip_serializing_if = "Option::is_none")] props: Option<ItemProps> = None,
 });
+
+record!(ItemProps {
+    /// "waffe" | "ruestung" | "trank" | "wunder" | "gegenstand"
+    kind: String,
+    /// "gewoehnlich" | "ungewoehnlich" | "selten" | "einzigartig"
+    rarity: String,
+    level: u32,
+    /// in Silber
+    price: u32,
+    effects: Vec<ItemEffect>,
+    /// kg je Stück; ohne Angabe die Vorgabe aus [`crate::carry`]
+    #[serde(skip_serializing_if = "Option::is_none")] weight: Option<f64>,
+    /// Plätze je Stapel
+    #[serde(skip_serializing_if = "Option::is_none")] slots: Option<u32>,
+    /// Stück je Stapel (0 = Vorgabe)
+    #[serde(skip_serializing_if = "zero_u")] stack: u32,
+    /// als Tasche: zusätzliche Plätze
+    #[serde(skip_serializing_if = "zero_u")] bag: u32,
+    /// wer den Gegenstand benutzen oder anlegen darf; ohne Angabe jeder
+    #[serde(skip_serializing_if = "Option::is_none")] need: Option<Need>,
+    /// Verbrauchsgegenstand: der Wurf heilt
+    #[serde(skip_serializing_if = "no")] heal: bool,
+    /// Verbrauchsgegenstand: diese Zustände hebt er auf
+    #[serde(skip_serializing_if = "Vec::is_empty")] cures: Vec<String>,
+    /// verbraucht sich beim Benutzen (wie ein Trank)
+    #[serde(skip_serializing_if = "no")] once: bool,
+});
+
+record!(Need {
+    /// Klassen-ids (leer = alle)
+    #[serde(skip_serializing_if = "Vec::is_empty")] classes: Vec<String>,
+    /// Völker-ids (leer = alle)
+    #[serde(skip_serializing_if = "Vec::is_empty")] ancestries: Vec<String>,
+    /// Mindeststufe (0 = keine)
+    #[serde(skip_serializing_if = "zero_u")] level: u32,
+    /// Attribut ("kra", "ges", …), leer = keins
+    #[serde(skip_serializing_if = "String::is_empty")] attr: String,
+    /// Mindestwert des Attributs
+    min: i32,
+});
+
+record!(Deal {
+    id: String,
+    /// Spieler-id, die den Handel begonnen hat
+    from: String,
+    /// zählt bei jeder Änderung; die Annahme muss denselben Stand nennen
+    rev: u32,
+    /// Figur, die gerade zustimmen muss
+    turn: String,
+    a: DealSide,
+    b: DealSide,
+    /// Kampfzug, in dem die Aktion bezahlt wurde
+    #[serde(skip_serializing_if = "String::is_empty")] paid: String,
+    n: f64,
+});
+
+record!(DealSide {
+    char: String,
+    /// Abbild der angebotenen Gegenstände (`qty` = angebotene Menge)
+    items: Vec<Item>,
+    silver: u32,
+});
+
+record!(ItemEffect {
+    /// Ziel wie in pnp-rules ("rk", "angriff", …)
+    z: String,
+    w: i32,
+});
+
+record!(Proposal {
+    id: String,
+    /// Spieler-id
+    from: String,
+    char: String,
+    item: Item,
+    note: String,
+    /// "open" | "ok" | "changed" | "no"
+    status: String,
+    comment: String,
+    /// Fassung des Spielers, falls die Spielleitung geändert hat
+    #[serde(skip_serializing_if = "Option::is_none")] original: Option<Item>,
+    n: f64,
+});
+
+/// Arten eigener Gegenstände; die erste gilt, wenn nichts Gültiges angegeben ist.
+pub const ITEM_KINDS_DEFAULT: [&str; 5] = ["gegenstand", "waffe", "ruestung", "trank", "wunder"];
+pub const RARITIES: [&str; 4] = ["gewoehnlich", "ungewoehnlich", "selten", "einzigartig"];
 
 record_with!(Scene {
     id: String = String::new(),
@@ -211,8 +343,16 @@ record_with!(Token {
     vision: f64 = 0.0,
     info: String = String::new(),
     #[serde(skip_serializing_if = "Option::is_none")] link: Option<Link> = None,
+    /// Inhalt einer Kiste, eines Regals … (siehe `loot`); ohne ist es ein gewöhnlicher Gegenstand.
+    #[serde(skip_serializing_if = "Option::is_none")] loot: Option<Loot> = None,
     z: f64 = 0.0,
     #[serde(flatten)] extra: Extra = Extra::new(),
+});
+
+record_with!(Loot {
+    /// "closed" | "open" | "locked"
+    state: String = "closed".into(),
+    items: Coll<Item> = Coll::new(),
 });
 
 record!(Link {
@@ -332,7 +472,17 @@ record!(Handout {
 record!(Note { id: String, title: String, text: String, n: f64 });
 record!(Table { id: String, name: String, group: String, entries: String });
 record!(Combat { on: bool, round: i64, turn: String, list: Coll<Combatant> });
-record!(Combatant { id: String, name: String, init: Option<f64>, art: String, color: String, char: String, token: String, hidden: bool });
+record!(Combatant {
+    id: String, name: String, init: Option<f64>, art: String, color: String, char: String, token: String, hidden: bool,
+    /// Zugzustand (setzt der Kampf in pnp-rules): übrige Aktionen, Reaktion, Angriffe in diesem Zug, Schild oben
+    #[serde(skip_serializing_if = "zero")] actions: u8,
+    #[serde(skip_serializing_if = "no")] reaction: bool,
+    #[serde(skip_serializing_if = "zero")] attacks: u8,
+    #[serde(skip_serializing_if = "no")] shield: bool,
+    /// Felder je Aktion (0 = keine Grenze) und schon bezahlte, noch nicht gegangene Felder
+    #[serde(skip_serializing_if = "zero")] speed: u8,
+    #[serde(skip_serializing_if = "zero_f")] steps: f64,
+});
 record!(Audio { amb: IndexMap<String, f64>, music: Option<Music> });
 record!(Music { asset: String, name: String, vol: f64, #[serde(rename = "loop")] looped: bool, at: f64, on: bool });
 
@@ -358,7 +508,30 @@ record!(LogEntry {
     #[serde(skip_serializing_if = "String::is_empty")] to_npc: String,
 });
 
-record!(JournalEntry { id: String, n: f64, at: i64, title: String, text: String, until: i64, shared: bool });
+record!(JournalEntry {
+    id: String, n: f64, at: i64, title: String, text: String, until: i64, shared: bool,
+    /// pid der Person, die den Eintrag schrieb; leer = Spielleitung
+    #[serde(skip_serializing_if = "String::is_empty")] by: String,
+});
+record!(Quest {
+    id: String,
+    n: f64,
+    title: String,
+    text: String,
+    reward: String,
+    /// Notiz der Spielleitung; fehlt in Spielersichten
+    #[serde(skip_serializing_if = "String::is_empty")] gm: String,
+    /// "open" | "done" | "failed"
+    state: String,
+    shared: bool,
+    steps: Vec<Step>,
+});
+record!(Step {
+    text: String,
+    done: bool,
+    /// noch geheim; fehlt in Spielersichten
+    #[serde(skip_serializing_if = "no")] hidden: bool,
+});
 record!(Vc { peer: String, muted: bool });
 record!(BoardKey { id: String, name: String, icon: String, sfx: String, asset: String, vol: f64, n: f64 });
 
@@ -485,6 +658,39 @@ pub(crate) fn trim_log(log: &mut Coll<LogEntry>) {
         let gone: std::collections::HashSet<String> = ns.into_iter().take(log.len() - LOG_MAX).map(|e| e.1).collect();
         log.retain(|k, _| !gone.contains(k));
     }
+}
+
+/// Ablaufzeiten befristeter Stimmfilter (ms) in `Campaign::extra`; Mitspieler bekommen sie nicht.
+const VOICE_UNTIL: &str = "voiceUntil";
+
+/// Legt einen Stimmfilter auf eine Person (`""` hebt ihn auf), `secs` > 0 befristet ihn.
+pub fn set_voice_fx(state: &mut Campaign, id: &str, effect: &str, secs: u32, now: i64) {
+    let mut until = state.extra.get(VOICE_UNTIL).and_then(|v| v.as_object().cloned()).unwrap_or_default();
+    until.remove(id);
+    if effect.is_empty() {
+        state.voice_fx.shift_remove(id);
+    } else {
+        state.voice_fx.insert(id.to_string(), effect.to_string());
+        if secs > 0 {
+            until.insert(id.to_string(), (now + i64::from(secs.min(86_400)) * 1000).into());
+        }
+    }
+    if until.is_empty() {
+        state.extra.remove(VOICE_UNTIL);
+    } else {
+        state.extra.insert(VOICE_UNTIL.to_string(), until.into());
+    }
+}
+
+/// Wann der Filter dieser Person ausläuft (ms); `None` = unbefristet oder keiner.
+pub fn voice_until(state: &Campaign, id: &str) -> Option<i64> {
+    state.extra.get(VOICE_UNTIL)?.get(id)?.as_i64()
+}
+
+/// Wessen befristeter Filter abgelaufen ist.
+pub fn expired_voices(state: &Campaign, now: i64) -> Vec<String> {
+    let until = state.extra.get(VOICE_UNTIL).and_then(|v| v.as_object());
+    until.into_iter().flatten().filter(|(_, t)| t.as_i64().is_none_or(|t| t <= now)).map(|(id, _)| id.clone()).collect()
 }
 
 /// Wirksamer Stimmfilter: von der GM gesetzt, sonst durch einen Zustand auf einer eigenen Figur der aktiven Szene.

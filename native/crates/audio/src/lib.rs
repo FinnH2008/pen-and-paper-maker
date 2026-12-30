@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 pub use ambience::{Sound, AMBIENCES};
 pub use clip::Clip;
+pub use device::device_names;
 pub use dsp::Resampler;
 pub use fx::{VoiceChain, VoiceEffect, VOICE_FX};
 pub use mic::{MAX_RECORD_SECONDS, RECORD_RATE};
@@ -61,6 +62,13 @@ impl Audio {
         let mut audio = Audio::headless();
         audio.devices = Some(Arc::new(device::Devices::start(audio.shared.clone())));
         audio
+    }
+
+    /// Ausgabe und Mikrofon wählen (Name aus [`device_names`], leer = Standardgerät).
+    pub fn set_devices(&self, output: &str, input: &str) {
+        if let Some(d) = &self.devices {
+            d.choose(output, input);
+        }
     }
 
     /// Ohne Soundgerät (Tests): Ton mit [`Audio::render`] abholen, Mikrofon mit [`Audio::feed_mic`] füttern.
@@ -148,6 +156,11 @@ impl Audio {
         m.stop_speech();
     }
 
+    /// Bricht nur Geräusche und einmalige Tondateien ab; Stimmen reden weiter.
+    pub fn stop_effects(&self) {
+        lock(&self.shared.mixer).stop_sounds();
+    }
+
     /// Musik ab `position` Sekunden. Derselbe `id` läuft weiter und springt erst ab 1 s Abweichung.
     pub fn set_music(&self, id: &str, clip: Arc<Clip>, volume: f32, looped: bool, position: f64) {
         lock(&self.shared.mixer).set_music(id, clip, volume, looped, position);
@@ -185,6 +198,22 @@ impl Audio {
 
     pub fn speech_playing(&self) -> bool {
         lock(&self.shared.mixer).speech_playing()
+    }
+
+    // ---------- Erzähler ----------
+
+    /// Fertige Sprachaufnahme erzählen (Lautstärke „Stimmen“); eine laufende wird abgelöst.
+    pub fn narrate(&self, clip: Arc<Clip>) {
+        lock(&self.shared.mixer).narrate(Some(clip));
+    }
+
+    pub fn stop_narration(&self) {
+        lock(&self.shared.mixer).narrate(None);
+    }
+
+    /// (gespielte, gesamte Sekunden), solange erzählt wird.
+    pub fn narration(&self) -> Option<(f64, f64)> {
+        lock(&self.shared.mixer).narration()
     }
 
     // ---------- Sprach-Chat ----------
@@ -236,6 +265,19 @@ impl Audio {
     /// Rauschunterdrückung (an, solange nicht abgeschaltet).
     pub fn set_noise_suppression(&self, on: bool) {
         lock(&self.shared.mic).denoise = on;
+    }
+
+    /// Schwelle fürs offene Mikrofon, gemessen wie [`Audio::mic_level`]; leiser wird nicht gesendet.
+    pub fn set_gate(&self, level: f32) {
+        let level = if level.is_finite() { level.clamp(0.0, 1.0) } else { 0.0 };
+        lock(&self.shared.mic).gate = level;
+    }
+
+    /// Entfernt den Empfänger aus [`Audio::set_packet_sink`].
+    pub fn clear_packet_sink(&self) {
+        let mut mic = lock(&self.shared.mic);
+        mic.sink = None;
+        mic.queue.clear();
     }
 
     /// Empfänger für eigene Pakete, z. B. `move |p| client.send_voice(&p)`.

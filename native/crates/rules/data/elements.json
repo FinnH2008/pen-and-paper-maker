@@ -1,0 +1,16 @@
+[
+{"id":"feuer","name":"Feuer","color":"#ff6b2c","prefixes":["Glut","Flammen","Lava","Funken"],"traditions":["arkan","natur"]},
+{"id":"frost","name":"Frost","color":"#7fd4ff","prefixes":["Frost","Eis","Reif","Winter"],"traditions":["arkan","natur"]},
+{"id":"blitz","name":"Blitz","color":"#ffe14d","prefixes":["Blitz","Donner","Sturm","Gewitter"],"traditions":["arkan","natur"]},
+{"id":"erde","name":"Erde","color":"#a5713a","prefixes":["Stein","Fels","Lehm","Berg"],"traditions":["natur","arkan"]},
+{"id":"wasser","name":"Wasser","color":"#2e86de","prefixes":["Flut","Wellen","Gischt","Regen"],"traditions":["natur","arkan"]},
+{"id":"wind","name":"Wind","color":"#c8e6e0","prefixes":["Wind","Böen","Orkan","Lüfte"],"traditions":["natur","arkan"]},
+{"id":"licht","name":"Licht","color":"#fff3b0","prefixes":["Sonnen","Strahlen","Morgen","Glanz"],"traditions":["heilig","arkan"]},
+{"id":"schatten","name":"Schatten","color":"#5d4a7a","prefixes":["Schatten","Nacht","Düster","Zwielicht"],"traditions":["seele","heilig"]},
+{"id":"natur","name":"Natur","color":"#4cbb5a","prefixes":["Dornen","Ranken","Blüten","Wurzel"],"traditions":["natur","heilig"]},
+{"id":"gift","name":"Gift","color":"#8ac926","prefixes":["Gift","Sporen","Natter","Pesthauch"],"traditions":["natur","seele"]},
+{"id":"saeure","name":"Säure","color":"#b5e61d","prefixes":["Ätz","Säure","Galle","Zersetzungs"],"traditions":["arkan","natur"]},
+{"id":"klang","name":"Klang","color":"#f78fb3","prefixes":["Hall","Echo","Glocken","Lied"],"traditions":["seele","heilig"]},
+{"id":"geist","name":"Geist","color":"#b388ff","prefixes":["Geister","Traum","Seelen","Wahn"],"traditions":["seele","heilig"]},
+{"id":"kraft","name":"Reine Kraft","color":"#e0e0ff","prefixes":["Kraft","Äther","Sternen","Runen"],"traditions":["arkan","seele"]}
+]

@@ -1,4 +1,4 @@
-//! Figuren: übernehmen, anlegen und auf die Karte stellen. (Bögen folgen in Etappe 3.)
+//! Reiter „Figuren“: übernehmen, anlegen und auf die Karte stellen; Schriftrolle (Erstellung und Bogen) öffnen.
 use super::Shell;
 use crate::session::Session;
 use crate::theme::{self, body, head};
@@ -25,7 +25,7 @@ pub const PAINTED: [&str; 8] = [
 ];
 
 #[derive(Default)]
-pub struct Figures {
+pub struct Figuren {
     open: bool,
     /// gerade aufgeklappt: hinrollen
     jump: bool,
@@ -35,19 +35,63 @@ pub struct Figures {
     color: String,
     kind: usize,
     delete: Option<String>,
+    /// Fenster „Figur mit Stimme“ (nur Spielleitung)
+    editor: Option<super::npc::Editor>,
+    /// der Tisch soll die Schriftrolle aufschlagen
+    pub wish: Option<Wish>,
+}
+
+pub enum Wish {
+    New,
+    Sheet(String),
+    Talk(String),
 }
 
 const KINDS: [(&str, &str); 3] = [("pc", "Held"), ("npc", "Nebenfigur"), ("monster", "Monster")];
 
-impl Figures {
-    pub fn ui(&mut self, ui: &mut Ui, shell: &mut Shell, s: &Session, out: &mut Vec<Value>) {
+impl Figuren {
+    /// `_view` = die Szene, die gerade zu sehen ist.
+    pub fn ui(&mut self, ui: &mut Ui, shell: &mut Shell, s: &Session, _view: &str, out: &mut Vec<Value>) {
         egui::ScrollArea::vertical().id_salt("figuren").auto_shrink(false).show(ui, |ui| {
             egui::Frame::new().inner_margin(8).show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                // Wer noch keine Figur hat, soll nicht erst an allen vorbeiscrollen müssen
+                if !s.is_gm() && s.state.settings.create_chars && !s.state.chars.values().any(|c| c.owners.get(s.me()) == Some(&true)) {
+                    widgets::hint(ui, "Übernimm eine freie Figur oder erschaffe deine eigene.");
+                    if btn("Neue Figur erschaffen").icon("open-book").wide().primary().show(ui, &mut shell.art).clicked() {
+                        self.wish = Some(Wish::New);
+                    }
+                    ui.add_space(6.0);
+                }
                 self.list(ui, shell, s, out);
                 ui.add_space(8.0);
-                if s.is_gm() || s.state.settings.create_chars {
-                    if btn("Neue Figur").icon("meeple").wide().on(self.open).show(ui, &mut shell.art).clicked() {
+                if s.is_gm() && s.state.chars.values().any(|c| c.kind == "pc" && !c.sheet.is_empty()) && btn("Allen Helden eine Stufe freigeben").icon("check-mark").wide().show(ui, &mut shell.art).clicked() {
+                    out.extend(crate::sheet::release_all(s));
+                    shell.toasts.info("Alle Helden dürfen eine Stufe aufsteigen.");
+                }
+                if s.is_gm() {
+                    if btn("Rast: alle Helden erholen").icon("check-mark").wide().tip("Lebenspunkte, Zauberplätze, Fokus und Zustände zurücksetzen").show(ui, &mut shell.art).clicked() {
+                        out.push(json!({ "type": "party.rest" }));
+                    }
+                    // wer schon eine Figur hat, braucht für die nächste eine Freigabe
+                    for (pid, p) in s.state.players.iter().filter(|(pid, _)| !pnp_rules::guard::may_add_hero(&s.state, pid)) {
+                        if btn(&format!("{}: weitere Figur erlauben", p.name)).small().show(ui, &mut shell.art).clicked() {
+                            out.push(json!({ "type": "set", "path": ["players", pid, pnp_rules::guard::MORE_KEY], "value": true }));
+                        }
+                    }
+                }
+                if s.is_gm() && btn("Sprechende Figur erschaffen").icon("conversation").wide().tip("Charakter, Geschichte und Stimme – mit oder ohne KI-Hilfe").show(ui, &mut shell.art).clicked() {
+                    self.editor = Some(super::npc::Editor::new());
+                }
+                let one_only = !s.is_gm() && !s.state.settings.free_sheets && !pnp_rules::guard::may_add_hero(&s.state, s.me());
+                if one_only {
+                    widgets::hint(ui, "Eine weitere Figur braucht die Freigabe der Spielleitung.");
+                } else if s.is_gm() || s.state.settings.create_chars {
+                    let label = if s.is_gm() { "Eigene Spielfigur erschaffen" } else { "Figur erschaffen" };
+                    if btn(label).icon("open-book").wide().primary().tip("Schritt für Schritt auf der Schriftrolle").show(ui, &mut shell.art).clicked() {
+                        self.wish = Some(Wish::New);
+                    }
+                    if btn("Schnell anlegen").icon("meeple").wide().on(self.open).show(ui, &mut shell.art).clicked() {
                         self.open = !self.open;
                         self.jump = self.open;
                         if self.color.is_empty() {
@@ -66,6 +110,11 @@ impl Figures {
                 }
             });
         });
+        if let Some(mut e) = self.editor.take() {
+            if e.show(ui.ctx(), shell, s, out) {
+                self.editor = Some(e);
+            }
+        }
     }
 
     fn list(&mut self, ui: &mut Ui, shell: &mut Shell, s: &Session, out: &mut Vec<Value>) {
@@ -109,7 +158,35 @@ impl Figures {
                         }
                     });
                 });
+                // Ohne Bogen (andere Regelwerke) stehen die Werte direkt hier
+                if mine && c.sheet.is_empty() {
+                    let values: Vec<String> = s.state.system.fields.iter().filter_map(|f| match pnp_core::field_value(&s.state, &c.id, &f.id)? {
+                        pnp_core::FieldValue::Num(n) => Some(format!("{} {n}", f.name)),
+                        pnp_core::FieldValue::Text(t) if !t.trim().is_empty() && t.len() <= 40 => Some(format!("{}: {t}", f.name)),
+                        _ => None,
+                    }).collect();
+                    if !values.is_empty() {
+                        widgets::hint(ui, values.join(" · "));
+                    }
+                }
                 ui.horizontal_wrapped(|ui| {
+                    if (c.talk || (gm && crate::ki::talkable(&s.state, &c.id))) && btn("Ansprechen").icon("conversation").small().primary().show(ui, &mut shell.art).clicked() {
+                        self.wish = Some(Wish::Talk(c.id.clone()));
+                    }
+                    if gm && c.kind != "pc" && btn("Charakter & Stimme").small().show(ui, &mut shell.art).clicked() {
+                        self.editor = Some(super::npc::Editor::open(s, &c.id));
+                    }
+                    if (gm || mine) && !c.sheet.is_empty() && btn("Bogen").icon("open-book").small().primary().show(ui, &mut shell.art).clicked() {
+                        self.wish = Some(Wish::Sheet(c.id.clone()));
+                    }
+                    if let Some(a) = crate::sheet::release_level(c).filter(|_| gm && c.kind == "pc") {
+                        if btn("Stufe freigeben").small().tip("Diese Figur darf eine Stufe aufsteigen").show(ui, &mut shell.art).clicked() {
+                            out.push(a);
+                        }
+                    }
+                    if gm && crate::sheet::open_requests(c) > 0 && btn("Antrag prüfen").small().danger().show(ui, &mut shell.art).clicked() {
+                        self.wish = Some(Wish::Sheet(c.id.clone()));
+                    }
                     if !gm && free && btn("Übernehmen").small().primary().show(ui, &mut shell.art).clicked() {
                         out.push(json!({ "type": "char.claim", "id": c.id }));
                     }

@@ -1,13 +1,35 @@
 //! Der Spieltisch: Kopfzeile, Karte mit Werkzeugen und Seitenleiste.
 use super::chat::{self, Chat};
-use super::figures::Figures;
+use super::dialoge::Dialoge;
+use super::handel::{Handel, Trade};
+use super::erzaehlt::Erzaehlt;
+use super::gespraech::Gespraech;
+use super::schatz::Schatz;
+use super::zeichnen::Zeichnen;
+use super::fenster::{self, Fenster, Panel, Stage};
+use super::figuren::Figuren;
 use super::generator::Generator;
+use super::kampf::Kampf;
+use super::karten::{Karten, Wish};
+use super::klang::{self, Soundboard};
+use super::ki::Ki;
+use super::notizen::Notizen;
+use super::proben::Proben;
+use super::spielersicht::Spielersicht;
+use super::stimmen::Stimmen;
+use super::story::Story;
+use super::handouts::Handouts;
+use super::logbuch::Logbuch;
+use super::regeln::Regeln;
+use super::tafeln::Tafeln;
 use super::tabletop::Tabletop;
+use super::wege;
+use super::welt::{self, Welt};
 use super::Shell;
-use crate::map::{health, MapView, MeasureShape, Shape, Tool, View};
+use crate::map::{health, sketch::pen_options, MapView, MeasureShape, Shape, Tool, View};
 use crate::session::{Note, Session, Side};
 use crate::terrain::{swatch_job, Worker};
-use crate::theme::{self, body, bold, head};
+use crate::theme::{self, body, head};
 use crate::design::{self as widgets, btn, dice3d::Die, math, roll::{Caption, Cast, Mood, RollShow}};
 use egui::{vec2, Align, Align2, Color32, Key, Layout, Pos2, Rect, TextureHandle, Ui};
 use pnp_core::data::{terrain, TERRAIN_GROUPS};
@@ -18,15 +40,8 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::Duration;
 
-/// Reiter der Seitenleiste; spätere Etappen (Kampf, Story, KI) kommen hier dazu.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Tab {
-    Chat,
-    Figures,
-    Table,
-}
-
-const TABS: [(Tab, &str, &str); 3] = [(Tab::Chat, "Chat", "conversation"), (Tab::Figures, "Figuren", "meeple"), (Tab::Table, "Tisch", "two-shadows")];
+#[path = "table_fuehrung.rs"]
+mod fuehrung_tisch;
 
 struct Swatches {
     worker: Worker,
@@ -40,17 +55,58 @@ pub struct Table {
     /// angeschaute Szene (nur Spielleitung kann abweichen)
     view: String,
     follow: bool,
-    tab: Tab,
+    /// Ansicht: Spielen, Vorbereiten, Welt
+    stage: Stage,
+    /// gewählter Reiter beim Spielen und beim Vorbereiten
+    tab: Panel,
+    prep: Panel,
+    windows: Fenster,
+    /// Schriftrolle: Charaktererstellung und Bogen
+    sheet: crate::sheet::Scroll,
+    notes: Notizen,
+    maps: Karten,
+    sight: Spielersicht,
+    /// Spielersicht als schwebendes Fenster
+    sight_float: bool,
+    /// Geräusche, Soundboard-Dateien und Musik, wie sie hier zu hören sind
+    sound: crate::sound::Player,
+    soundboard: Soundboard,
+    /// Soundboard als schwebendes Fenster
+    sound_float: bool,
+    heard: u64,
     chat: Chat,
-    figures: Figures,
+    /// Items, eigene Zeichnungen und die Fenster aus dem Rechtsklick-Menü
+    treasure: Schatz,
+    sketch: Zeichnen,
+    dialogs: Dialoge,
+    trade: Handel,
+    shop: super::laden::Laden,
+    /// Gespräch mit einer Figur; Story-Karte und Handzettel für Mitspieler
+    talk: Gespraech,
+    tale: Erzaehlt,
+    figures: Figuren,
+    fight: Kampf,
+    checks: Proben,
+    story: Story,
+    handouts: Handouts,
+    journal: Logbuch,
+    tables: Tafeln,
+    rules: Regeln,
+    ai: Ki,
+    voices: Stimmen,
     tabletop: Tabletop,
     generator: Option<Generator>,
+    world: Welt,
     swatches: Swatches,
     roll: Option<RollShow>,
+    /// Kampfwürfe liegen unten, damit die Karte mit dem Effekt frei bleibt
+    roll_low: bool,
     /// verlassen: nur noch zeichnen, bis das Tor zu ist
     closed: bool,
     unread: usize,
     leave: bool,
+    /// Ansicht und Reiter vor der Führung
+    before_tour: Option<(Stage, Panel, Panel)>,
     /// Kartenfläche des letzten Bildes
     area: Rect,
     ticket_saved: bool,
@@ -88,25 +144,71 @@ impl Table {
             map: MapView::new(ctx),
             view: String::new(),
             follow: true,
-            tab: Tab::Chat,
+            stage: Stage::Play,
+            tab: Panel::Chat,
+            prep: Panel::Story,
+            windows: Fenster::default(),
+            sheet: Default::default(),
+            notes: Notizen::default(),
+            maps: Karten::default(),
+            sight: Spielersicht::default(),
+            sight_float: false,
+            sound: Default::default(),
+            soundboard: Soundboard::default(),
+            sound_float: false,
+            heard: u64::MAX,
             chat: Chat::new(),
-            figures: Figures::default(),
+            treasure: Schatz::default(),
+            sketch: Zeichnen::default(),
+            dialogs: Dialoge::default(),
+            trade: Handel::default(),
+            shop: Default::default(),
+            talk: Gespraech::default(),
+            tale: Erzaehlt::default(),
+            figures: Figuren::default(),
+            fight: Kampf::default(),
+            checks: Proben::default(),
+            story: Story::default(),
+            handouts: Handouts::default(),
+            journal: Logbuch::default(),
+            tables: Tafeln::default(),
+            rules: Regeln::default(),
+            ai: Ki::default(),
+            voices: Stimmen::default(),
             tabletop: Tabletop::default(),
             generator: None,
+            world: Welt::default(),
             swatches: Swatches { worker: Worker::new(ctx.clone()), tex: HashMap::new(), asked: Default::default() },
             roll: None,
+            roll_low: false,
             closed: false,
             unread: 0,
             leave: false,
+            before_tour: None,
             area: Rect::ZERO,
             ticket_saved: false,
         }
+    }
+
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    /// Die Runde, solange man noch am Tisch sitzt.
+    pub fn live_session(&mut self) -> Option<&mut Session> {
+        (!self.closed).then_some(&mut self.session)
     }
 
     pub fn close(&mut self, shell: &mut Shell) {
         if self.closed {
             return;
         }
+        shell.voice.leave(&self.session, &shell.audio);
+        self.notes.flush(shell);
+        shell.audio.apply_ambiences([]);
+        shell.ki.leave(&shell.audio);
+        shell.audio.stop_sounds();
+        shell.audio.stop_music();
         self.session.autosave(true, |c| shell.store.save(c));
         self.session.stop();
         self.closed = true;
@@ -117,18 +219,32 @@ impl Table {
         if self.closed {
             return None;
         }
+        self.session.assets = shell.art.assets.clone();
+        if self.session.sounds.is_unset() {
+            self.sound.files = crate::sound::Files::new(shell.store.dir.join("klaenge"));
+            self.session.sounds = self.sound.files.clone();
+        }
         for note in self.session.poll() {
             match note {
                 Note::Error(e) => shell.toasts.error(e),
                 Note::Ended(t) => ended = Some(t),
+                Note::NpcVoice { samples, rate, fx } => shell.audio.play_speech(&samples, rate, &fx),
                 Note::Event(kind) => self.event(kind),
             }
+        }
+        shell.ki.tick(&mut self.session, &shell.audio, &mut shell.toasts);
+        if let Some(wait) = shell.ki.wait(&self.session) {
+            ctx.request_repaint_after(wait);
         }
         // Im lokalen Modus (Tests) liegt die Einladung zusätzlich als Datei bereit.
         if let Side::Host(h) = &self.session.side {
             if shell.mode == pnp_net::Mode::Loopback && !self.ticket_saved && !h.ticket.is_empty() {
                 self.ticket_saved = std::fs::write(shell.store.dir.join("einladung.txt"), &h.ticket).is_ok();
             }
+        }
+        // ein Stimmzauber läuft aus
+        if let Some(wait) = self.session.voice_wait() {
+            ctx.request_repaint_after(wait);
         }
         if let Some(wait) = self.session.autosave(false, |c| shell.store.save(c)) {
             ctx.request_repaint_after(wait);
@@ -143,20 +259,41 @@ impl Table {
                 self.follow = true;
                 self.map.focus(x, y);
             }
+            EventKind::Sfx { id } => self.sound.sfx(0.0, &id),
+            EventKind::Sound { asset, vol } => self.sound.shot(&asset, vol),
+            EventKind::SoundStop => self.sound.stop(),
+            EventKind::Fx { .. } => {
+                // Liegt gerade ein Wurf auf dem Tisch, rückt er nach unten und der Effekt wartet auf ihn.
+                let delay = self.roll.as_ref().map_or(0.0, |r| r.flight() - 0.2);
+                self.roll_low = self.roll.is_some();
+                self.map.effect(&kind, delay);
+                self.sight.effect(&kind);
+                if let EventKind::Fx { element, form, hits, .. } = &kind {
+                    self.sound.fx(delay, element, form, hits);
+                }
+            }
             EventKind::Roll { id, .. } => {
+                self.sound.sfx(0.0, "dice");
                 if let Some(e) = self.session.state.log.get(&id) {
                     self.roll = show_of(e);
+                    self.roll_low = false;
                 }
-                if self.tab != Tab::Chat {
+                if self.tab != Panel::Chat {
                     self.unread += 1;
                 }
             }
-            // Handouts, Geräusche und KI-Figuren kommen in späteren Etappen.
+            EventKind::Handout { id } => {
+                self.sound.sfx(0.0, "page");
+                // Die Spielleitung weiß, was sie aufgedeckt hat; ihr rollt sich nichts auf.
+                if !self.session.is_gm() {
+                    self.handouts.reveal(id);
+                }
+            }
             _ => {}
         }
     }
 
-    fn dispatch(&mut self, ctx: &egui::Context, shell: &mut Shell, actions: Vec<Value>) {
+    pub fn dispatch(&mut self, ctx: &egui::Context, shell: &mut Shell, actions: Vec<Value>) {
         if actions.is_empty() || self.closed {
             return;
         }
@@ -185,10 +322,51 @@ impl Table {
             self.view = self.session.state.scene.clone();
             self.follow = true;
         }
+        self.notes.tick(&ctx, shell);
+        // Spieler sehen den Atlas nur solange die Welt freigegeben ist.
+        if !self.session.is_gm() && self.stage == Stage::World && !self.session.state.world.show {
+            self.stage = Stage::Play;
+        }
         let mut out = Vec::new();
-        self.side(ui, shell, &mut out);
+        self.play_sounds(&ctx, shell, &mut out);
+        if self.stage != Stage::World {
+            self.side(ui, shell, &mut out);
+        }
         self.header(ui, shell, &mut out);
-        self.board(ui, shell, &mut out);
+        self.center(ui, shell, &mut out);
+        self.detached(&ctx, shell, &mut out);
+        self.floating(&ctx, shell, Panel::Sight, &mut out);
+        self.floating(&ctx, shell, Panel::Sound, &mut out);
+        let clicked = (self.map.selection.len() == 1).then(|| self.map.selection.first()).flatten();
+        let clicked = clicked.and_then(|id| self.session.state.scenes.get(&self.view)?.tokens.get(id));
+        self.fight.follow(clicked.map_or("", |t| &t.char));
+        if let Some(aim) = self.fight.aim.take() {
+            self.map.aim = Some(aim);
+        }
+        match self.figures.wish.take() {
+            Some(super::figuren::Wish::New) => {
+                let gm = self.session.is_gm();
+                let name = if gm { "" } else { self.session.state.players.get(self.session.me()).map_or("", |p| p.name.as_str()) };
+                self.sheet.create(&ctx, name, gm);
+            }
+            Some(super::figuren::Wish::Sheet(cid)) => {
+                self.sheet.read(&ctx, &self.session, &cid);
+            }
+            Some(super::figuren::Wish::Talk(cid)) => self.talk.open(&cid),
+            None => {}
+        }
+        self.talk.show(&ctx, shell, &mut self.session, &mut out);
+        self.tale.show(&ctx, shell, &self.session, &mut out);
+        self.handouts.overlay(&ctx, shell, &self.session);
+        if let Some(wish) = self.story.wish.take() {
+            self.ai.wish_scene(&wish);
+            if self.stage == Stage::Prepare {
+                self.prep = Panel::Ai;
+            } else {
+                self.tab = Panel::Ai;
+            }
+        }
+        self.sheet.show(&ctx, shell, &self.session, &mut out);
         if let Some(mut g) = self.generator.take() {
             let mut view = self.view.clone();
             let open = g.show(&ctx, shell, &self.session, &mut view, &mut out);
@@ -203,7 +381,7 @@ impl Table {
             }
         }
         let leave = self.confirm_leave(&ctx, shell);
-        if !leave && !self.closed && self.generator.is_none() {
+        if !leave && !self.closed && self.generator.is_none() && !shell.settings_open && !shell.guided && self.stage != Stage::World && !self.world.wege.busy() {
             self.keys(&ctx, &mut out);
         }
         self.dispatch(&ctx, shell, out);
@@ -232,9 +410,17 @@ impl Table {
             let die = Die::new(20, 20);
             let rot = math::matmul(&math::rotation([0.3, 1.0, 0.2], t as f32 * 1.3), &die.facing(&widgets::rest(die.kind, 0.0, 0.0)));
             let look = widgets::dice3d::Look { glow: 0.12, ..widgets::dice3d::Look::of(theme::hex(&shell.prefs.color)) };
-            let tex = ui.ctx().load_texture("warten", widgets::dice3d::render(&die, &rot, &look, &kit.marble, 190), egui::TextureOptions::LINEAR);
+            let img = widgets::dice3d::render(&die, &rot, &look, &kit.marble, 190);
+            let id = egui::Id::unique("warten");
+            let tex = match ui.ctx().data(|d| d.get_temp::<TextureHandle>(id)) {
+                Some(mut tex) => {
+                    tex.set(img, egui::TextureOptions::LINEAR);
+                    tex
+                }
+                None => ui.ctx().load_texture("warten", img, egui::TextureOptions::LINEAR),
+            };
             widgets::sprite(p, &tex, c, egui::Vec2::splat(170.0), 0.0, Color32::WHITE);
-            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("warten"), tex));
+            ui.ctx().data_mut(|d| d.insert_temp(id, tex));
             ui.vertical_centered(|ui| {
                 ui.add_space(r.height() * 0.4 + 175.0);
                 let (title, text) = match &self.session.side {
@@ -252,8 +438,8 @@ impl Table {
                 }
             });
         });
-        let calm = widgets::kit(ui.ctx()).reduced();
-        ui.ctx().request_repaint_after(Duration::from_millis(if calm { 500 } else { 33 }));
+        widgets::keep_moving(ui.ctx());
+        ui.ctx().request_repaint_after(Duration::from_millis(500));
         cancel
     }
 
@@ -268,6 +454,16 @@ impl Table {
             p.add(widgets::gradient(r, Color32::from_black_alpha(40), Color32::from_black_alpha(170)));
             // Messingleiste: nur die Unterkante des Fensterrahmens
             p.add(kit.window.shape(Rect::from_min_max(r.min - vec2(80.0, 200.0), r.max + vec2(80.0, 0.0)), 50.0, Color32::WHITE));
+            // Wird es eng, bleiben von Knöpfen und Status nur die Symbole, zuletzt fällt der Titel weg.
+            let full = ui.available_width();
+            let elsewhere = gm && self.view != self.session.state.scene;
+            let buttons = |compact: bool| match (gm, compact) {
+                (false, _) => 190.0,
+                (true, false) => 228.0 + 130.0 + 330.0 + if elsewhere { 160.0 } else { 0.0 },
+                (true, true) => 253.0 + 38.0 + 330.0 + if elsewhere { 38.0 } else { 0.0 },
+            };
+            let compact = full < buttons(false) + 180.0 + 140.0;
+            let fixed = buttons(compact) + if compact { 90.0 } else { 160.0 } + 60.0;
             ui.horizontal_centered(|ui| {
                 match &kit.pictures.logo {
                     Some(tex) => {
@@ -276,16 +472,26 @@ impl Table {
                     }
                     None => shell.art.show(ui, "dice-twenty-faces-twenty", 28.0, theme::BRASS),
                 }
-                let room = (ui.available_width() - if gm { 520.0 } else { 260.0 }).clamp(80.0, 300.0);
-                let name = ui.fonts_mut(|f| f.layout_no_wrap(self.session.state.name.clone(), head(22.0), theme::INK)).size().x;
-                let title = egui::Label::new(egui::RichText::new(&self.session.state.name).font(head(22.0)).color(theme::BRASS_HI)).truncate();
-                ui.add_sized(vec2(name.min(room) + 2.0, 30.0), title);
-                ui.add_space(4.0);
+                if gm {
+                    ui.allocate_ui(vec2(250.0, 34.0), |ui| {
+                        ui.set_width(250.0);
+                        widgets::segmented(ui, &mut self.stage, &Stage::NAMES);
+                        super::fuehrung::mark(ui.ctx(), "ansichten", ui.min_rect());
+                    });
+                }
+                let room = (full - fixed).min(300.0);
+                if room >= 70.0 {
+                    let name = ui.fonts_mut(|f| f.layout_no_wrap(self.session.state.name.clone(), head(22.0), theme::INK)).size().x;
+                    let title = egui::Label::new(egui::RichText::new(&self.session.state.name).font(head(22.0)).color(theme::BRASS_HI)).truncate();
+                    ui.add_sized(vec2(name.min(room) + 2.0, 30.0), title);
+                    ui.add_space(4.0);
+                }
                 let state = &self.session.state;
                 if gm {
                     let current = state.scenes.get(&self.view).map_or(String::new(), |s| s.name.clone());
+                    let from = ui.cursor().left();
                     let mut pick = self.view.clone();
-                    widgets::combo(ui, "szene", 190.0, &current, |ui| {
+                    widgets::combo(ui, "szene", if compact { 150.0 } else { 190.0 }, &current, |ui| {
                         for (id, sc) in &state.scenes {
                             let mark = if *id == state.scene { "  · Gruppe" } else { "" };
                             ui.selectable_value(&mut pick, id.clone(), format!("{}{mark}", sc.name));
@@ -295,17 +501,46 @@ impl Table {
                         self.follow = pick == state.scene;
                         self.view = pick;
                     }
-                    if btn("Neue Karte").icon("treasure-map").small().show(ui, &mut shell.art).clicked() {
+                    let label = |text: &'static str| if compact { "" } else { text };
+                    if btn(label("Neue Karte")).icon("treasure-map").small().tip("Neue Karte").show(ui, &mut shell.art).clicked() {
                         self.generator = Some(Generator::new(ui.ctx()));
                     }
-                    if self.view != state.scene && btn("Für alle zeigen").icon("eyeball").small().primary().show(ui, &mut shell.art).clicked() {
+                    if self.view != state.scene && btn(label("Für alle zeigen")).icon("eyeball").small().primary().tip("Für alle zeigen").show(ui, &mut shell.art).clicked() {
                         out.push(json!({ "type": "scene.activate", "id": self.view }));
                         self.follow = true;
                     }
+                    super::fuehrung::mark(ui.ctx(), "szene", Rect::from_x_y_ranges(from..=ui.cursor().left() - 6.0, r.shrink(10.0).y_range()));
                 } else if let Some(sc) = state.scenes.get(&self.view) {
-                    ui.label(egui::RichText::new(&sc.name).font(body(16.0)).color(theme::INK_2));
+                    let on = self.stage == Stage::World;
+                    if state.world.show && btn("Welt").icon("globe").small().on(on).tip("Welt zeigen (besuchte Orte)").show(ui, &mut shell.art).clicked() {
+                        self.stage = if on { Stage::Play } else { Stage::World };
+                    }
+                    ui.add(egui::Label::new(egui::RichText::new(&sc.name).font(body(16.0)).color(theme::INK_2)).truncate());
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let tools = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if btn("").icon("cog").ghost().small().tip("Einstellungen").show(ui, &mut shell.art).clicked() {
+                        shell.settings_open = true;
+                    }
+                    // ohne Seitenleiste braucht der Ausgang hier einen Platz
+                    if self.stage == Stage::World && btn("").icon("exit-door").ghost().small().tip("Tisch verlassen").show(ui, &mut shell.art).clicked() {
+                        self.leave = true;
+                    }
+                    let seen = self.sight_float || fenster::is_open(shell, Panel::Sight);
+                    if gm && btn("").icon("eyeball").ghost().small().on(seen).tip("Spielersicht einblenden").show(ui, &mut shell.art).clicked() {
+                        self.sight_float = !seen;
+                        if seen {
+                            fenster::set_open(shell, Panel::Sight, false);
+                        } else {
+                            self.sight.fit();
+                        }
+                    }
+                    let open = self.sound_float || fenster::is_open(shell, Panel::Sound);
+                    if gm && btn("").icon("musical-notes").ghost().small().on(open).tip("Soundboard").show(ui, &mut shell.art).clicked() {
+                        self.sound_float = !open;
+                        if open {
+                            fenster::set_open(shell, Panel::Sound, false);
+                        }
+                    }
                     let (color, text) = match &self.session.side {
                         Side::Host(h) => {
                             let n = self.session.state.players.values().filter(|p| p.online).count();
@@ -336,22 +571,33 @@ impl Table {
                         shell.art.paint(ui.painter(), icon, r.shrink(2.0), tint);
                         resp.on_hover_text(tip);
                     }
-                    ui.label(egui::RichText::new(text).font(body(14.0)).color(theme::INK_2));
-                    let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
+                    if !compact {
+                        ui.label(egui::RichText::new(&text).font(body(14.0)).color(theme::INK_2));
+                    }
+                    let (r, resp) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
                     widgets::gem(ui, r.center(), 5.0, color, 0.9);
+                    if compact {
+                        resp.on_hover_text(text);
+                    }
                 });
+                super::fuehrung::mark(ui.ctx(), "kopf", tools.response.rect.intersect(r));
             });
         });
     }
 
     fn side(&mut self, ui: &mut Ui, shell: &mut Shell, out: &mut Vec<Value>) {
-        egui::Panel::right("seite").resizable(false).show_separator_line(false).exact_size(396.0).frame(egui::Frame::new()).show(ui, |ui| {
+        let gm = self.session.is_gm();
+        let tabs = self.stage.tabs(gm);
+        let width = widgets::glide(ui.ctx(), egui::Id::unique("leistenbreite"), if self.stage == Stage::Prepare { 440.0 } else { 396.0 }, 0.25);
+        egui::Panel::right("seite").resizable(false).show_separator_line(false).exact_size(width).frame(egui::Frame::new()).show(ui, |ui| {
             let r = ui.max_rect();
             let inner = widgets::rail(ui, r);
+            super::fuehrung::mark(ui.ctx(), "leiste", r);
             // Neben dem Giebel: links die Einladung, rechts der Ausgang
             let spot = |x: f32| Rect::from_center_size(egui::pos2(x, r.top() + widgets::RAIL_TOP * 0.5), vec2(38.0, 38.0));
             if let Side::Host(h) = &self.session.side {
                 let ticket = h.ticket.clone();
+                super::fuehrung::mark(ui.ctx(), "einladung", spot(r.left() + 60.0));
                 let mut c = ui.new_child(egui::UiBuilder::new().max_rect(spot(r.left() + 60.0)));
                 if btn("").icon("share").primary().enabled(!ticket.is_empty()).tip("Einladung kopieren").show(&mut c, &mut shell.art).clicked() {
                     ui.ctx().copy_text(ticket);
@@ -366,19 +612,248 @@ impl Table {
             let ui = &mut ui;
             ui.set_clip_rect(inner);
             ui.spacing_mut().item_spacing.y = 5.0;
-            let items = TABS.map(|(tab, name, icon)| (tab, name, icon, if tab == Tab::Chat { self.unread } else { 0 }));
-            widgets::tabs(ui, &mut shell.art, &mut self.tab, &items);
-            let tab = self.tab;
-            widgets::slide_in(ui, tab, vec2(34.0, 0.0), |ui| match tab {
-                Tab::Chat => {
+            let prepare = self.stage == Stage::Prepare;
+            let mut current = if prepare { self.prep } else { self.tab };
+            if !tabs.contains(&current) {
+                current = tabs[0];
+            }
+            let items: Vec<_> = tabs
+                .iter()
+                .map(|&p| (p, if prepare && p == Panel::Figures { "NPCs" } else { p.title() }, p.icon(), match p {
+                    Panel::Chat => self.unread,
+                    Panel::Items => Schatz::open_proposals(&self.session),
+                    // Anträge vom Bogen (eigene Zauber und Talente) sollen nicht übersehen werden
+                    Panel::Figures if self.session.is_gm() => self.session.state.chars.values().map(crate::sheet::open_requests).sum(),
+                    _ => 0,
+                }))
+                .collect();
+            let top = ui.cursor().top();
+            for row in items.chunks(fenster::TAB_ROW) {
+                widgets::tabs(ui, &mut shell.art, &mut current, row);
+            }
+            super::fuehrung::mark(ui.ctx(), "reiter", Rect::from_x_y_ranges(inner.x_range(), top..=ui.cursor().top()));
+            if prepare {
+                self.prep = current;
+            } else {
+                self.tab = current;
+            }
+            if fenster::is_open(shell, current) {
+                if current == Panel::Chat {
                     self.unread = 0;
-                    let rolling = self.roll.as_ref().filter(|r| r.rolling(ui.ctx())).map(|r| r.caption.id.as_str());
-                    self.chat.ui(ui, shell, &self.session, rolling, out);
                 }
-                Tab::Figures => self.figures.ui(ui, shell, &self.session, out),
-                Tab::Table => self.tabletop.ui(ui, shell, &self.session, out),
+                if Self::elsewhere(ui, shell, current) {
+                    fenster::set_open(shell, current, false);
+                }
+                return;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                ui.set_height(26.0);
+                if btn("In eigenes Fenster").icon("window").ghost().small().show(ui, &mut shell.art).clicked() {
+                    Self::detach(shell, current);
+                }
             });
+            widgets::slide_in(ui, (prepare, current), vec2(34.0, 0.0), |ui| self.panel(ui, shell, current, out));
         });
+    }
+
+    fn detach(shell: &mut Shell, panel: Panel) {
+        fenster::set_open(shell, panel, true);
+        if shell.vsync_active {
+            shell.toasts.info("Falls es mit mehreren Fenstern ruckelt: nach einem Neustart läuft alles flüssig.");
+        }
+    }
+
+    /// Platzhalter für einen abgelösten Bereich; true = zurückholen.
+    fn elsewhere(ui: &mut Ui, shell: &mut Shell, panel: Panel) -> bool {
+        let t = widgets::appear(ui.ctx(), ui.scope_id().with(("woanders", panel)), 0.3);
+        ui.add_space(46.0);
+        ui.vertical_centered(|ui| {
+            ui.multiply_opacity(t);
+            shell.art.show(ui, panel.icon(), 62.0, theme::BRASS);
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new(panel.title()).font(head(22.0)).color(theme::BRASS_HI));
+            widgets::hint(ui, "läuft in einem eigenen Fenster.");
+            ui.add_space(8.0);
+            btn("Zurückholen").icon("return-arrow").show(ui, &mut shell.art).clicked()
+        })
+        .inner
+    }
+
+    /// Inhalt eines Bereichs, angedockt oder im eigenen Fenster.
+    fn panel(&mut self, ui: &mut Ui, shell: &mut Shell, panel: Panel, out: &mut Vec<Value>) {
+        match panel {
+            Panel::Map => self.board(ui, shell, out),
+            Panel::Chat => {
+                self.unread = 0;
+                let rolling = self.roll.as_ref().filter(|r| r.rolling(ui.ctx())).map(|r| r.caption.id.as_str());
+                self.chat.ui(ui, shell, &self.session, rolling, out);
+            }
+            Panel::Figures => self.figures.ui(ui, shell, &self.session, &self.view, out),
+            Panel::Fight => self.fight.ui(ui, shell, &self.session, &self.view, out),
+            Panel::Notes => self.notes.ui(ui, shell, &self.session),
+            Panel::Handouts => self.handouts.ui(ui, shell, &self.session, out),
+            Panel::Journal => self.journal.ui(ui, shell, &self.session, out),
+            Panel::Tables => self.tables.ui(ui, shell, &self.session, out),
+            Panel::Rules => self.rules.ui(ui, shell, self.session.is_gm()),
+            Panel::Story => self.story.ui(ui, shell, &self.session, &self.view, out),
+            Panel::Ai => self.ai.ui(ui, shell, &self.session, &self.view, out),
+            Panel::Voices => self.voices.ui(ui, shell, &self.session, &self.view, out),
+            Panel::Table => self.tabletop.ui(ui, shell, &self.session, &self.view, out),
+            Panel::Maps => match self.maps.ui(ui, shell, &self.session, &self.view, out) {
+                Some(Wish::NewMap) => self.generator = Some(Generator::new(ui.ctx())),
+                Some(Wish::Look(id)) => {
+                    self.follow = id == self.session.state.scene;
+                    self.view = id;
+                }
+                None => {}
+            },
+            Panel::Items => self.treasure.ui(ui, shell, &self.session, &self.view, &mut self.trade, out),
+            Panel::Draw => {
+                self.sketch.ui(ui, shell, &self.session, &self.view, self.map.view_center(), out);
+                if std::mem::take(&mut self.sketch.on_map) {
+                    self.map.opts.tool = Tool::Draw;
+                }
+            }
+            Panel::Sight => self.sight.ui(ui, shell, &self.session),
+            Panel::Sound => self.soundboard.ui(ui, shell, &mut self.sound, &self.session, &self.view, out),
+        }
+    }
+
+    /// Mitte des Hauptfensters.
+    fn center(&mut self, ui: &mut Ui, shell: &mut Shell, out: &mut Vec<Value>) {
+        let world = self.stage == Stage::World;
+        if !world && !fenster::is_open(shell, Panel::Map) {
+            self.board(ui, shell, out);
+            return;
+        }
+        if world {
+            match self.world.ui(ui, shell, &self.session, &self.view, out) {
+                Some(welt::Wish::Open(id)) => {
+                    self.follow = id == self.session.state.scene;
+                    self.view = id;
+                    self.stage = Stage::Play;
+                    self.map.fit();
+                }
+                Some(welt::Wish::NewMap) => self.generator = Some(Generator::new(ui.ctx())),
+                None => {}
+            }
+            return;
+        }
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::VOID)).show(ui, |ui| {
+            ui.add_space(ui.available_height() * 0.22);
+            if Self::elsewhere(ui, shell, Panel::Map) {
+                fenster::set_open(shell, Panel::Map, false);
+                self.map.fit();
+            }
+        });
+    }
+
+    /// Alle abgelösten Bereiche als eigene Fenster.
+    fn detached(&mut self, ctx: &egui::Context, shell: &mut Shell, out: &mut Vec<Value>) {
+        let gm = self.session.is_gm();
+        let mut windows = std::mem::take(&mut self.windows);
+        for panel in Panel::ALL {
+            if !fenster::is_open(shell, panel) || (panel.gm_only() && !gm) {
+                continue;
+            }
+            windows.show(ctx, shell, panel, |ui, shell| {
+                if panel == Panel::Map {
+                    self.board(ui, shell, out);
+                    if self.generator.is_none() && !self.leave {
+                        self.keys(ui.ctx(), out);
+                    }
+                    return;
+                }
+                let r = ui.max_rect();
+                let inner = widgets::rail(ui, r);
+                let spot = Rect::from_center_size(egui::pos2(r.left() + 60.0, r.top() + widgets::RAIL_TOP * 0.5), vec2(38.0, 38.0));
+                let mut c = ui.new_child(egui::UiBuilder::new().id_salt("zurueck").max_rect(spot));
+                if btn("").icon("return-arrow").tip("Wieder andocken").show(&mut c, &mut shell.art).clicked() {
+                    fenster::set_open(shell, panel, false);
+                    self.sight_float |= panel == Panel::Sight;
+                    self.sound_float |= panel == Panel::Sound;
+                }
+                let mut ui = ui.new_child(egui::UiBuilder::new().id_salt(("fenster", panel)).max_rect(inner));
+                ui.set_clip_rect(inner);
+                ui.spacing_mut().item_spacing.y = 5.0;
+                ui.vertical_centered(|ui| ui.label(egui::RichText::new(panel.title()).font(head(21.0)).color(theme::BRASS_HI)));
+                self.panel(&mut ui, shell, panel, out);
+                if panel == Panel::Sound {
+                    self.hotkeys(ui.ctx(), out);
+                }
+            });
+        }
+        windows.tick(ctx, shell);
+        self.windows = windows;
+    }
+
+    /// Spielersicht und Soundboard als schwebende, verschiebbare Fenster im Hauptfenster.
+    fn floating(&mut self, ctx: &egui::Context, shell: &mut Shell, panel: Panel, out: &mut Vec<Value>) {
+        let sight = panel == Panel::Sight;
+        let float = if sight { self.sight_float } else { self.sound_float };
+        if !float || !self.session.is_gm() || fenster::is_open(shell, panel) {
+            return;
+        }
+        let id = egui::Id::unique(("schwebt", panel.key()));
+        let t = widgets::appear(ctx, id.with("an"), 0.25);
+        let (pos, size) = if sight { (self.area.left_top() + vec2(90.0, 60.0), vec2(480.0, 470.0)) } else { (self.area.right_top() + vec2(-440.0, 70.0), vec2(420.0, 560.0)) };
+        egui::Window::new(panel.title())
+            .id(id)
+            .title_bar(false)
+            .frame(egui::Frame::NONE)
+            .default_pos(pos)
+            .default_size(size)
+            .min_size(vec2(360.0, 340.0))
+            .show(ctx, |ui| {
+                ui.multiply_opacity(t);
+                let (r, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
+                let kit = widgets::kit(ui.ctx());
+                kit.shade(ui.painter(), r.center() + vec2(0.0, 10.0), r.size() * 0.62, 0.7);
+                ui.painter().add(widgets::panel(&kit, r, 44.0));
+                let mut c = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink(16.0)));
+                c.set_clip_rect(r.shrink(8.0));
+                let (mut close, mut detach) = (false, false);
+                c.horizontal(|ui| {
+                    ui.label(egui::RichText::new(panel.title()).font(head(19.0)).color(theme::BRASS_HI));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        close = btn("").icon("cross-mark").ghost().small().tip("Schließen").show(ui, &mut shell.art).clicked();
+                        detach = btn("").icon("window").ghost().small().tip("In eigenes Fenster").show(ui, &mut shell.art).clicked();
+                    });
+                });
+                if close || detach {
+                    *(if sight { &mut self.sight_float } else { &mut self.sound_float }) = false;
+                }
+                if detach {
+                    Self::detach(shell, panel);
+                    if sight {
+                        self.sight.fit();
+                    }
+                }
+                self.panel(&mut c, shell, panel, out);
+            });
+    }
+
+    /// Ereignisgeräusche, Musik und Dateien, dazu die Atmosphäre des Spielstands.
+    fn play_sounds(&mut self, ctx: &egui::Context, shell: &mut Shell, out: &mut Vec<Value>) {
+        let done = self.sound.tick(ctx, &shell.audio, &mut self.session, &mut shell.toasts);
+        klang::imported(&self.session.state, done, shell, out);
+        if self.heard != self.session.rev {
+            self.heard = self.session.rev;
+            shell.audio.apply_ambiences(self.session.state.audio.amb.iter().map(|(k, v)| (k.as_str(), *v as f32)));
+        }
+    }
+
+    /// Zifferntasten 1–9 der Spielleitung.
+    fn hotkeys(&mut self, ctx: &egui::Context, out: &mut Vec<Value>) {
+        if !self.session.is_gm() || ctx.egui_wants_keyboard_input() || self.dialogs.busy() || self.trade.busy() || self.shop.busy() || self.sheet.is_open() {
+            return;
+        }
+        const DIGITS: [Key; 9] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+        for (n, key) in (1..).zip(DIGITS) {
+            if ctx.input(|i| i.key_pressed(key) && !i.modifiers.command) {
+                out.extend(crate::sound::hotkey(&self.session.state, n));
+            }
+        }
     }
 
     fn board(&mut self, ui: &mut Ui, shell: &mut Shell, out: &mut Vec<Value>) {
@@ -393,9 +868,43 @@ impl Table {
                 self.map.opts.tool = Tool::Select;
             }
             let view = View { state: &self.session.state, scene: sc, me: self.session.me(), gm };
+            self.map.talking.clone_from(&shell.voice.talking);
             let resp = self.map.show(ui, &mut shell.art, &view, out);
             self.area = resp.rect;
+            super::fuehrung::mark(ui.ctx(), "karte", resp.rect);
         });
+        for request in std::mem::take(&mut self.map.requests) {
+            match request {
+                crate::map::Request::Talk { char } => self.talk.open(&char),
+                crate::map::Request::Shop { shop } => self.shop.open(&shop),
+                crate::map::Request::Way { scene, id, x, y } => self.world.wege.edit(&self.session.state, &scene, &id, x, y),
+                crate::map::Request::Look(id) => {
+                    self.follow = id == self.session.state.scene;
+                    self.view = id;
+                }
+                crate::map::Request::Check(ask) => self.checks.open(ask),
+                crate::map::Request::Lock(lock) => self.checks.edit_lock(lock),
+                crate::map::Request::Trade { from, to } => self.trade.open(Trade { from, to, item: String::new() }),
+                other => self.dialogs.open(other),
+            }
+        }
+        self.dialogs.show(&ctx, shell, &self.session, out);
+        if let Some(t) = self.treasure.trade.take().or_else(|| self.sheet.trade(&ctx)) {
+            self.trade.open(t);
+        }
+        if !self.dialogs.busy() && !self.sheet.is_open() {
+            self.trade.show(&ctx, shell, &self.session, out);
+        }
+        if !self.dialogs.busy() && !self.sheet.is_open() && !self.trade.busy() {
+            if let Some(cid) = self.shop.show(&ctx, shell, &self.session, out) {
+                self.talk.open(&cid);
+            }
+        }
+        let gm_now = self.session.is_gm();
+        // im Atlas zeichnet er seine Fenster selbst
+        if gm_now && self.stage != Stage::World {
+            self.world.wege.show(&ctx, shell, &self.session, out);
+        }
         let area = self.area;
         if area.width() < 50.0 {
             return;
@@ -405,7 +914,15 @@ impl Table {
         self.view_controls(&ctx, shell, area);
         self.players_and_banner(&ctx, shell, area, out);
         self.selection_card(&ctx, shell, area, out);
-        if self.roll.as_mut().is_some_and(|r| !r.show(&ctx, area)) {
+        wege::board_hint(&ctx, shell, area, &self.session, &self.view, &self.map.selection, out);
+        self.shop.hint(&ctx, shell, &self.session, area);
+        let rolling = self.roll.is_some();
+        self.checks.show(&ctx, shell, &self.session, area, rolling, out);
+        if self.sheet.is_open() {
+            self.checks.remind(shell, &self.session);
+        }
+        let low = if self.roll_low { area.with_min_y(area.bottom() - (area.height() * 0.45).max(330.0)) } else { area };
+        if self.roll.as_mut().is_some_and(|r| !r.show(&ctx, low)) {
             self.roll = None;
         }
     }
@@ -420,7 +937,7 @@ impl Table {
             widgets::frame(ui, 11, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 for (tool, name, icon, _, gm_only) in Tool::ALL {
-                    if gm_only && !gm {
+                    if gm_only && !gm || tool == Tool::Draw && !gm && !self.session.state.settings.draw {
                         continue;
                     }
                     if btn("").icon(icon).ghost().on(self.map.opts.tool == tool).tip(name).show(ui, &mut shell.art).clicked() {
@@ -428,11 +945,23 @@ impl Table {
                     }
                 }
             });
+            super::fuehrung::mark(ui.ctx(), "werkzeuge", ui.min_rect());
         });
     }
 
     fn tool_options(&mut self, ctx: &egui::Context, shell: &mut Shell, area: Rect, out: &mut Vec<Value>) {
         let tool = self.map.opts.tool;
+        if tool == Tool::Draw {
+            let gm = self.session.is_gm();
+            let Some(sc) = self.session.state.scenes.get(&self.view) else { return };
+            Self::overlay(ctx, "stiftoptionen", Align2::LEFT_TOP, area.left_top() + vec2(82.0, 10.0), |ui| {
+                widgets::frame(ui, 17, |ui| {
+                    ui.set_width(236.0);
+                    pen_options(ui, &mut shell.art, &mut self.map.opts.pen, sc, self.session.me(), gm, out);
+                });
+            });
+            return;
+        }
         if !matches!(tool, Tool::Paint | Tool::Fog | Tool::Measure) {
             return;
         }
@@ -550,19 +1079,20 @@ impl Table {
         let elsewhere = gm && self.view != state.scene;
         let me = self.session.me();
         let no_hero = !gm && !state.chars.values().any(|c| c.owners.get(me) == Some(&true));
-        let online: Vec<(&str, &str)> = state.players.values().filter(|p| p.online).map(|p| (p.name.as_str(), p.color.as_str())).collect();
+        let online: Vec<&str> = state.players.values().filter(|p| p.online && p.id != "gm").map(|p| p.id.as_str()).collect();
         let top = egui::pos2(area.center().x, area.top() + 10.0);
-        let mut below = 0.0;
-        if !online.is_empty() && !matches!(self.map.opts.tool, Tool::Paint | Tool::Fog) {
+        // beim Zielen gehört der Platz oben dem Hinweis auf der Karte
+        let aiming = self.map.aim.is_some();
+        let mut below = if aiming { 46.0 } else { 0.0 };
+        if !aiming && !online.is_empty() && !matches!(self.map.opts.tool, Tool::Paint | Tool::Fog | Tool::Draw) {
             below = 46.0;
             Self::overlay(ctx, "am_tisch", Align2::CENTER_TOP, top, |ui| {
                 let under = ui.painter().add(egui::Shape::Noop);
                 let out = egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 7)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        for (name, color) in &online {
-                            let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
-                            widgets::gem(ui, r.center(), 5.0, theme::hex(color), 0.6);
-                            ui.label(egui::RichText::new(*name).font(bold(13.5)).color(theme::INK));
+                    ui.set_max_width((area.width() - 190.0).max(160.0));
+                    ui.horizontal_wrapped(|ui| {
+                        for pid in std::iter::once("gm").chain(online.iter().copied()) {
+                            super::stimmen::chip(ui, &mut shell.art, &shell.voice, state, pid);
                         }
                     });
                 });
@@ -571,15 +1101,22 @@ impl Table {
                 ui.painter().set(under, egui::Shape::Vec(vec![widgets::gradient(r.shrink(2.0), Color32::from_rgb(0x1c, 0x26, 0x26), Color32::from_rgb(0x0d, 0x12, 0x12)), kit.button.shape(r, 13.0, Color32::WHITE)]));
             });
         }
-        if !elsewhere && !(no_hero && self.tab != Tab::Figures) {
+        // neben offenen Werkzeugoptionen ist auf schmalen Karten kein Platz
+        let crowded = area.width() < 640.0 && matches!(self.map.opts.tool, Tool::Paint | Tool::Fog | Tool::Measure | Tool::Draw);
+        let choosing = self.stage == Stage::Play && self.tab == Panel::Figures;
+        if crowded || (!elsewhere && !(no_hero && !choosing)) {
             return;
         }
+        // auf schmalen Karten nur die Knöpfe, sonst läge der Hinweis über den Werkzeugen
+        let tight = area.width() < 640.0;
         Self::overlay(ctx, "banner", Align2::CENTER_TOP, top + vec2(0.0, below), |ui| {
             ui.vertical_centered(|ui| {
                 if elsewhere {
                     widgets::frame(ui, 14, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Die Gruppe ist noch woanders.").font(body(15.0)));
+                            if !tight {
+                                ui.label(egui::RichText::new("Die Gruppe ist noch woanders.").font(body(15.0)));
+                            }
                             if btn("Alle hierher holen").small().primary().show(ui, &mut shell.art).clicked() {
                                 out.push(json!({ "type": "scene.activate", "id": self.view }));
                                 self.follow = true;
@@ -590,12 +1127,14 @@ impl Table {
                         });
                     });
                 }
-                if no_hero && self.tab != Tab::Figures {
+                if no_hero && !choosing {
                     widgets::frame(ui, 14, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Du hast noch keine Figur.").font(body(15.0)));
+                            if !tight {
+                                ui.label(egui::RichText::new("Du hast noch keine Figur.").font(body(15.0)));
+                            }
                             if btn("Figur wählen").icon("meeple").small().primary().show(ui, &mut shell.art).clicked() {
-                                self.tab = Tab::Figures;
+                                (self.stage, self.tab) = (Stage::Play, Panel::Figures);
                             }
                         });
                     });
@@ -617,6 +1156,7 @@ impl Table {
         let gm = self.session.is_gm();
         let c = state.chars.get(&t.char);
         let mine = gm || c.is_some_and(|c| c.owners.get(self.session.me()) == Some(&true));
+        let mut open_sheet = None;
         Self::overlay(ctx, "auswahl", Align2::RIGHT_BOTTOM, area.right_bottom() + vec2(-10.0, -10.0), |ui| {
             widgets::frame(ui, 18, |ui| {
                 ui.set_width(236.0);
@@ -645,7 +1185,7 @@ impl Table {
                         let (r, _) = ui.allocate_exact_size(vec2(if mine { 160.0 } else { 232.0 }, 22.0), egui::Sense::hover());
                         let text = format!("{} / {}", fmt_num(cur), fmt_num(max));
                         widgets::bar(ui, egui::Id::unique(("auswahl-lp", &t.id)), r, (cur / max) as f32, &text);
-                        if mine && btn("+").small().show(ui, &mut shell.art).clicked() {
+                        if mine && (gm || pnp_rules::guard::free_sheets(state)) && btn("+").small().show(ui, &mut shell.art).clicked() {
                             step(1.0, out);
                         }
                     });
@@ -657,8 +1197,16 @@ impl Table {
                 if !t.info.is_empty() {
                     widgets::hint(ui, t.info.clone());
                 }
+                if let Some(c) = c.filter(|c| mine && !c.sheet.is_empty()) {
+                    if btn("Bogen aufschlagen").icon("open-book").small().show(ui, &mut shell.art).clicked() {
+                        open_sheet = Some(c.id.clone());
+                    }
+                }
             });
         });
+        if let Some(cid) = open_sheet {
+            self.figures.wish = Some(super::figuren::Wish::Sheet(cid));
+        }
     }
 
     fn confirm_leave(&mut self, ctx: &egui::Context, shell: &mut Shell) -> bool {
@@ -682,7 +1230,7 @@ impl Table {
     }
 
     fn keys(&mut self, ctx: &egui::Context, out: &mut Vec<Value>) {
-        if ctx.egui_wants_keyboard_input() {
+        if ctx.egui_wants_keyboard_input() || self.dialogs.busy() || self.trade.busy() || self.shop.busy() || self.sheet.is_open() {
             return;
         }
         let gm = self.session.is_gm();
@@ -692,6 +1240,7 @@ impl Table {
                 self.map.opts.tool = tool;
             }
         }
+        self.hotkeys(ctx, out);
         if pressed(Key::Num0) {
             self.map.fit();
         }

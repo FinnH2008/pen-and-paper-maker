@@ -23,6 +23,30 @@ Am Paket-Wurzelpfad (`pnp_core::…`):
 - `view_for(&Campaign, pid) -> Campaign`: Sicht eines Spielers ohne Geheimnisse. Nur diese an Spieler schicken.
 - `resolver(&Campaign, cid).get(name)`, `field_value(&Campaign, cid, feld)`, `turn_order(&Combat)`, `can_control(&Campaign, &Actor, cid)`.
 
+Kisten: `Token.loot = Some(Loot { state: "closed" | "open" | "locked", items })`, Einträge wie im Figurenbogen
+(`Item`: `name`, `qty`, `art`, `text`). Die Spielleitung stellt hin, befüllt und ändert mit `set`/`merge`/`del` unter
+`scenes.<sid>.tokens.<tid>.loot`. Spieler: `loot.open {scene,id}`, `loot.close`, `loot.take {scene,id,item,char,qty?}`,
+jeweils nur mit eigener Figur direkt daneben. `view_for` zeigt den Inhalt nur offener Kisten.
+
+Items (`things.rs`): `Campaign.library` ist der Vorrat der Spielleitung (Spieler sehen ihn nicht), `Item.props` die Werte
+eigener Items (Art, Seltenheit, Stufe, Preis, Wirkung); an solchen Items ändern Spieler nur die Anzahl. Aktionen:
+`item.give {from,to,item,qty?}`, `item.drop {scene,char,item,qty?}` (Beutel auf der Karte), `item.use {char,item}`,
+`sketch.place {scene,art,x,y,size?,name}` und `sketch.del {scene,id}` (eigene Zeichnung als Gegenstand).
+Vorschläge (`Campaign.proposals`): Spieler `prop.submit {char,item,note}`, `prop.withdraw {id}`; nur die Spielleitung
+`prop.decide {id,verdict:"ok"|"changed"|"no",item?,comment}`. Spieler sehen nur die eigenen.
+
+Logbuch und Aufgaben: alle schreiben mit `journal.write {id?,title,text}` / `journal.remove {id}` (Mitspieler nur
+eigene, höchstens 100; `JournalEntry.by`). `Campaign.quests` führt die Spielleitung (`set`/`del`); `view_for` zeigt nur
+freigegebene ohne geheime Schritte und Notiz. `table.roll` würfelt auch mitgelieferte Vorlagen (`data/tables.json` und
+`data/tables-mehr.txt`); eine eigene Tabelle mit derselben id ersetzt die Vorlage.
+
+Welt (`world.rs`): `Campaign.world` mit `places` (Lage je Szene), `exits`, `regions`, `pins`, `visited`, `show`; die
+Spielleitung ändert es mit `set`/`merge`/`del` unter `world.…`. Reisen: `exit.use {exit, tokens?}` (`travel.rs`);
+Spieler nur bei `Exit.open`, mit eigener Figur am Weg und den übrigen anwesenden Helden in der Nähe.
+
+Klang je Szene (`sound.rs`): `scenes.<id>.sound = {amb, music}` gilt beim Wechsel auf die Szene von selbst, außer die
+Aktion setzt `audio` selbst. `door` und `loot.open` melden `Sfx` („door“, „chest“).
+
 Module:
 
 - `patch`: `diff(&Value, &Value) -> Vec<Value>`, `apply(&mut Value, &[Value])`, `get_in`, `set_in`, `del_in`, `safe_path`.

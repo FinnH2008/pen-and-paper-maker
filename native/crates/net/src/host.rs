@@ -15,7 +15,7 @@ use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
 use crate::wire::*;
-use crate::{runtime, Emitter, NetError, Wake};
+use crate::{runtime, Emitter, NetError, VoiceSink, VoiceSlot, Wake};
 
 const MAX_PENDING: usize = 16;
 const MAX_BLOB_BUSY: usize = 2;
@@ -189,6 +189,7 @@ struct Shared {
     password: String,
     max_players: usize,
     events: Emitter<HostEvent>,
+    voice: VoiceSlot,
 }
 
 impl Shared {
@@ -225,6 +226,7 @@ impl Host {
             password: cfg.password.chars().take(100).collect(),
             max_players: cfg.max_players,
             events: Emitter { tx, wake: cfg.wake },
+            voice: VoiceSlot::default(),
         });
         let (s, ep, mode) = (shared.clone(), endpoint.clone(), cfg.mode);
         rt.spawn(async move {
@@ -338,6 +340,21 @@ impl Host {
         if data.len() <= MAX_VOICE {
             voice_out(&self.shared, "", data, |pid| to.matches(pid));
         }
+    }
+
+    /// Eigene Sprach-Pakete an alle, von jedem Faden aus (etwa aus dem Mikrofon-Rückruf).
+    pub fn voice_sender(&self) -> impl Fn(&[u8]) + Send + 'static {
+        let shared = self.shared.clone();
+        move |data| {
+            if data.len() <= MAX_VOICE {
+                voice_out(&shared, "", data, |_| true);
+            }
+        }
+    }
+
+    /// Empfangene Sprache direkt abgeben statt als [`HostEvent::Voice`]; `None` stellt das zurück.
+    pub fn set_voice_sink(&self, sink: Option<VoiceSink>) {
+        self.shared.voice.set(sink);
     }
 
     pub fn kick(&self, pid: &str) {
@@ -839,10 +856,13 @@ impl Session {
                 continue;
             }
             voice_out(&self.shared, &self.pid, &data, |pid| pid != self.pid);
-            self.shared.events.emit(HostEvent::Voice {
-                pid: self.pid.clone(),
-                data,
-            });
+            match self.shared.voice.get() {
+                Some(sink) => sink(&self.pid, &data),
+                None => self.shared.events.emit(HostEvent::Voice {
+                    pid: self.pid.clone(),
+                    data,
+                }),
+            }
         }
     }
 }

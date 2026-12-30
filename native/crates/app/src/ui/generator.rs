@@ -123,7 +123,22 @@ impl Generator {
         }
         let id = sc.id.clone();
         out.push(json!({ "type": "set", "path": ["scenes", id], "value": sc }));
+        self.place_merchants(&id, map, out);
         id
+    }
+
+    /// Händler, die zu diesem Ort gehören (etwa 8 von 10 Dörfern und Stadtvierteln).
+    fn merchants(&self) -> Vec<&'static str> {
+        let seed = self.seed.parse().unwrap_or_else(|_| seed_of(&self.seed));
+        pnp_rules::shop::merchants_for(&generators()[self.kind].id, u64::from(seed))
+    }
+
+    fn place_merchants(&self, scene: &str, map: &GeneratedMap, out: &mut Vec<Value>) {
+        // rund um die Ortsmitte; der Gastgeber sucht das nächste freie Feld
+        let (cx, cy) = (map.w as f64 / 2.0, map.h as f64 / 2.0);
+        for (art, (dx, dy)) in self.merchants().into_iter().zip([(0.0, 0.0), (5.0, 3.0), (-5.0, -3.0)]) {
+            out.push(json!({ "type": "shop.add", "scene": scene, "x": cx + dx, "y": cy + dy, "art": art }));
+        }
     }
 
     fn replace(&self, s: &Session, old: &Scene, out: &mut Vec<Value>) {
@@ -153,7 +168,16 @@ impl Generator {
                 sc.tokens.insert(t.id.clone(), t);
             }
         }
+        // Händler, die nur hier standen, gehen mit der alten Karte
+        for id in pnp_core::shop::list(&s.state).keys() {
+            let stood = |sc: &Scene| sc.tokens.values().any(|t| &t.char == id);
+            if stood(old) && !s.state.scenes.values().any(|o| o.id != old.id && stood(o)) {
+                out.push(json!({ "type": "shop.del", "shop": id, "figure": true }));
+                sc.tokens.retain(|_, t| &t.char != id);
+            }
+        }
         out.push(json!({ "type": "set", "path": ["scenes", old.id], "value": sc }));
+        self.place_merchants(&old.id, map, out);
     }
 
     /// false = Fenster schließen. `view` wird auf die neue Szene gesetzt.
@@ -178,7 +202,9 @@ impl Generator {
                         1 => "1 Bereich, ".into(),
                         n => format!("{n} Bereiche, "),
                     };
-                    widgets::hint(ui, format!("{} {rooms}{} Objekte.", generators()[self.kind].desc, map.tokens.len()));
+                    let traders: Vec<&str> = self.merchants().iter().map(|k| pnp_rules::shop::kind(k).name).collect();
+                    let traders = if traders.is_empty() { String::new() } else { format!(" Händler: {}.", traders.join(", ")) };
+                    widgets::hint(ui, format!("{} {rooms}{} Objekte.{traders}", generators()[self.kind].desc, map.tokens.len()));
                 });
             });
             ui.add_space(6.0);

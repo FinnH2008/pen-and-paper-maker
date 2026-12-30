@@ -32,7 +32,30 @@ pub const TERRAIN_GROUPS: [&str; 5] = ["Natur", "Gebäude", "Mauern", "Zukunft",
 
 static TERRAIN: LazyLock<IndexMap<char, Terrain>> = LazyLock::new(|| serde_json::from_str(include_str!("../data/terrain.json")).expect("terrain.json"));
 static SYSTEMS: LazyLock<Vec<System>> = LazyLock::new(|| serde_json::from_str(include_str!("../data/systems.json")).expect("systems.json"));
-static TABLES: LazyLock<Vec<Table>> = LazyLock::new(|| serde_json::from_str(include_str!("../data/tables.json")).expect("tables.json"));
+static TABLES: LazyLock<Vec<Table>> = LazyLock::new(|| {
+    let mut list: Vec<Table> = serde_json::from_str(include_str!("../data/tables.json")).expect("tables.json");
+    list.extend(plain_tables(include_str!("../data/tables-mehr.txt")));
+    list
+});
+
+/// Format der Zusatzvorlagen: `# Gruppe | Name | id`, darunter ein Eintrag je Zeile.
+fn plain_tables(text: &str) -> Vec<Table> {
+    let mut list: Vec<Table> = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if let Some(head) = line.strip_prefix("# ") {
+            let mut parts = head.split('|').map(str::trim);
+            let (Some(group), Some(name), Some(id)) = (parts.next(), parts.next(), parts.next()) else { panic!("tables-mehr.txt: {line}") };
+            list.push(Table { id: id.into(), name: name.into(), group: group.into(), entries: String::new() });
+        } else {
+            let t = list.last_mut().expect("tables-mehr.txt beginnt ohne Kopfzeile");
+            if !t.entries.is_empty() {
+                t.entries.push('\n');
+            }
+            t.entries.push_str(line);
+        }
+    }
+    list
+}
 static DEMO: LazyLock<Campaign> = LazyLock::new(|| {
     crate::migrate::migrate(&serde_json::from_str(include_str!("../data/demo.json")).expect("demo.json")).expect("demo.json")
 });

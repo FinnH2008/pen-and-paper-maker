@@ -122,6 +122,11 @@ impl RollShow {
         self.dice.iter().map(|d| d.delay + d.time).fold(0.0, f32::max)
     }
 
+    /// Sekunden vom Start bis alle Würfel liegen.
+    pub fn flight(&self) -> f32 {
+        self.landed_at()
+    }
+
     /// Rollen die Würfel noch? (Solange verrät auch das Protokoll nichts.)
     pub fn rolling(&self, ctx: &Context) -> bool {
         !kit(ctx).reduced() && self.start.is_none_or(|s| ((now(ctx) - s) as f32) < self.landed_at())
@@ -191,7 +196,7 @@ impl RollShow {
         let ppp = ctx.pixels_per_point();
         let moving = self.dice.iter().filter(|d| !d.done).count().max(1);
         // Rechenzeit begrenzen: in Bewegung gröber, liegend fein
-        let limit = (150_000.0 / moving as f32).sqrt();
+        let limit = (80_000.0 / moving as f32).sqrt().min(232.0);
         let color = Look::of(self.caption.color);
         for (i, d) in self.dice.iter_mut().enumerate() {
             let to = spot(i) + jolt;
@@ -205,11 +210,12 @@ impl RollShow {
             let h = height(k) * size / 110.0;
             let grow = 1.0 + h / 420.0;
             let glow = if d.cast.star && special { done } else { 0.0 };
-            let (gold, doom) = if mood == Mood::Doom { (0.0, glow) } else { (glow * (0.72 + 0.2 * (t * 5.0).sin()), 0.0) };
-            let live = k < 1.0 || (glow > 0.0 && t < stay && !kit.reduced());
+            let (gold, doom) = if mood == Mood::Doom { (0.0, glow) } else { (glow * 0.8, 0.0) };
+            // Nur solange sich Körper oder Glanz ändern; das Pulsieren danach macht der Lichtschein
+            let live = k < 1.0 || (glow > 0.0 && glow < 1.0);
             if live || !d.done {
                 let want = size * 1.3 * grow * ppp;
-                let px = want.min(if k < 1.0 { limit } else if live { 300.0 } else { 512.0 });
+                let px = want.min(if k < 1.0 { limit } else if live { 232.0 } else { 384.0 });
                 let left = (1.0 - k).powf(1.7) * d.turns;
                 let dir = to - from;
                 let die = &d.cast.die;
@@ -233,7 +239,8 @@ impl RollShow {
             let soft = 1.0 + h / 120.0;
             kit.shade(&p, ground + vec2(size * 0.08 + h * 0.4, size * 0.16 + h * 0.3), vec2(size * 0.62, size * 0.52) * soft, 0.85 / soft * dim);
             if glow > 0.0 {
-                kit.shine(&p, ground, Vec2::splat(size * 1.2), accent, 0.55 * glow);
+                let pulse = if kit.reduced() { 0.0 } else { 0.14 * (t * 5.0).sin() };
+                kit.shine(&p, ground, Vec2::splat(size * 1.2), accent, (0.55 + pulse) * glow);
             }
             if let Some(tex) = &d.tex {
                 sprite(&p, tex, ground - vec2(0.0, h * 0.75), Vec2::splat(size * 1.3 * grow), 0.0, Color32::WHITE.gamma_multiply(dim));

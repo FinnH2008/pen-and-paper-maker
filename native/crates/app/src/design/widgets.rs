@@ -459,8 +459,10 @@ pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, art: &mut Art, value: &mut T, item
     let n = items.len().max(1) as f32;
     let w = ((ui.available_width() - gap * (n - 1.0)) / n).floor();
     let kit = kit(ui.ctx());
+    // Schmale Reiter: Symbol über dem Namen
+    let stacked = w < 92.0;
     // Höhe aus dem Bild, damit der Bogen nicht verzerrt
-    let h = kit.pictures.tab.as_ref().map_or(38.0, |t| (w * t.resolution_vec2().y / t.resolution_vec2().x).clamp(30.0, 46.0)) + 3.0;
+    let h = if stacked { 46.0 } else { kit.pictures.tab.as_ref().map_or(38.0, |t| (w * t.resolution_vec2().y / t.resolution_vec2().x).clamp(30.0, 46.0)) + 3.0 };
     let (rect, group) = ui.allocate_exact_size(vec2(ui.available_width(), h + 10.0), Sense::hover());
     let mut changed = false;
     let mut mark = rect.left();
@@ -489,14 +491,18 @@ pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, art: &mut Art, value: &mut T, item
                 p.add(kit.button.shape(r, 13.0, tint));
             }
         }
-        let g = p.layout_no_wrap((*name).to_owned(), bold(15.5), Color32::PLACEHOLDER);
+        let g = p.layout_no_wrap((*name).to_owned(), bold(if stacked { 11.5 } else { 15.5 }), Color32::PLACEHOLDER);
         let fg = INK_2.lerp_to_gamma(rgb(0xff, 0xe9, 0xbc), on.max(hot * 0.7));
         let c = r.center() + vec2(0.0, 2.5);
-        let x = c.x - (g.size().x + 23.0) / 2.0;
-        let icon_rect = Rect::from_center_size(pos2(x + 8.5, c.y), Vec2::splat(17.0 + 2.0 * on));
+        let (icon_at, at) = if stacked {
+            (pos2(c.x, c.y - 9.0), pos2(c.x - g.size().x / 2.0, c.y + 3.0))
+        } else {
+            let x = c.x - (g.size().x + 23.0) / 2.0;
+            (pos2(x + 8.5, c.y), pos2(x + 23.0, c.y - g.size().y / 2.0))
+        };
+        let icon_rect = Rect::from_center_size(icon_at, Vec2::splat(17.0 + 2.0 * on));
         art.paint(p, icon, icon_rect.translate(vec2(0.0, 1.5)), Color32::from_black_alpha(190));
         art.paint(p, icon, icon_rect, fg);
-        let at = pos2(x + 23.0, c.y - g.size().y / 2.0);
         p.galley_with_override_text_color(at + vec2(0.0, 1.5), g.clone(), Color32::from_black_alpha(210));
         p.galley(at, g, fg);
         if *count > 0 {
@@ -505,6 +511,10 @@ pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, art: &mut Art, value: &mut T, item
         if *v == *value {
             mark = r.center().x;
         }
+    }
+    // Reihen ohne den gewählten Reiter bekommen keine Zierlinie
+    if !items.iter().any(|i| i.0 == *value) {
+        return changed;
     }
     let y = rect.bottom() - 4.0;
     let p = ui.painter();
@@ -720,24 +730,11 @@ pub fn die_button(ui: &mut Ui, sides: u32, size: Vec2, color: Color32, text: &st
     let ppp = ctx.pixels_per_point();
     let top = if sides == 100 { 10 } else { i64::from(sides) };
     let shown = if sides == 100 { 10 } else { sides };
-    let icon = if hot > 0.0 && !kit.reduced() {
-        use super::{dice3d, math};
-        let die = if sides == 100 { dice3d::Die::percent(0)[0].clone() } else { dice3d::Die::new(sides, top) };
-        let turn = math::ease_in_out(hot) * std::f32::consts::TAU;
-        let look = resp.hover_pos().map_or(Vec2::ZERO, |m| (m - c) / size.y) * hot;
-        let rot = math::matmul(&math::rotation([0.5, 1.0, 0.1], turn), &die.facing(&super::rest(die.kind, look.y * 0.8, look.x * 0.8)));
-        let img = dice3d::render(&die, &rot, &dice3d::Look { glow: 0.12 * lift, ..dice3d::Look::of(color) }, &kit.marble, (d * ppp * 1.4).clamp(32.0, 160.0) as usize);
-        let id = resp.id.with("bild");
-        let mut tex = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| ctx.load_texture("würfelknopf", img.clone(), egui::TextureOptions::LINEAR));
-        tex.set(img, egui::TextureOptions::LINEAR);
-        ctx.data_mut(|m| m.insert_temp(id, tex.clone()));
-        tex
-    } else if sides == 100 {
-        kit.percent_icon(&ctx, color, d * ppp)
-    } else {
-        kit.die_icon(&ctx, shown, top, color, d * ppp)
-    };
-    sprite(p, &icon, c, Vec2::splat(d), 0.0, Color32::WHITE);
+    let spinning = (hot > 0.0 && !kit.reduced()).then(|| super::spin::frame(&ctx, &kit, sides, color, super::math::ease_in_out(hot))).flatten();
+    let icon = spinning.unwrap_or_else(|| if sides == 100 { kit.percent_icon(&ctx, color, d * ppp) } else { kit.die_icon(&ctx, shown, top, color, d * ppp) });
+    // Der Würfel neigt sich dem Zeiger zu
+    let look = resp.hover_pos().map_or(Vec2::ZERO, |m| (m - c) / size.y) * hot;
+    sprite(p, &icon, c + look * 4.0, Vec2::splat(d), look.x * 0.25, Color32::WHITE);
     let fg = INK_2.lerp_to_gamma(BRASS_HI, lift);
     p.text(pos2(rect.center().x, rect.bottom() - 7.0), Align2::CENTER_CENTER, format!("W{sides}"), bold(13.0), fg);
     if resp.clicked() {

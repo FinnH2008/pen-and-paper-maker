@@ -13,6 +13,8 @@ pub const UI_ICONS: &[&str] = &[
     "paint-brush",
     "fog",
     "measure-tape",
+    "pencil",
+    "knapsack",
     "radar-sweep",
     "crown",
     "scroll-unfurled",
@@ -39,6 +41,21 @@ pub const UI_ICONS: &[&str] = &[
     "share",
     "door",
     "magnifying-glass",
+    "crossed-swords",
+    "open-book",
+    "crystal-ball",
+    "microphone",
+    "cog",
+    "globe",
+    "window",
+    "return-arrow",
+    "notebook",
+    "knapsack",
+    "anvil",
+    "potion-ball",
+    "crystal-ball",
+    "old-wagon",
+    "beer-stein",
 ];
 
 fn initials(name: &str) -> String {
@@ -83,8 +100,13 @@ fn solid<'a>(c: Color) -> Paint<'a> {
     p
 }
 
+#[cfg(test)]
+fn disc_pixmap(art: &str, color: &str, size: u32, rot: f32, flip: bool) -> Pixmap {
+    disc_with(art, color, size, rot, flip, None)
+}
+
 /// Figurenmarke: Schatten, Grund, Bild, Metallring. Das Bild ist `size` Pixel groß, die Scheibe füllt 1/1.3 davon.
-pub fn disc_pixmap(art: &str, color: &str, size: u32, rot: f32, flip: bool) -> Pixmap {
+fn disc_with(art: &str, color: &str, size: u32, rot: f32, flip: bool, own: Option<image::RgbaImage>) -> Pixmap {
     let mut pm = Pixmap::new(size, size).expect("Pixmap");
     let c = size as f32 / 2.0;
     let r = c / 1.3;
@@ -110,7 +132,9 @@ pub fn disc_pixmap(art: &str, color: &str, size: u32, rot: f32, flip: bool) -> P
         let paint = PixmapPaint { quality: FilterQuality::Bilinear, ..PixmapPaint::default() };
         pm.draw_pixmap(0, 0, img.as_ref(), &paint, t, None);
     }
-    if let Some(img) = round_picture(art, (r * 2.0).round() as u32) {
+    let d = (r * 2.0).round() as u32;
+    let own = own.and_then(|i| round_own(&i, d));
+    if let Some(img) = own.or_else(|| round_picture(art, d)) {
         pm.draw_pixmap((c - r).round() as i32, (c - r).round() as i32, img.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
     }
     ring(&mut pm, c, r * 0.95, r * 0.17, &solid(Color::from_rgba8(10, 8, 6, 230)));
@@ -137,7 +161,7 @@ pub fn painted(art: &str) -> Option<&str> {
 
 /// Ohne Symbol oder vorhandenes Bild stehen Anfangsbuchstaben auf der Marke.
 pub fn wants_initials(art: &str) -> bool {
-    !art.starts_with("gi:") && !art.starts_with("em:") && !art.strip_prefix("ui:").is_some_and(crate::design::has_picture)
+    !art.starts_with("gi:") && !art.starts_with("em:") && !art.starts_with("av:") && !art.starts_with("up:") && !art.strip_prefix("ui:").is_some_and(crate::design::has_picture)
 }
 
 /// Alle gemalten Kartenobjekte zum Hinstellen: Datei, Name.
@@ -180,8 +204,41 @@ fn natural(name: &str) -> f32 {
     }
 }
 
+/// Eigenes Bild, mittig in die runde Marke gefüllt.
+fn round_own(img: &image::RgbaImage, size: u32) -> Option<Pixmap> {
+    let mut cut = crate::imaging::Cut { round: true, ..Default::default() };
+    if transparent_corner(img) {
+        // Gezeichnetes mit freiem Rand passt ganz hinein
+        cut.zoom = img.width().min(img.height()) as f32 / img.width().max(img.height()) as f32;
+    }
+    let out = crate::imaging::crop(img, &cut, size);
+    let mut pm = Pixmap::new(size, size)?;
+    for (d, c) in pm.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(out.pixels()) {
+        *d = Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]).to_array();
+    }
+    Some(pm)
+}
+
+fn transparent_corner(img: &image::RgbaImage) -> bool {
+    img.get_pixel(0, 0)[3] == 0
+}
+
+/// Gemalter Avatar (`av:`) als rundes Kopfbild.
+fn round_avatar(art: &str, size: u32) -> Option<Pixmap> {
+    let img = crate::sheet::avatar::head_picture(art, size.max(16))?;
+    let mut pm = Pixmap::new(img.width, img.height)?;
+    for (d, c) in pm.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(img.rgba.as_chunks::<4>().0) {
+        let a = u32::from(c[3]);
+        *d = [(u32::from(c[0]) * a / 255) as u8, (u32::from(c[1]) * a / 255) as u8, (u32::from(c[2]) * a / 255) as u8, c[3]];
+    }
+    Some(pm)
+}
+
 /// Rundes Bild mit abgedunkeltem Rand.
 fn round_picture(art: &str, size: u32) -> Option<Pixmap> {
+    if art.starts_with("av:") {
+        return round_avatar(art, size);
+    }
     let img = crate::design::picture(art.strip_prefix("ui:")?)?;
     let [w, h] = img.resolution();
     let mut src = Pixmap::new(w as u32, h as u32)?;
@@ -255,6 +312,8 @@ fn bucket(px: f32) -> u32 {
 #[derive(Default)]
 pub struct Art {
     cache: HashMap<String, Option<TextureHandle>>,
+    /// eigene Bilder (`up:…`) der laufenden Runde
+    pub assets: crate::assets::Assets,
 }
 
 impl Art {
@@ -268,6 +327,26 @@ impl Art {
             .clone()
     }
 
+    /// Eigenes Bild als Textur; None, solange es noch nicht da ist (dann wird beim Host danach gefragt).
+    pub fn upload_texture(&mut self, ctx: &Context, art: &str) -> Option<TextureHandle> {
+        let id = art.strip_prefix("up:")?;
+        let key = format!("u|{id}");
+        if let Some(t) = self.cache.get(&key) {
+            return t.clone();
+        }
+        let Some(data) = self.assets.get(id) else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            return None;
+        };
+        let o = TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR };
+        let tex = crate::imaging::decode_small(&data).map(|i| {
+            let img = ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw());
+            ctx.load_texture(key.clone(), img, o)
+        });
+        self.cache.insert(key, tex.clone());
+        tex
+    }
+
     /// Einfarbiges Symbol; weiß gerastert und beim Zeichnen getönt. Emoji behalten ihre Farben.
     pub fn icon(&mut self, ctx: &Context, art: &str, px: f32) -> Option<TextureHandle> {
         let size = (px * ctx.pixels_per_point()).round().clamp(8.0, 256.0) as u32;
@@ -276,6 +355,13 @@ impl Art {
 
     /// Zeichnet `gi:`-Name oder Kunst-id mittig in `rect`.
     pub fn paint(&mut self, painter: &egui::Painter, art: &str, rect: Rect, tint: Color32) {
+        if art.starts_with("up:") {
+            if let Some(t) = self.upload_texture(painter.ctx(), art) {
+                let side = rect.width().min(rect.height());
+                painter.image(t.id(), Rect::from_center_size(rect.center(), egui::vec2(side, side)), crate::design::unit(), Color32::from_white_alpha(tint.a()));
+            }
+            return;
+        }
         let full;
         let art = if art.contains(':') {
             art
@@ -300,7 +386,9 @@ impl Art {
     /// Figurenmarke; das Bild ist 1,3 × Scheibendurchmesser groß.
     pub fn disc(&mut self, ctx: &Context, art: &str, color: &str, px: f32, rot: f32, flip: bool) -> Option<TextureHandle> {
         let size = bucket(px);
-        self.get(ctx, format!("d|{art}|{color}|{size}|{rot}|{flip}"), || Some(image(&disc_pixmap(art, color, size, rot, flip))))
+        let own = art.strip_prefix("up:").map(|id| self.assets.get(id).and_then(|d| crate::imaging::decode_small(&d)));
+        let loaded = own.as_ref().is_some_and(Option::is_some);
+        self.get(ctx, format!("d|{art}|{color}|{size}|{rot}|{flip}|{loaded}"), || Some(image(&disc_with(art, color, size, rot, flip, own.flatten()))))
     }
 
     /// Gegenstand; das Bild ist 1,24 × Kantenlänge groß.
@@ -323,13 +411,27 @@ impl Art {
 
     /// Zeichnet ein Bild `ui:…` formatfüllend; false, wenn es keins ist.
     pub fn picture(&mut self, p: &egui::Painter, art: &str, rect: Rect) -> bool {
+        if art.starts_with("av:") {
+            let key = format!("a|{art}");
+            let tex = self.get(p.ctx(), key, || {
+                crate::sheet::avatar::head_picture(art, 192).map(|i| ColorImage::from_rgba_unmultiplied([i.width as usize, i.height as usize], &i.rgba))
+            });
+            let Some(tex) = tex else { return false };
+            p.image(tex.id(), rect, crate::design::unit(), Color32::WHITE);
+            return true;
+        }
+        if art.starts_with("up:") {
+            let Some(tex) = self.upload_texture(p.ctx(), art) else { return false };
+            p.image(tex.id(), rect, crate::design::unit(), Color32::WHITE);
+            return true;
+        }
         let Some(tex) = art.strip_prefix("ui:").and_then(|n| self.picture_texture(p.ctx(), n)) else { return false };
         p.image(tex.id(), rect, crate::design::unit(), Color32::WHITE);
         true
     }
 
     pub fn paint_or_initials(&mut self, p: &egui::Painter, art: &str, name: &str, rect: Rect, color: Color32) {
-        if art.starts_with("gi:") || art.starts_with("em:") {
+        if art.starts_with("gi:") || art.starts_with("em:") || art.starts_with("up:") {
             self.paint(p, art, rect, color);
         } else {
             let text = art.strip_prefix("tx:").map(String::from).unwrap_or_else(|| initials(name));
@@ -362,11 +464,18 @@ impl Art {
                 let k = if name == "altar" { 0.4 } else { 1.0 };
                 kit.shine(p, c, egui::Vec2::splat(big * 0.62 * f), Color32::from_rgb(255, 140, 50), 0.42 * f * k);
                 kit.shine(p, c, egui::Vec2::splat(big * 0.24 * f), Color32::from_rgb(255, 225, 150), 0.34 * f * k);
-                // ruht, wenn niemand am Rechner sitzt
-                if !kit.reduced() && ctx.input(|i| i.focused && i.pointer.time_since_last_movement().min(i.time as f32) < 90.0) {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(120));
-                }
+                crate::design::keep_moving(&ctx);
             }
+            return true;
+        }
+        if art.starts_with("up:") {
+            // eigenes Bild oder Zeichnung: mit weichem Schatten, füllt genau seine Felder
+            let Some(tex) = self.upload_texture(&ctx, art) else {
+                p.rect_stroke(Rect::from_center_size(c, egui::Vec2::splat(side * 0.8)), 4, egui::Stroke::new(1.5, Color32::from_white_alpha(90)), egui::StrokeKind::Inside);
+                return true;
+            };
+            put(&tex, c + egui::vec2(0.03, 0.045) * side, side, Color32::from_black_alpha(u8::try_from(u32::from(tint.a()) * 2 / 5).unwrap_or(100)));
+            put(&tex, c, side, tint);
             return true;
         }
         match self.prop(&ctx, art, color, side * ctx.pixels_per_point()) {

@@ -48,7 +48,7 @@ fn line(x0: f64, y0: f64, x1: f64, y1: f64, visit: &dyn Fn(i64, i64) -> bool, co
     false
 }
 
-pub(crate) fn cell(rows: &[String], x: i64, y: i64) -> Option<char> {
+pub fn cell(rows: &[String], x: i64, y: i64) -> Option<char> {
     let row = rows.get(usize::try_from(y).ok()?)?;
     row.as_bytes().get(usize::try_from(x).ok()?).map(|b| *b as char)
 }
@@ -99,6 +99,18 @@ pub fn reveal(scene: &Scene, state: &Campaign) -> Vec<String> {
         }
     }
     rows.into_iter().map(|r| String::from_utf8_lossy(&r).into_owned()).collect()
+}
+
+/// Die Zellen, die man auf gerader Linie von `from` nach `to` der Reihe nach betritt (samt Startzelle).
+pub fn path_cells(from: (f64, f64), to: (f64, f64)) -> Vec<(i64, i64)> {
+    let out = std::cell::RefCell::new(Vec::new());
+    if [from.0, from.1, to.0, to.1].iter().all(|v| v.is_finite()) {
+        line(from.0, from.1, to.0, to.1, &|x, y| {
+            out.borrow_mut().push((x, y));
+            true
+        }, &|_, _| true);
+    }
+    out.into_inner()
 }
 
 /// Kommt man in gerader Linie von `from` nach `to`? Die versperrte Startzelle darf man verlassen.

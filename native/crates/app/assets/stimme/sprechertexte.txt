@@ -1,0 +1,96 @@
+# Sprechertexte der Einführung. Die App zeigt sie als Untertitel und spielt je Abschnitt die Aufnahme gleichen Namens.
+#
+# Eigene Aufnahmen: Datei „<id>.wav“, „.mp3“, „.ogg“, „.flac“ oder „.m4a“ in den Ordner „stimme“ neben die exe legen,
+# z. B. stimme/willkommen.mp3. Sie ersetzt die eingebaute KI-Stimme.
+#
+# Aufbau: „== id | wer (alle, spieler, leitung) | was hervorgehoben wird | Überschrift“, darunter der Text.
+# Zeilen mit „~“ sagen nur dem Sprachgenerator, wie etwas klingen soll; als Untertitel zählt der andere Text.
+
+== willkommen | alle | - | Willkommen am Tisch
+Tritt näher, Wanderer. Setz dich. Das Feuer brennt, die Würfel liegen bereit, und eine Geschichte wartet darauf, erzählt zu werden. Ich bin die Stimme dieses Tisches. Lass mich dir zeigen, wie man hier spielt.
+
+== spiel | alle | - | Was ist Pen & Paper?
+Pen and Paper ist ein Spiel, das im Kopf entsteht. Eine Runde sitzt beisammen. Eine Person ist die Spielleitung. Sie beschreibt die Welt und leiht ihren Bewohnern die Stimme. Alle anderen führen jeweils einen Helden. Sag einfach, was dein Held tun will. Verboten ist nichts. Gemeinsam erzählt ihr, was daraus wird.
+~ Pen änd Päiper ist ein Spiel, das im Kopf entsteht. Eine Runde sitzt beisammen. Eine Person ist die Spielleitung. Sie beschreibt die Welt und leiht ihren Bewohnern die Stimme. Alle anderen führen jeweils einen Helden. Sag einfach, was dein Held tun will. Verboten ist nichts. Gemeinsam erzählt ihr, was daraus wird.
+
+== wuerfel | alle | - | Die Würfel entscheiden
+Doch nicht alles gelingt. Ist der Ausgang ungewiss, dann sprechen die Würfel. Du wirfst den Würfel mit zwanzig Seiten und zählst dazu, was dein Held gut kann. Erreichst du die Schwierigkeit, so gelingt es. Liegst du weit darüber, gelingt es glänzend. Liegst du weit darunter, so nimm dich in Acht. Eine Zwanzig ist ein Geschenk, eine Eins ein böses Omen. Und keine Sorge: Das Rechnen übernehme ich.
+
+== abend | alle | - | So läuft ein Abend
+Ein Abend verläuft so: Die Spielleitung malt euch ein Bild. Ihr fragt, redet, schleicht und handelt. Von Zeit zu Zeit verlangt das Schicksal eine Probe. Kommt es zum Kampf, so handelt ihr der Reihe nach. Danach wird gerastet, Beute geteilt und weitergezogen. Gewinnen muss hier niemand. Es genügt, gemeinsam etwas zu erleben.
+
+== s-karte | spieler | karte | Die Karte
+Vor dir liegt die Karte. Hier seht ihr, wo ihr steht. Zieh deine Figur mit der Maus dorthin, wohin du gehen willst. Mit dem Mausrad holst du die Welt näher heran. Wo Dunkelheit liegt, warst du noch nie.
+
+== s-werkzeuge | spieler | werkzeuge | Deine Werkzeuge
+Am linken Rand liegen deine Werkzeuge. Der Zeiger wählt und zieht, die Hand verschiebt die Karte. Daneben findest du das Maßband, den Ruf, um allen eine Stelle zu zeigen, und den Stift.
+
+== s-reiter | spieler | reiter | Alles auf einen Griff
+Rechts stehen die Reiter. Hinter jedem liegt ein Teil des Spiels. Manche lassen sich auch in ein eigenes Fenster lösen. Lass uns die wichtigsten durchgehen.
+
+== s-figur | spieler | tab-figuren | Dein Held
+Unter Figuren wählst du deinen Helden, oder du erschaffst einen neuen auf der alten Schriftrolle. Hast du es eilig, so fragt dich der Schnellstart nur nach Klasse und Namen. Alles Weitere darfst du später ändern. Dein Bogen bleibt dir erhalten, schlag ihn auf, wann immer du willst.
+
+== s-chat | spieler | tab-chat | Reden und Würfeln
+Hier sprichst du mit der Runde und hier rollen die Würfel. Ein Klick auf einen Würfel genügt. Mit Vorteil würfelst du zweimal und behältst das Bessere, mit Nachteil das Schlechtere. Alle sehen, was fällt.
+
+== s-proben | spieler | karte | Proben
+Verlangt die Spielleitung eine Probe, so erscheint sie groß vor deinen Augen. Ein Klick genügt, und schon rollt dein Würfel. Was dein Held kann, zähle ich selbst hinzu. Auch an Schlössern und Fallen darfst du dich versuchen, mit einem Klick der rechten Maustaste. Doch gib acht, wohin du trittst.
+
+== s-kampf | spieler | tab-kampf | Wenn Klingen klirren
+Kommt es zum Kampf, so seid ihr der Reihe nach am Zug. In deinem Zug hast du drei Aktionen und dazu eine Reaktion. Wähle einen Angriff oder einen Zauber, dann das Ziel auf der Karte. Oder versuche etwas ganz Verrücktes. Die Zahlen rechnet der Tisch für dich.
+
+== s-items | spieler | tab-items | Dein Gepäck
+Hier liegt, was du bei dir trägst. Doch kein Rucksack ist bodenlos. Gib den Gefährten, was du nicht brauchst, und prüfe, was ein Fund taugt, bevor du ihn nutzt.
+
+== s-haendler | spieler | karte | Beim Händler
+In vielen Dörfern wartet ein Händler. Tritt an ihn heran, klicke ihn mit der rechten Maustaste an und wähle Handeln. Du kaufst und verkaufst für Silber. Einmal darfst du auch um den Preis feilschen. Doch sei gewarnt: Wer es schlecht anstellt, zahlt am Ende mehr.
+
+== s-buecher | spieler | tab-notizen | Gedächtnis und Schriften
+In den Notizen schreibst du auf, was nur dich angeht. Niemand sonst liest sie. Unter Handouts, Logbuch und Regeln findest du Briefe, gemeinsame Aufgaben und Nachschlagewerk.
+
+== s-tisch | spieler | kopf | Stimme und Einstellungen
+Willst du mit den anderen reden, so halte die Sprechtaste. Unter Stimmen und im Zahnrad stellst du Lautstärke und Mikrofon ein. Dort kannst du auch meine Hinweise abschalten.
+
+== s-ende | spieler | - | Nun beginnt es
+Mehr brauchst du nicht, um anzufangen. Den Rest lehrt dich das Spiel, und ich flüstere dir unterwegs zu. Geh nun, Wanderer. Dein Abenteuer wartet.
+
+== l-ansichten | leitung | ansichten | Drei Gesichter
+Du führst diesen Tisch. Du bist Erzähler, Richter und Welt zugleich. Oben wechselst du zwischen drei Ansichten. Spielen ist für den Abend selbst. Vorbereiten ist deine Werkstatt. Welt zeigt, wie alle Orte zueinander liegen.
+
+== l-szene | leitung | szene | Orte und Karten
+Daneben wählst du den Ort, den du betrachtest. Mit Neue Karte lässt du eine Landschaft, ein Dorf oder ein Verlies entstehen. Die Gruppe sieht ihn erst, wenn du ihn für alle zeigst.
+
+== l-karte | leitung | karte | Die Bühne
+Auf der Karte bewegst du jede Figur. Ein Rechtsklick öffnet, was du mit ihr oder mit einer Stelle tun kannst, von der Kiste bis zum geheimen Ausgang.
+
+== l-werkzeuge | leitung | werkzeuge | Pinsel und Nebel
+Am linken Rand liegen deine Werkzeuge. Mit dem Pinsel malst du Gelände, mit dem Nebel verbirgst und enthüllst du. Auch Maßband, Zeiger und Stift warten dort.
+
+== l-vorbereiten | leitung | vorbereiten-story | Die Werkstatt
+In der Vorbereitung schreibst du die Geschichte, legst Karten an und füllst Truhen. Unter KI hilft dir ein Geist aus diesem Rechner beim Erfinden. Er bleibt stets dein Diener, nie dein Meister.
+~ In der Vorbereitung schreibst du die Geschichte, legst Karten an und füllst Truhen. Unter Kah-Ih hilft dir ein Geist aus diesem Rechner beim Erfinden. Er bleibt stets dein Diener, nie dein Meister.
+
+== l-figuren | leitung | tab-figuren | Volk und Ungeheuer
+Unter Figuren erschaffst du Helden, Händler und Bewohner. Gib ihnen Stimme und Gedächtnis, und sie sprechen selbst mit deinen Spielern. Monster stellst du im Reiter Kampf auf die Karte.
+
+== l-haendler | leitung | karte | Händler
+Ein neues Dorf bringt meist schon einen Händler mit. Selbst stellst du einen mit einem Rechtsklick auf ein leeres Feld hin. In seinem Laden bestimmst du Waren, Preise und Kasse, und wer hineinschauen darf.
+
+== l-kampf | leitung | tab-kampf | Der Kampf
+Ein Klick beginnt den Kampf, und alle würfeln, wer zuerst handelt. Du führst den nächsten Zug herbei, stellst Gegner hin und darfst jedes Ergebnis korrigieren. Irrtümer nimmst du zurück.
+
+== l-chat | leitung | tab-chat | Das Schicksal lenken
+Hier würfelst du offen oder verdeckt, und sprichst als Spielleitung oder durch eine Figur. Verlange von deinen Spielern eine Probe, wann immer das Schicksal es will. Den Zielwert behältst du für dich.
+
+== l-proben | leitung | proben | Proben und Fallen
+Links unten auf der Karte verlangst du eine Probe. Wähle, wer würfelt, worauf und wie schwer. Den Zielwert darfst du für dich behalten. Mit einem Rechtsklick sicherst du Türen und Truhen oder legst Fallen. Eine verborgene Falle schnappt zu, sobald ein Held darauf tritt.
+
+== l-kopf | leitung | kopf | Klang und Blick
+Oben rechts öffnest du das Soundboard mit Musik und Geräuschen. Das Auge zeigt dir, was deine Spieler sehen. Im Zahnrad bestimmst du die Regeln dieses Tisches und schaltest meine Hinweise ab.
+
+== l-einladung | leitung | einladung | Lade sie ein
+Dieser Knopf kopiert die Einladung. Schick sie deinen Gefährten, und sie nehmen an deinem Tisch Platz. Der Spielstand speichert sich von selbst.
+
+== l-ende | leitung | - | Die Welt gehört dir
+Nun weißt du genug. Höre auf deine Spieler, sag öfter ja als nein, und lass die Würfel dich überraschen. Ich werde dir unterwegs zuflüstern. Die Geschichte beginnt.

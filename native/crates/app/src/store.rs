@@ -26,6 +26,10 @@ pub struct Prefs {
     pub ticket: String,
     /// „Weniger Animationen“
     pub calm: bool,
+    pub gfx: crate::settings::Gfx,
+    pub sound: crate::settings::Sound,
+    pub layout: crate::settings::Layout,
+    pub guide: crate::settings::Guide,
     pub hosts: BTreeMap<String, HostPrefs>,
 }
 
@@ -146,6 +150,20 @@ impl Store {
         fs::remove_file(path).map_err(|e| format!("Löschen fehlgeschlagen: {e}"))
     }
 
+    /// Private Notizen: je Kampagne und Person eine Datei, nur auf diesem Rechner.
+    fn notes_file(&self, campaign: &str, me: &str) -> Option<PathBuf> {
+        (pnp_core::util::valid_id(campaign) && pnp_core::util::valid_id(me)).then(|| self.dir.join("notizen").join(format!("{campaign}-{me}.json")))
+    }
+
+    pub fn notes(&self, campaign: &str, me: &str) -> Vec<(String, String)> {
+        self.notes_file(campaign, me).and_then(|p| fs::read(p).ok()).and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
+    }
+
+    pub fn save_notes(&self, campaign: &str, me: &str, pages: &[(String, String)]) -> Result<(), String> {
+        let path = self.notes_file(campaign, me).ok_or("Notizen lassen sich noch nicht speichern.")?;
+        write_atomic(&path, &serde_json::to_vec(pages).map_err(|e| e.to_string())?)
+    }
+
     /// Kampagne im Format der Web-Version sichern (ohne Bilddateien).
     pub fn export(&self, c: &Campaign, path: &Path) -> Result<(), String> {
         let mut c = c.clone();
@@ -191,9 +209,16 @@ mod tests {
         assert!(s.load("../../x").is_err());
         s.delete(&c.id).unwrap();
         assert!(s.list().is_empty());
-        let p = s.prefs();
+        let mut p = s.prefs();
+        p.gfx.fps = 60;
+        p.layout.windows.insert("karte".into(), crate::settings::Win { open: true, geo: None });
         s.save_prefs(&p).unwrap();
-        assert_eq!(s.prefs().secret, p.secret);
+        let back = s.prefs();
+        assert_eq!((back.secret, back.gfx, back.layout), (p.secret, p.gfx, p.layout));
+        let pages = vec![("Wirt".to_string(), "lügt".to_string())];
+        s.save_notes("k1", "gm", &pages).unwrap();
+        assert_eq!(s.notes("k1", "gm"), pages);
+        assert!(s.notes("k1", "p2").is_empty() && s.save_notes("../x", "gm", &pages).is_err());
         let _ = fs::remove_dir_all(dir);
         assert_eq!(key_bytes(&key_hex(&[7; 32])), Some([7; 32]));
     }
