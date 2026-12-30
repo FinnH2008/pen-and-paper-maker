@@ -35,3 +35,8 @@
 - Jeder hat eigene private Notizen.
 - Charakterbogen als alte Schriftrolle/Papyrus: darauf baut man den Charakter bei der Erstellung zusammen, und genau dieser Bogen bleibt dauerhaft ansehbar (mit Avatar; Grafik assets/ui/pergament.jpg).
 - Spielleitung kann sich jederzeit die Spielersicht einblenden (als Fenster auf dem Bildschirm oder abgelöst), am besten wählbar je Spieler.
+
+## Arbeitsweise (vom Nutzer)
+- Die exe immer über den GitHub-Build erzeugen.
+- Immer drei Aufgaben gleichzeitig, damit das Nutzungskontingent reicht.
+- Getestet wird erst, wenn alles für kreatives, gutes Spielen drin ist; Fehler werden danach behoben.
