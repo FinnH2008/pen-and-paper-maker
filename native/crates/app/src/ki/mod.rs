@@ -1,0 +1,339 @@
+//! Die lokale KI in der App. Sie läuft nur beim Host auf eigenen Fäden (`motor`); ohne das Cargo-Feature `ki`
+//! übernimmt `leer.rs`. Alles andere – Rederecht, Gesprächsreihenfolge, Entwürfe – ist ohne Modell prüfbar.
+pub mod draft;
+mod floor;
+mod hall;
+#[cfg(feature = "ki")]
+mod motor;
+#[cfg(not(feature = "ki"))]
+#[path = "leer.rs"]
+mod motor;
+
+pub use draft::{Adventure, NpcSeed, SceneDraft};
+pub use floor::Floor;
+pub use hall::{talkable, Incoming, Lage, Spot};
+pub use motor::{Motor, VOICES};
+
+use crate::session::Session;
+use crate::ui::Toasts;
+use pnp_audio::Audio;
+use pnp_net::Wake;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::Instant;
+
+/// Passt ein Modell (samt Kontext) auf diesen Rechner?
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Fit {
+    Gpu,
+    Cpu,
+    #[default]
+    No,
+}
+
+/// Ein Modell im Katalog
+#[derive(Debug, Clone, Default)]
+pub struct Row {
+    pub id: String,
+    pub name: String,
+    pub desc: String,
+    pub size_gb: f64,
+    pub downloaded: bool,
+    pub partial: u64,
+    pub recommended: bool,
+    pub fits: Fit,
+    /// Vorgabe und wählbare Größen (nur Sprachmodelle)
+    pub ctx: u32,
+    pub ctx_options: Vec<(u32, Fit)>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Info {
+    pub hardware: Vec<String>,
+    pub gpu: bool,
+    pub models: Vec<Row>,
+    /// Spracherkennung und Sprachausgabe
+    pub speech: Vec<Row>,
+    /// geladenes Modell und sein Kontext
+    pub loaded: Option<(String, u32)>,
+    pub stt: bool,
+    pub tts: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Progress {
+    pub id: String,
+    pub done: u64,
+    pub total: u64,
+    pub speed: f64,
+    /// `None`: läuft; sonst das Ende, leer = gelungen
+    pub end: Option<String>,
+}
+
+pub struct Sound {
+    pub samples: Vec<f32>,
+    pub rate: u32,
+}
+
+/// Alles, was eine Antwort braucht; die Figur sieht nur, was hier steht.
+#[derive(Debug, Clone, Default)]
+pub struct ReplyJob {
+    pub id: u64,
+    pub npc: String,
+    pub name: String,
+    pub desc: String,
+    pub persona: String,
+    pub story: String,
+    pub knows: String,
+    pub goal: String,
+    pub memory: String,
+    /// (Name, Licht, Wetter) der Szene
+    pub scene: Option<(String, String, String)>,
+    pub heroes: Vec<String>,
+    /// gezeigte Story-Karte
+    pub card: Option<(String, String)>,
+    /// id und Rollenname der sprechenden Person
+    pub player: String,
+    pub who: String,
+    pub text: String,
+    pub private: bool,
+    pub voice: String,
+}
+
+pub enum Job {
+    Info,
+    Load { id: String, ctx: Option<u32> },
+    Unload,
+    Delete(String),
+    Reply(Box<ReplyJob>),
+    Adventure { topic: String, nodes: usize, context: String, skills: Vec<(String, String)> },
+    Scene { wish: String, context: String, taken: Vec<(String, String)> },
+    /// `others`: (Name, Beschreibung) der vorhandenen Figuren; `taken`: vergebene (Stimme, Filter)
+    Npc { wish: String, context: String, others: Vec<(String, String)>, taken: Vec<(String, String)> },
+    Chronicle { lines: Vec<String>, previous: String },
+    Transcribe { pid: String, npc: String, private: bool, samples: Vec<f32> },
+    /// Probehören
+    Speak { text: String, voice: String, fx: String },
+}
+
+pub enum Out {
+    Info(Box<Info>),
+    Download(Progress),
+    /// Stand eines längeren Auftrags
+    Step(String),
+    Reply { id: u64, result: Result<(String, String), String>, audio: Option<Sound> },
+    /// verdichtetes Gedächtnis; gilt nur, wenn noch `before` gespeichert ist
+    Memory { npc: String, before: String, text: String },
+    Adventure(Result<Adventure, String>),
+    Scene(Result<SceneDraft, String>),
+    Npc(Result<NpcSeed, String>),
+    Chronicle(Result<String, String>),
+    Transcript { pid: String, npc: String, private: bool, text: Result<String, String> },
+    Preview(Result<(Sound, String), String>),
+    Error(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Adventure,
+    Scene,
+    Npc,
+    Chronicle,
+}
+
+/// Aufträge der Spielleitung und ihre Ergebnisse; bleiben liegen, bis die Oberfläche sie abholt.
+#[derive(Default)]
+pub struct Work {
+    pub busy: Option<Kind>,
+    pub step: String,
+    pub adventure: Option<Adventure>,
+    pub scene: Option<SceneDraft>,
+    pub npc: Option<NpcSeed>,
+    pub chronicle: Option<String>,
+    pub error: Option<(Kind, String)>,
+}
+
+/// Laufende Aufnahme mit der Sprechtaste
+pub struct Recording {
+    pub npc: String,
+    pub private: bool,
+    pub since: Instant,
+}
+
+pub struct Ki {
+    motor: Motor,
+    pub info: Info,
+    asked: bool,
+    /// Modell, das gerade geladen wird
+    pub loading: Option<String>,
+    pub downloads: HashMap<String, Progress>,
+    pub work: Work,
+    pub recording: Option<Recording>,
+    hall: hall::Hall,
+}
+
+impl Ki {
+    pub const AVAILABLE: bool = Motor::AVAILABLE;
+
+    pub fn new(models: PathBuf, wake: Wake) -> Ki {
+        Ki {
+            motor: Motor::new(models, wake),
+            info: Info::default(),
+            asked: false,
+            loading: None,
+            downloads: HashMap::new(),
+            work: Work::default(),
+            recording: None,
+            hall: hall::Hall::default(),
+        }
+    }
+
+    /// Einmal nachsehen, was der Rechner kann und was schon da ist (nur beim Host aufrufen).
+    pub fn look(&mut self) {
+        if !std::mem::replace(&mut self.asked, true) {
+            self.motor.submit(Job::Info);
+        }
+    }
+
+    pub fn load(&mut self, id: &str, ctx: u32) {
+        self.loading = Some(id.to_string());
+        self.motor.submit(Job::Load { id: id.into(), ctx: Some(ctx) });
+    }
+
+    pub fn unload(&mut self) {
+        self.motor.submit(Job::Unload);
+    }
+
+    pub fn delete(&mut self, id: &str) {
+        self.downloads.remove(id);
+        self.motor.submit(Job::Delete(id.into()));
+    }
+
+    pub fn download(&mut self, id: &str) {
+        self.downloads.insert(id.into(), Progress { id: id.into(), done: 0, total: 0, speed: 0.0, end: None });
+        self.motor.download(id);
+    }
+
+    pub fn cancel_download(&mut self, id: &str) {
+        self.motor.cancel_download(id);
+    }
+
+    pub fn preview(&mut self, text: &str, voice: &str, fx: &str) {
+        self.motor.submit(Job::Speak { text: text.into(), voice: voice.into(), fx: fx.into() });
+    }
+
+    /// Kann jetzt ein längerer Auftrag (Abenteuer, Szene …) laufen? Sonst warum nicht.
+    pub fn blocked(&self) -> Option<&'static str> {
+        if !Self::AVAILABLE {
+            Some("Diese Fassung wurde ohne KI gebaut.")
+        } else if self.loading.is_some() {
+            Some("Das Modell wird noch geladen …")
+        } else if self.info.loaded.is_none() {
+            Some("Dafür braucht es ein geladenes Modell: Reiter „KI“ → „Modell“ (einmal herunterladen, dann laden).")
+        } else if self.work.busy.is_some() {
+            Some("Die KI arbeitet noch an einem anderen Auftrag.")
+        } else {
+            None
+        }
+    }
+
+    pub fn start(&mut self, kind: Kind, job: Job) {
+        if self.blocked().is_none() {
+            self.work.busy = Some(kind);
+            self.work.step = "Die KI denkt nach …".into();
+            self.work.error = None;
+            self.motor.submit(job);
+        }
+    }
+
+    pub fn cancel_work(&mut self) {
+        self.motor.cancel_work();
+        self.work.step = "Wird abgebrochen …".into();
+    }
+
+    /// Sprechtaste gedrückt: Aufnahme beginnen.
+    pub fn record(&mut self, audio: &Audio, npc: &str, private: bool) {
+        if self.recording.is_none() {
+            audio.start_recording();
+            self.recording = Some(Recording { npc: npc.into(), private, since: Instant::now() });
+        }
+    }
+
+    /// Losgelassen: Aufnahme an die Spielleitung schicken.
+    pub fn send_recording(&mut self, audio: &Audio, session: &mut Session, toasts: &mut Toasts) {
+        let Some(rec) = self.recording.take() else { return };
+        let samples = audio.stop_recording();
+        if samples.len() < pnp_audio::RECORD_RATE as usize * 3 / 10 {
+            toasts.info("Halte den Knopf beim Sprechen gedrückt.");
+        } else {
+            session.say_aloud(&rec.npc, rec.private, &samples);
+        }
+    }
+
+    pub fn drop_recording(&mut self, audio: &Audio) {
+        if self.recording.take().is_some() {
+            audio.cancel_recording();
+        }
+    }
+
+    /// Einmal je Bild: Ergebnisse abholen und das Gespräch weiterführen.
+    pub fn tick(&mut self, session: &mut Session, audio: &Audio, toasts: &mut Toasts) {
+        if !session.is_gm() {
+            return;
+        }
+        self.look();
+        for out in self.motor.poll() {
+            match out {
+                Out::Info(info) => {
+                    self.info = *info;
+                    self.loading = None;
+                }
+                Out::Download(p) => match &p.end {
+                    Some(end) => {
+                        if !end.is_empty() {
+                            toasts.error(end.clone());
+                        }
+                        self.downloads.remove(&p.id);
+                        self.motor.submit(Job::Info);
+                    }
+                    None => {
+                        self.downloads.insert(p.id.clone(), p);
+                    }
+                },
+                Out::Step(text) => self.work.step = text,
+                Out::Adventure(r) => self.done(Kind::Adventure, r, |w, v| w.adventure = Some(v)),
+                Out::Scene(r) => self.done(Kind::Scene, r, |w, v| w.scene = Some(v)),
+                Out::Npc(r) => self.done(Kind::Npc, r, |w, v| w.npc = Some(v)),
+                Out::Chronicle(r) => self.done(Kind::Chronicle, r, |w, v| w.chronicle = Some(v)),
+                Out::Preview(Ok((sound, fx))) => audio.play_speech(&sound.samples, sound.rate, &fx),
+                Out::Preview(Err(e)) => toasts.error(e),
+                Out::Error(e) => {
+                    self.loading = None;
+                    toasts.error(e);
+                }
+                other => self.hall.result(other, session, audio, toasts),
+            }
+        }
+        // Während des Ladens sammeln sich Ansprachen schon an
+        let brain = self.info.loaded.is_some() || self.loading.is_some();
+        self.hall.tick(session, &mut self.motor, &self.info, brain, audio, toasts);
+    }
+
+    fn done<T>(&mut self, kind: Kind, result: Result<T, String>, keep: impl FnOnce(&mut Work, T)) {
+        self.work.busy = None;
+        match result {
+            Ok(v) => keep(&mut self.work, v),
+            Err(e) => self.work.error = Some((kind, e)),
+        }
+    }
+
+    /// Tisch verlassen: Warteschlange und Aufnahme verwerfen.
+    pub fn leave(&mut self, audio: &Audio) {
+        self.drop_recording(audio);
+        self.hall = hall::Hall::default();
+        if self.work.busy.is_some() {
+            self.motor.cancel_work();
+        }
+        self.work = Work::default();
+    }
+}

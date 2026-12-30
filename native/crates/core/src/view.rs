@@ -185,6 +185,7 @@ pub fn view_for(state: &Campaign, pid: &str) -> Campaign {
             .collect(),
         journal: state.journal.iter().filter(|(_, j)| j.shared).map(|(k, j)| (k.clone(), j.clone())).collect(),
         vc: state.vc.clone(),
+        world: crate::world::view(state),
         voice_fx,
         extra: Extra::new(),
     }

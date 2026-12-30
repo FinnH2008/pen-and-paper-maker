@@ -239,6 +239,7 @@ pub(crate) fn fix_char(id: &str, v: &Value) -> Char {
                 memory: a.s("memory", LONG),
                 voice: a.s("voice", 100),
                 voice_fx: if is_fx_id(&fx) { fx } else { String::new() },
+                story: a.s("story", LONG),
             }
         }),
         talk: c.b("talk", false),
@@ -478,6 +479,7 @@ pub(crate) fn read_state(v: &Value) -> Campaign {
             }
         }),
         chars: coll(s.get("chars"), fix_char),
+        world: crate::world::fix(s.get("world"), &coll(s.get("scenes"), fix_scene)),
         scenes: coll(s.get("scenes"), fix_scene),
         scene: s.s("scene", 100),
         story: Story {
@@ -559,7 +561,7 @@ pub(crate) fn read_state(v: &Value) -> Campaign {
         }),
         library: coll(s.get("library"), fix_item).into_iter().take(MAX_LIBRARY).collect(),
         proposals: coll(s.get("proposals"), fix_proposal),
-        extra: s.extra("v id name created updated view settings system players chars scenes scene story handouts notes tables combat audio log journal vc voiceFx board library proposals"),
+        extra: s.extra("v id name created updated view settings system players chars scenes scene story handouts notes tables combat audio log journal vc voiceFx board library proposals world"),
     }
 }
 

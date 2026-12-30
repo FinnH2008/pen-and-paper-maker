@@ -13,8 +13,9 @@ pub mod tables;
 pub mod util;
 pub mod view;
 pub mod vision;
+pub mod world;
 
-pub use actions::{apply_action, apply_json, can_control, field_value, resolver, turn_order, FieldValue, Resolver, Action, Actor, Applied, Env, Event, EventKind};
+pub use actions::{apply_action, apply_json, can_control, field_value, resolver, turn_order, FieldValue, Resolver, Action, Actor, Applied, Env, Event, EventKind, FxHit};
 pub use migrate::migrate;
 pub use state::*;
 pub use view::view_for;

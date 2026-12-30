@@ -268,6 +268,9 @@ pub enum Action {
     #[serde(rename = "sketch.del")]
     SketchDel { scene: String, id: String },
     /// Gegenstand aus einer offenen Kiste in den Bogen einer Figur; ohne `qty` den ganzen Stapel.
+    /// durch einen Ausgang reisen; `tokens` nur für die Spielleitung, ohne = alle Helden der Karte
+    #[serde(rename = "exit.use")]
+    ExitUse { exit: String, #[serde(default)] tokens: Option<Vec<String>> },
     #[serde(rename = "loot.take")]
     LootTake { scene: String, id: String, item: String, char: String, #[serde(default)] qty: Option<f64> },
 }
@@ -276,7 +279,7 @@ const GM_ONLY: &str = "set del merge batch scene.activate story.goto story.choos
 combat.add combat.del combat.set sfx board.play board.stop focus player.kick table.roll terrain.paint fog.paint fog.all tokens.move tokens.del \
 handout.show log.clear npc.reply npc.memory voice.fx prop.decide";
 const FOR_ALL: &str = "chat roll token.move char.create char.set char.del char.claim char.release token.place ping door draw.add draw.del vote \
-init.roll turn.end player.set npc.say voice.set voice.leave loot.open loot.close loot.take prop.submit prop.withdraw item.give item.drop item.use sketch.place sketch.del";
+init.roll turn.end player.set npc.say voice.set voice.leave loot.open loot.close loot.take prop.submit prop.withdraw item.give item.drop item.use sketch.place sketch.del exit.use";
 
 impl Action {
     pub fn is_gm_only(&self) -> bool {
@@ -286,7 +289,7 @@ impl Action {
             Chat { .. } | Roll { .. } | TokenMove { .. } | CharCreate { .. } | CharSet { .. } | CharDel { .. } | CharClaim { .. } | CharRelease { .. }
                 | TokenPlace { .. } | Ping { .. } | Door { .. } | DrawAdd { .. } | DrawDel { .. } | Vote { .. } | InitRoll { .. } | TurnEnd
                 | PlayerSet { .. } | NpcSay { .. } | VoiceSet { .. } | VoiceLeave | LootOpen { .. } | LootClose { .. } | LootTake { .. }
-                | PropSubmit { .. } | PropWithdraw { .. } | ItemGive { .. } | ItemDrop { .. } | ItemUse { .. } | SketchPlace { .. } | SketchDel { .. }
+                | PropSubmit { .. } | PropWithdraw { .. } | ItemGive { .. } | ItemDrop { .. } | ItemUse { .. } | SketchPlace { .. } | SketchDel { .. } | ExitUse { .. }
         )
     }
 }
@@ -952,6 +955,9 @@ fn take_loot(s: &mut Campaign, c: &mut Ctx, scene: &str, id: &str, item: &str, c
 mod things;
 use things::same_item;
 
+#[path = "travel.rs"]
+mod travel;
+
 // ───────────── Ausführen ─────────────
 
 fn run(s: &mut Campaign, a: &Action, c: &mut Ctx) -> R {
@@ -1262,6 +1268,7 @@ fn run(s: &mut Campaign, a: &Action, c: &mut Ctx) -> R {
             c.result = serde_json::to_value(&res).ok();
             c.log_roll(s, who, &label, res, hidden);
         }
+        A::ExitUse { exit, tokens } => travel::travel(s, c, exit, tokens.as_deref())?,
         A::TokenMove { scene, id, x, y } => {
             let sc = c.scene_for(s, scene)?;
             let Some(t) = sc.tokens.get(id) else { return fail("Diese Figur steht nicht auf der Karte.") };
@@ -1626,6 +1633,14 @@ fn sight<'a>(s: &Campaign, scene: &'a Scene) -> Vec<(&'a str, f64, f64, f64, f64
 fn finish(prev: &Campaign, s: &mut Campaign, now: i64) {
     if !s.scenes.contains_key(&s.scene) {
         s.scene = s.scenes.keys().next().cloned().unwrap_or_default();
+    }
+    // Was die Gruppe gesehen hat, bleibt im Atlas besucht.
+    if prev.scene != s.scene && !prev.scene.is_empty() && !s.scene.is_empty() {
+        for id in [&prev.scene, &s.scene] {
+            if s.scenes.contains_key(id) {
+                s.world.visited.insert(id.clone(), true);
+            }
+        }
     }
     let mut revealed = Vec::new();
     for (sid, scene) in s.scenes.iter().filter(|(_, sc)| sc.fog.mode == "auto") {

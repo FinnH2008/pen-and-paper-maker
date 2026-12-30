@@ -6,7 +6,9 @@
 mod art;
 mod assets;
 mod imaging;
+mod ki;
 mod design;
+mod fight;
 mod icons;
 mod map;
 mod session;

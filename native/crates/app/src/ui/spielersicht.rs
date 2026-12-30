@@ -42,6 +42,17 @@ impl Spielersicht {
         }
     }
 
+    /// Effekte nur dort, wo die Person auch eine Figur sieht.
+    pub fn effect(&mut self, kind: &pnp_core::EventKind) {
+        let Some(map) = &mut self.map else { return };
+        let mut kind = kind.clone();
+        if let pnp_core::EventKind::Fx { scene, hits, .. } = &mut kind {
+            let seen = self.seen.scenes.get(scene);
+            hits.retain(|h| seen.is_some_and(|s| s.tokens.values().any(|t| (t.x - h.x).abs() < 0.5 && (t.y - h.y).abs() < 0.5)));
+        }
+        map.effect(&kind);
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, shell: &mut Shell, s: &Session) {
         self.refresh(s);
         let name = |pid: &str| s.state.players.get(pid).map_or_else(|| "Neu am Tisch (ohne Figur)".to_string(), |p| p.name.clone());

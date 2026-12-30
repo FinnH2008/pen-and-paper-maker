@@ -1,5 +1,6 @@
 //! Die Karte: Kamera, Werkzeuge und Bedienung (wie js/map/engine.js). Weltkoordinaten sind Zellen.
 mod draw;
+pub mod effects;
 pub mod layers;
 mod menu;
 pub mod sketch;
@@ -161,6 +162,9 @@ pub struct MapView {
     context: (Vec2, Option<String>),
     /// Wünsche aus dem Rechtsklick-Menü, die der Tisch erfüllt
     pub requests: Vec<Request>,
+    /// gewählter Angriff, Zauber oder Gegner: der nächste Klick führt ihn aus
+    pub aim: Option<effects::Aim>,
+    effects: effects::Effects,
     last_rect: Rect,
     started: Instant,
 }
@@ -209,6 +213,8 @@ impl MapView {
             pings: Vec::new(),
             context: (Vec2::ZERO, None),
             requests: Vec::new(),
+            aim: None,
+            effects: Default::default(),
             last_rect: Rect::ZERO,
             started: Instant::now(),
         }
@@ -225,6 +231,13 @@ impl MapView {
 
     pub fn ping(&mut self, x: f64, y: f64, color: &str, name: &str) {
         self.pings.push(Ping { x, y, color: crate::theme::hex(color), name: name.to_string(), at: Instant::now() });
+    }
+
+    /// Kampf- oder Zaubereffekt abspielen.
+    pub fn effect(&mut self, kind: &pnp_core::EventKind) {
+        if let pnp_core::EventKind::Fx { scene, element, form, color, from, to, size, hits } = kind {
+            self.effects.add(scene, element, form, color, *from, *to, *size, hits);
+        }
     }
 
     pub fn focus(&mut self, x: f64, y: f64) {
@@ -265,6 +278,7 @@ impl MapView {
             self.pending.clear();
             self.preview = None;
             self.drag = None;
+            self.aim = None;
             self.measure = None;
             self.rows_src.clear();
         }
@@ -445,6 +459,7 @@ impl MapView {
         let over = resp.contains_pointer();
         self.hover = pos.filter(|_| over).map(|p| self.to_world(rect, p));
         if escape {
+            self.aim = None;
             self.drag = None;
             self.measure = None;
         }
@@ -543,6 +558,16 @@ impl MapView {
     #[allow(clippy::too_many_arguments)]
     fn press(&mut self, v: &View, w: Vec2, p: Pos2, button: PointerButton, space: bool, alt: bool, add: bool, out: &mut Vec<Value>) {
         let mut kind = DragKind::Pan;
+        if self.aim.is_some() {
+            // Zielen: Linksklick führt aus, Rechtsklick bricht ab; Schieben bleibt möglich.
+            if button == PointerButton::Primary && !space {
+                self.aim_click(v, w, out);
+                return;
+            }
+            if button == PointerButton::Secondary {
+                self.aim = None;
+            }
+        }
         if button == PointerButton::Secondary {
             let token = self.hit(v, w);
             if let Some(id) = &token {

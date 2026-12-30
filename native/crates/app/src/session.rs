@@ -1,7 +1,8 @@
 //! Die laufende Runde: als Spielleitung (Server) oder als Mitspieler. Ohne Oberfläche, damit testbar.
+use crate::ki::{Floor, Incoming, Lage};
 use crate::assets::Assets;
 use pnp_core::util::{now_ms, uid};
-use pnp_core::{add_log, apply_json, patch, view_for, Actor, Campaign, Env, Event, EventKind, LogEntry, Player};
+use pnp_core::{add_log, patch, view_for, Actor, Campaign, Env, Event, EventKind, LogEntry, Player};
 use pnp_net::{Asset, Client, ClientConfig, ClientEvent, Host, HostConfig, HostEvent, Mode, Pending, Profile, Status, To, Wake};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -12,6 +13,8 @@ use std::time::{Duration, Instant};
 pub enum Note {
     Event(EventKind),
     Error(String),
+    /// Als Mitspieler: eine Figur spricht.
+    NpcVoice { samples: Vec<f32>, rate: u32, fx: String },
     /// Als Mitspieler: die Runde ist vorbei.
     Ended(String),
 }
@@ -37,6 +40,8 @@ pub struct ClientSide {
     pending: Vec<Pending<Value>>,
     /// Aktionen, deren Bilder noch zum Tisch unterwegs sind
     held: Vec<(Vec<(String, Pending<()>)>, Value)>,
+    /// Aufnahmen und Wortmeldungen unterwegs
+    sent: Vec<Pending<()>>,
 }
 
 pub enum Side {
@@ -54,6 +59,12 @@ pub struct Session {
     /// eigene Bilder (gemeinsam mit der Oberfläche)
     pub assets: Assets,
     notes: Vec<Note>,
+    /// Rederecht an den Figuren (nur beim Host)
+    pub floor: Floor,
+    /// Wer mit welcher Figur spricht; bei allen gleich
+    pub lage: Lage,
+    /// Was beim Saal angekommen ist (nur beim Host)
+    pub ki_in: Vec<Incoming>,
 }
 
 impl Session {
@@ -65,13 +76,13 @@ impl Session {
         let host = Host::start(HostConfig { password: password.to_string(), secret_key, mode, wake: Some(wake), ..Default::default() }).map_err(|e| e.to_string())?;
         let mut side = HostSide { host, views: HashMap::new(), uploads: HashMap::new(), ticket: String::new(), relay: false, password: password.to_string(), dirty: None, save_failed: false };
         side.dirty = Some((Instant::now(), Instant::now()));
-        Ok(Session { side: Side::Host(Box::new(side)), state, ready: true, rev: 1, assets: Assets::default(), notes: Vec::new() })
+        Ok(Session { side: Side::Host(Box::new(side)), state, ready: true, rev: 1, assets: Assets::default(), notes: Vec::new(), floor: Floor::default(), lage: Lage::default(), ki_in: Vec::new() })
     }
 
     pub fn join(ticket: &str, profile: Profile, password: &str, mode: Mode, wake: Wake) -> Result<Session, String> {
         let client = Client::connect(ClientConfig { ticket: ticket.trim().to_string(), profile, password: password.to_string(), mode, wake: Some(wake) }).map_err(|e| e.to_string())?;
-        let side = ClientSide { client, json: Value::Null, me: String::new(), status: Status::Connecting, pending: Vec::new(), held: Vec::new() };
-        Ok(Session { side: Side::Client(Box::new(side)), state: Campaign::default(), ready: false, rev: 0, assets: Assets::default(), notes: Vec::new() })
+        let side = ClientSide { client, json: Value::Null, me: String::new(), status: Status::Connecting, pending: Vec::new(), held: Vec::new(), sent: Vec::new() };
+        Ok(Session { side: Side::Client(Box::new(side)), state: Campaign::default(), ready: false, rev: 0, assets: Assets::default(), notes: Vec::new(), floor: Floor::default(), lage: Lage::default(), ki_in: Vec::new() })
     }
 
     pub fn is_gm(&self) -> bool {
@@ -96,7 +107,7 @@ impl Session {
     /// Führt eine Aktion aus (`{"type": …}`); Fehler kommen als `Note::Error`.
     pub fn dispatch(&mut self, action: Value) {
         match &mut self.side {
-            Side::Host(h) => match apply_json(&mut self.state, &action, &Actor::Gm, &mut Env::new()) {
+            Side::Host(h) => match crate::fight::apply(&mut self.state, &action, &Actor::Gm, &mut Env::new()) {
                 Ok(applied) => {
                     if applied.changed {
                         self.rev += 1;
@@ -110,6 +121,7 @@ impl Session {
                         }
                     }
                     h.sync(&self.state);
+                    heard(&mut self.ki_in, &applied.events);
                     send_events(h, applied.events, &mut self.notes);
                 }
                 Err(e) => self.notes.push(Note::Error(e)),
@@ -130,6 +142,61 @@ impl Session {
                 }
             }
         }
+    }
+
+    /// Als diese Person handeln (beim Host, etwa für Gesprochenes, das er erkannt hat).
+    pub fn act_for(&mut self, pid: &str, action: Value) {
+        let Side::Host(h) = &mut self.side else { return };
+        match crate::fight::apply(&mut self.state, &action, &Actor::player(pid), &mut Env::new()) {
+            Ok(applied) => {
+                if applied.changed {
+                    self.rev += 1;
+                    self.state.updated = now_ms();
+                    h.touch();
+                }
+                h.sync(&self.state);
+                heard(&mut self.ki_in, &applied.events);
+                send_events(h, applied.events, &mut self.notes);
+            }
+            Err(e) => self.notes.push(Note::Error(e)),
+        }
+    }
+
+    /// Wort erbitten oder abgeben.
+    pub fn floor_wish(&mut self, npc: &str, want: bool) {
+        match &mut self.side {
+            Side::Host(_) => self.ki_in.push(Incoming::Floor { pid: "gm".into(), npc: npc.into(), want }),
+            Side::Client(c) => c.sent.push(c.client.send_blob(json!({ "kind": "floor", "char": npc, "want": want }), Vec::new())),
+        }
+    }
+
+    /// Gesprochenes an eine Figur (16 kHz mono) zur Spielleitung schicken.
+    pub fn say_aloud(&mut self, npc: &str, private: bool, samples: &[f32]) {
+        match &mut self.side {
+            Side::Host(_) => self.ki_in.push(Incoming::Speech { pid: "gm".into(), npc: npc.into(), private, samples: samples.to_vec() }),
+            Side::Client(c) => c.sent.push(c.client.send_blob(json!({ "kind": "speech", "char": npc, "private": private }), pcm(samples))),
+        }
+    }
+
+    /// Host: neuen Stand der Gespräche merken und allen sagen.
+    pub fn tell_lage(&mut self, lage: Lage) {
+        if let Side::Host(h) = &mut self.side {
+            if lage != self.lage {
+                h.host.send(To::All, &json!({ "t": "ki", "lage": lage }));
+                self.lage = lage;
+            }
+        }
+    }
+
+    /// Host: die Stimme einer Figur an alle (oder nur an eine Person) schicken.
+    pub fn send_npc_voice(&mut self, to: Option<&str>, rate: u32, fx: &str, samples: &[f32]) {
+        let Side::Host(h) = &mut self.side else { return };
+        let to = match to {
+            None => To::All,
+            Some("gm") => return,
+            Some(pid) => To::Player(pid),
+        };
+        h.host.send_blob(to, &json!({ "kind": "npcvoice", "rate": rate, "fx": fx }), pcm(samples));
     }
 
     /// Netz abarbeiten.
@@ -174,10 +241,12 @@ impl Session {
                     // erst jetzt erreichbar: voller Stand
                     let view = serde_json::to_value(view_for(&self.state, &pid)).unwrap_or(Value::Null);
                     h.host.send(To::Player(&pid), &json!({ "t": "state", "state": view }));
+                    h.host.send(To::Player(&pid), &json!({ "t": "ki", "lage": self.lage }));
                     h.views.insert(pid, view);
                 }
                 HostEvent::Leave { pid } => {
                     h.views.remove(&pid);
+                    self.floor.drop_player(&pid, Instant::now());
                     if let Some(p) = self.state.players.get_mut(&pid) {
                         p.online = false;
                         p.seen = now_ms();
@@ -187,21 +256,36 @@ impl Session {
                         h.sync(&self.state);
                     }
                 }
-                HostEvent::Action { pid, action, reply } => match apply_json(&mut self.state, &action, &Actor::player(&pid), &mut Env::new()) {
-                    Ok(applied) => {
-                        if applied.changed {
-                            self.rev += 1;
-                            self.state.updated = now_ms();
-                            h.touch();
+                HostEvent::Action { pid, action, reply } => {
+                    // Mit einer Figur spricht immer nur eine Person
+                    let npc = (action["type"] == "npc.say").then(|| action["char"].as_str()).flatten().filter(|c| crate::ki::talkable(&self.state, c));
+                    let now = Instant::now();
+                    let had = npc.is_some_and(|c| self.floor.holder(c) == Some(&pid));
+                    if let Some(Err(holder)) = npc.map(|c| self.floor.claim(c, &pid, now)) {
+                        let name = self.state.players.get(&holder).map_or("die Spielleitung", |p| p.name.as_str());
+                        reply.send(Err(format!("Gerade spricht {name} mit dieser Figur. Du bist vorgemerkt.")));
+                        continue;
+                    }
+                    match crate::fight::apply(&mut self.state, &action, &Actor::player(&pid), &mut Env::new()) {
+                        Ok(applied) => {
+                            if applied.changed {
+                                self.rev += 1;
+                                self.state.updated = now_ms();
+                                h.touch();
+                            }
+                            h.sync(&self.state); // erst die Änderung, dann die Antwort
+                            heard(&mut self.ki_in, &applied.events);
+                            send_events(h, applied.events, &mut self.notes);
+                            reply.send(Ok(applied.result.unwrap_or(Value::Null)));
                         }
-                        h.sync(&self.state); // erst die Änderung, dann die Antwort
-                        send_events(h, applied.events, &mut self.notes);
-                        reply.send(Ok(applied.result.unwrap_or(Value::Null)));
+                        Err(e) => {
+                            if let Some(c) = npc.filter(|_| !had) {
+                                self.floor.release(c, &pid, now);
+                            }
+                            reply.send(Err(e));
+                        }
                     }
-                    Err(e) => {
-                        reply.send(Err(e));
-                    }
-                },
+                }
                 HostEvent::Asset { pid, id, reply } => {
                     // nur was in der Sicht dieser Person vorkommt
                     let art = format!("up:{id}");
@@ -210,7 +294,9 @@ impl Session {
                     reply.send(data.map(|d| Asset { meta: json!({}), data: d.to_vec().into() }));
                 }
                 HostEvent::Blob { pid, meta, data, reply } => {
-                    reply.send(if meta["kind"] == "asset" {
+                    reply.send(if meta["kind"] == "speech" || meta["kind"] == "floor" {
+                        incoming(&pid, &meta, &data).map(|item| self.ki_in.push(item))
+                    } else if meta["kind"] == "asset" {
                         let used = h.uploads.entry(pid).or_default();
                         let size = data.len();
                         if used.0 >= MAX_UPLOADS || used.1 + size > MAX_UPLOAD_BYTES {
@@ -222,7 +308,7 @@ impl Session {
                             Err("Das Bild wurde nicht angenommen.".into())
                         }
                     } else {
-                        Err("Sprachaufnahmen kann diese Version noch nicht annehmen.".into())
+                        Err("Damit kann diese Runde nichts anfangen.".into())
                     });
                 }
                 HostEvent::Voice { .. } => {}
@@ -261,6 +347,11 @@ impl Session {
                             changed = true;
                         }
                     }
+                    Some("ki") => {
+                        if let Ok(lage) = serde_json::from_value(msg["lage"].take()) {
+                            self.lage = lage;
+                        }
+                    }
                     Some("event") => {
                         if let Ok(e) = serde_json::from_value::<Event>(msg["ev"].take()) {
                             self.notes.push(Note::Event(e.kind));
@@ -268,6 +359,13 @@ impl Session {
                     }
                     _ => {}
                 },
+                ClientEvent::Blob { meta, data } => {
+                    let rate = meta["rate"].as_u64().unwrap_or(0).min(96_000) as u32;
+                    if meta["kind"] == "npcvoice" && rate >= 8_000 {
+                        let fx = meta["fx"].as_str().unwrap_or("").chars().take(40).collect();
+                        self.notes.push(Note::NpcVoice { samples: unpcm(&data), rate, fx });
+                    }
+                }
                 ClientEvent::Asset { id, data, .. } => {
                     self.assets.insert(&id, data);
                 }
@@ -308,6 +406,14 @@ impl Session {
             let p = c.client.send(action);
             c.pending.push(p);
         }
+        c.sent.retain(|p| match p.try_take() {
+            None => true,
+            Some(Ok(())) => false,
+            Some(Err(e)) => {
+                self.notes.push(Note::Error(e));
+                false
+            }
+        });
         c.pending.retain(|p| match p.try_take() {
             None => true,
             Some(Ok(_)) => false,
@@ -369,6 +475,37 @@ impl HostSide {
 
 const MAX_UPLOADS: usize = 150;
 const MAX_UPLOAD_BYTES: usize = 40 * 1024 * 1024;
+
+fn pcm(samples: &[f32]) -> Vec<u8> {
+    samples.iter().flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes()).collect()
+}
+
+fn unpcm(data: &[u8]) -> Vec<f32> {
+    data.chunks_exact(2).map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0).collect()
+}
+
+/// Wortmeldung oder Aufnahme eines Mitspielers – alles daran ist ungeprüft.
+fn incoming(pid: &str, meta: &Value, data: &[u8]) -> Result<Incoming, String> {
+    let npc = meta["char"].as_str().filter(|c| pnp_core::util::valid_id(c)).ok_or("Unbekannte Figur.")?.to_string();
+    let pid = pid.to_string();
+    if meta["kind"] == "floor" {
+        return Ok(Incoming::Floor { pid, npc, want: meta["want"] == true });
+    }
+    // 16 kHz, 2 Byte je Wert, höchstens 31 Sekunden
+    if data.len() < 8_000 || data.len() > 31 * 32_000 {
+        return Err("Die Aufnahme ist zu kurz oder zu lang.".into());
+    }
+    Ok(Incoming::Speech { pid, npc, private: meta["private"] == true, samples: unpcm(data) })
+}
+
+/// Ansprachen an Figuren für den Saal vormerken.
+fn heard(inbox: &mut Vec<Incoming>, events: &[Event]) {
+    for e in events {
+        if let EventKind::Npc { char, n, .. } = &e.kind {
+            inbox.push(Incoming::Heard { npc: char.clone(), n: *n });
+        }
+    }
+}
 
 /// Kommt `text` irgendwo in den Daten vor?
 fn mentions(v: &Value, text: &str) -> bool {

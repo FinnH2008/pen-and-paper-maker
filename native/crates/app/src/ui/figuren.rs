@@ -35,6 +35,8 @@ pub struct Figuren {
     color: String,
     kind: usize,
     delete: Option<String>,
+    /// Fenster „Figur mit Stimme“ (nur Spielleitung)
+    editor: Option<super::npc::Editor>,
     /// der Tisch soll die Schriftrolle aufschlagen
     pub wish: Option<Wish>,
 }
@@ -42,6 +44,7 @@ pub struct Figuren {
 pub enum Wish {
     New,
     Sheet(String),
+    Talk(String),
 }
 
 const KINDS: [(&str, &str); 3] = [("pc", "Held"), ("npc", "Nebenfigur"), ("monster", "Monster")];
@@ -54,6 +57,11 @@ impl Figuren {
                 ui.set_width(ui.available_width());
                 self.list(ui, shell, s, out);
                 ui.add_space(8.0);
+                if s.is_gm() {
+                    if btn("Sprechende Figur erschaffen").icon("conversation").wide().tip("Charakter, Geschichte und Stimme – mit oder ohne KI-Hilfe").show(ui, &mut shell.art).clicked() {
+                        self.editor = Some(super::npc::Editor::new());
+                    }
+                }
                 if s.is_gm() || s.state.settings.create_chars {
                     let label = if s.is_gm() { "Eigene Spielfigur erschaffen" } else { "Figur erschaffen" };
                     if btn(label).icon("open-book").wide().primary().tip("Schritt für Schritt auf der Schriftrolle").show(ui, &mut shell.art).clicked() {
@@ -78,6 +86,11 @@ impl Figuren {
                 }
             });
         });
+        if let Some(mut e) = self.editor.take() {
+            if e.show(ui.ctx(), shell, s, out) {
+                self.editor = Some(e);
+            }
+        }
     }
 
     fn list(&mut self, ui: &mut Ui, shell: &mut Shell, s: &Session, out: &mut Vec<Value>) {
@@ -122,6 +135,12 @@ impl Figuren {
                     });
                 });
                 ui.horizontal_wrapped(|ui| {
+                    if (c.talk || (gm && crate::ki::talkable(&s.state, &c.id))) && btn("Ansprechen").icon("conversation").small().primary().show(ui, &mut shell.art).clicked() {
+                        self.wish = Some(Wish::Talk(c.id.clone()));
+                    }
+                    if gm && c.kind != "pc" && btn("Charakter & Stimme").small().show(ui, &mut shell.art).clicked() {
+                        self.editor = Some(super::npc::Editor::open(s, &c.id));
+                    }
                     if (gm || mine) && !c.sheet.is_empty() && btn("Bogen").icon("open-book").small().primary().show(ui, &mut shell.art).clicked() {
                         self.wish = Some(Wish::Sheet(c.id.clone()));
                     }

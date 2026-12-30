@@ -4123,6 +4123,7 @@ dependencies = [
  "embed-resource",
  "flate2",
  "image",
+ "pnp-ai",
  "pnp-audio",
  "pnp-avatar",
  "pnp-core",

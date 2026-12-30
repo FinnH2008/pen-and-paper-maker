@@ -48,7 +48,7 @@ fn line(x0: f64, y0: f64, x1: f64, y1: f64, visit: &dyn Fn(i64, i64) -> bool, co
     false
 }
 
-pub(crate) fn cell(rows: &[String], x: i64, y: i64) -> Option<char> {
+pub fn cell(rows: &[String], x: i64, y: i64) -> Option<char> {
     let row = rows.get(usize::try_from(y).ok()?)?;
     row.as_bytes().get(usize::try_from(x).ok()?).map(|b| *b as char)
 }

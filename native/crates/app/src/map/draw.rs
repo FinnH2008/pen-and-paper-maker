@@ -78,6 +78,7 @@ impl MapView {
         let rail = corner * 0.15;
         p.add(kit.window.shape(world.expand(rail), corner, Color32::WHITE));
         self.draw_overlay(&ctx, &p, rect, art, v, &tokens);
+        self.draw_combat(&ctx, &p, rect, v);
     }
 
     fn draw_terrain(&mut self, ctx: &egui::Context, p: &Painter, rect: Rect, world: Rect, sc: &Scene) {

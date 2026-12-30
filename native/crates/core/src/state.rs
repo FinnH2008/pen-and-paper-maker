@@ -26,6 +26,10 @@ pub type Coll<T> = IndexMap<String, T>;
 pub type Flags = IndexMap<String, bool>;
 pub type Extra = Map<String, Value>;
 
+fn zero(n: &u8) -> bool {
+    *n == 0
+}
+
 fn no(b: &bool) -> bool {
     !*b
 }
@@ -81,6 +85,8 @@ record_with!(Campaign {
     #[serde(skip_serializing_if = "IndexMap::is_empty")] library: Coll<Item> = Coll::new(),
     /// Vorschläge der Spieler; jeder sieht nur seine eigenen.
     #[serde(skip_serializing_if = "IndexMap::is_empty")] proposals: Coll<Proposal> = Coll::new(),
+    /// Atlas der Spielleitung: Lage der Karten, Ausgänge, Regionen.
+    #[serde(skip_serializing_if = "crate::world::World::is_default")] world: crate::world::World = Default::default(),
     #[serde(flatten)] extra: Extra = Extra::new(),
 });
 
@@ -165,7 +171,18 @@ record_with!(Char {
     #[serde(flatten)] extra: Extra = Extra::new(),
 });
 
-record!(Ai { on: bool, persona: String, knows: String, goal: String, memory: String, voice: String, voice_fx: String });
+record!(Ai {
+    on: bool,
+    persona: String,
+    knows: String,
+    goal: String,
+    memory: String,
+    /// Stimme aus `pnp-ai`, optional mit Tempo: "f2-tief@1.10"
+    voice: String,
+    voice_fx: String,
+    /// Lebensgeschichte
+    #[serde(skip_serializing_if = "String::is_empty")] story: String,
+});
 
 record_with!(Item {
     id: String = String::new(),
@@ -394,7 +411,10 @@ record!(Combat { on: bool, round: i64, turn: String, list: Coll<Combatant> });
 record!(Combatant {
     id: String, name: String, init: Option<f64>, art: String, color: String, char: String, token: String, hidden: bool,
     /// Zugzustand (setzt der Kampf in pnp-rules): übrige Aktionen, Reaktion, Angriffe in diesem Zug, Schild oben
-    actions: u8, reaction: bool, attacks: u8, shield: bool,
+    #[serde(skip_serializing_if = "zero")] actions: u8,
+    #[serde(skip_serializing_if = "no")] reaction: bool,
+    #[serde(skip_serializing_if = "zero")] attacks: u8,
+    #[serde(skip_serializing_if = "no")] shield: bool,
 });
 record!(Audio { amb: IndexMap<String, f64>, music: Option<Music> });
 record!(Music { asset: String, name: String, vol: f64, #[serde(rename = "loop")] looped: bool, at: f64, on: bool });

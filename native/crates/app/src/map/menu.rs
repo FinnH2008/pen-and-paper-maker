@@ -246,6 +246,10 @@ impl Menu<'_> {
     }
 
     fn talk(&self, ui: &mut Ui, c: &Char, requests: &mut Vec<Request>) {
+        let listens = c.talk || (self.v.gm && crate::ki::talkable(self.v.state, &c.id));
+        if listens && item(ui, false, format!("{} ansprechen …", c.name)) {
+            requests.push(Request::Talk { char: c.id.clone() });
+        }
         if self.v.gm && item(ui, false, format!("Als {} sprechen …", c.name)) {
             requests.push(Request::SayAs { char: c.id.clone(), name: c.name.clone() });
         }

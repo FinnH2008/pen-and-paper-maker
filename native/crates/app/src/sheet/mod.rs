@@ -14,6 +14,8 @@ use pnp_core::util::{now_ms, uid};
 use serde_json::{json, Value};
 
 pub use model::Bogen;
+#[cfg(test)]
+pub use model::create_action;
 
 pub fn number(v: f64) -> String {
     pnp_core::util::fmt_num(v).replace('.', ",")

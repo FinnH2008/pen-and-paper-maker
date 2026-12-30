@@ -5,6 +5,9 @@ mod chat;
 mod dialoge;
 mod gegenstand;
 mod kiste;
+mod npc;
+mod gespraech;
+mod erzaehlt;
 mod schatz;
 mod zeichnen;
 mod einstellungen;
@@ -113,6 +116,8 @@ pub struct Shell {
     pub mode: Mode,
     pub toasts: Toasts,
     pub audio: Audio,
+    /// lokale KI (rechnet nur bei der Spielleitung) und Gespräche mit Figuren
+    pub ki: crate::ki::Ki,
     /// Einstellungsmenü offen
     pub settings_open: bool,
     /// Sprechtaste in diesem Bild in irgendeinem Fenster gedrückt
@@ -315,7 +320,13 @@ impl App {
         let vsync_setting = prefs.gfx.vsync;
         let vsync_active = vsync_setting && !prefs.layout.any_open();
         let audio = Audio::new();
+        // Modelle sind groß: unter Windows nach %LOCALAPPDATA%, damit sie nicht mit dem Profil wandern
+        let local = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty() && args.data.is_none());
+        let models = local.map_or_else(|| store.dir.join("modelle"), |l| PathBuf::from(l).join("PenAndPaper").join("modelle"));
+        let wake = ctx.clone();
+        let ki = crate::ki::Ki::new(models, Arc::new(move || wake.request_repaint()));
         let mut shell = Shell {
+            ki,
             art: Art::default(),
             store,
             prefs,

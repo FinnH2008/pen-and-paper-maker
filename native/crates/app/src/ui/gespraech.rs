@@ -1,0 +1,178 @@
+//! Das Gespräch mit einer Figur: Verlauf, Textzeile und Sprechtaste. Es spricht immer nur eine Person.
+use super::ki::para;
+use super::Shell;
+use crate::design::{self as widgets, btn};
+use crate::ki::Spot;
+use crate::session::Session;
+use crate::theme::{self, body, bold, head};
+use egui::{vec2, Align, Context, Layout, RichText, Ui};
+use serde_json::{json, Value};
+
+#[derive(Default)]
+pub struct Gespraech {
+    cid: Option<String>,
+    text: String,
+    private: bool,
+}
+
+/// Wer hinter einer Kennung am Tisch steckt.
+fn person(s: &Session, pid: &str) -> String {
+    s.state.players.get(pid).filter(|_| pid != "gm").map_or("die Spielleitung".into(), |p| p.name.clone())
+}
+
+impl Gespraech {
+    pub fn open(&mut self, cid: &str) {
+        self.cid = Some(cid.to_string());
+        self.text.clear();
+    }
+
+    pub fn show(&mut self, ctx: &Context, shell: &mut Shell, s: &mut Session, out: &mut Vec<Value>) {
+        let Some(cid) = self.cid.clone() else { return };
+        let Some(ch) = s.state.chars.get(&cid) else {
+            self.close(shell, s);
+            return;
+        };
+        let (name, art, color, desc) = (ch.name.clone(), ch.art.clone(), ch.color.clone(), ch.desc.clone());
+        // Die Spielleitung erkennt es an den KI-Feldern, Mitspieler an `talk`
+        let talk = ch.talk || (s.is_gm() && crate::ki::talkable(&s.state, &cid));
+        let mut open = true;
+        let t = widgets::appear(ctx, egui::Id::unique(("gespraech", &cid)), 0.25);
+        egui::Window::new("Gespräch")
+            .id(egui::Id::unique("gespraech"))
+            .title_bar(false)
+            .frame(egui::Frame::NONE)
+            .default_pos(ctx.content_rect().left_top() + vec2(90.0, 90.0))
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.multiply_opacity(t);
+                widgets::frame(ui, 18, |ui| {
+                    ui.set_width(380.0);
+                    ui.horizontal(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(vec2(62.0, 62.0), egui::Sense::hover());
+                        widgets::portrait(ui, &mut shell.art, &art, &color, &name, rect);
+                        ui.vertical(|ui| {
+                            ui.set_width(260.0);
+                            ui.label(RichText::new(&name).font(head(21.0)).color(theme::BRASS_HI));
+                            para(ui, &desc.chars().take(140).collect::<String>(), theme::INK_2);
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                            if btn("").icon("cross-mark").ghost().small().tip("Gespräch beenden").show(ui, &mut shell.art).clicked() {
+                                open = false;
+                            }
+                        });
+                    });
+                    self.history(ui, s, &cid, &name);
+                    if talk {
+                        self.speak(ui, shell, s, &cid, &name, out);
+                    } else {
+                        widgets::hint(ui, "Mit dieser Figur kann man gerade nicht reden.");
+                    }
+                });
+            });
+        if !open {
+            self.close(shell, s);
+        }
+    }
+
+    fn close(&mut self, shell: &mut Shell, s: &mut Session) {
+        if let Some(cid) = self.cid.take() {
+            shell.ki.drop_recording(&shell.audio);
+            s.floor_wish(&cid, false);
+        }
+    }
+
+    fn history(&self, ui: &mut Ui, s: &Session, cid: &str, name: &str) {
+        let mut lines: Vec<_> = s.state.log.values().filter(|e| e.kind == "chat" && (e.to_npc == cid || e.as_char == cid)).collect();
+        lines.sort_by_key(|e| e.n);
+        egui::ScrollArea::vertical().id_salt("verlauf").max_height(230.0).min_scrolled_height(120.0).stick_to_bottom(true).auto_shrink([false, true]).show(ui, |ui| {
+            if lines.is_empty() {
+                widgets::hint(ui, format!("Sprich {name} an."));
+            }
+            for e in lines.iter().skip(lines.len().saturating_sub(40)) {
+                let own = e.as_char == cid;
+                let whisper = if e.to.is_some() { " (leise)" } else { "" };
+                ui.label(RichText::new(format!("{}{whisper}", e.name)).font(bold(13.0)).color(if own { theme::BRASS_HI } else { theme::TEAL }));
+                ui.add(egui::Label::new(RichText::new(&e.text).font(body(15.0)).color(theme::INK)).wrap());
+            }
+        });
+    }
+
+    fn speak(&mut self, ui: &mut Ui, shell: &mut Shell, s: &mut Session, cid: &str, name: &str, out: &mut Vec<Value>) {
+        let me = s.me().to_string();
+        let spot: Spot = s.lage.npcs.get(cid).cloned().unwrap_or_default();
+        let ready = s.lage.ready;
+        let ears = s.lage.ears;
+        let mine = spot.holder == me;
+        // Die Spielleitung darf immer dazwischenreden
+        let free = s.is_gm() || spot.holder.is_empty() || mine;
+        widgets::divider(ui);
+        let phase = match spot.phase.as_str() {
+            "listening" => format!("{name} hört zu …"),
+            "queued" => "Wartet, bis die vorige Antwort gesprochen ist …".into(),
+            "thinking" => format!("{name} überlegt …"),
+            "speaking" => format!("{name} spricht …"),
+            _ => String::new(),
+        };
+        if !phase.is_empty() {
+            para(ui, &phase, theme::BRASS_HI);
+        }
+        if mine {
+            para(ui, "Du hast das Wort.", theme::MOSS);
+        } else if !spot.holder.is_empty() {
+            let waiting = spot.waiting.iter().position(|w| *w == me);
+            let next = waiting.map_or(String::new(), |i| format!(" Du bist als {}. dran.", i + 1));
+            para(ui, &format!("Gerade spricht {} mit {name}.{next}", person(s, &spot.holder)), theme::EMBER);
+        }
+        if !ready {
+            widgets::hint(ui, "Die KI ist gerade nicht bereit – die Spielleitung antwortet selbst.");
+        }
+        ui.horizontal_wrapped(|ui| {
+            if !free && !spot.waiting.contains(&me) && btn("Anstellen").small().primary().show(ui, &mut shell.art).clicked() {
+                s.floor_wish(cid, true);
+            }
+            if (mine || spot.waiting.contains(&me)) && btn("Wort abgeben").small().ghost().show(ui, &mut shell.art).clicked() {
+                s.floor_wish(cid, false);
+            }
+            if s.is_gm() {
+                if !spot.phase.is_empty() && btn("Antwort abbrechen").small().show(ui, &mut shell.art).clicked() {
+                    shell.ki.skip(&shell.audio);
+                }
+                if !spot.holder.is_empty() && !mine && btn("Wort entziehen").small().show(ui, &mut shell.art).clicked() {
+                    s.floor.pass(cid, std::time::Instant::now());
+                }
+            }
+        });
+        widgets::toggle(ui, &mut self.private, "Leise (nur ich höre die Antwort)");
+        ui.add_enabled_ui(free, |ui| {
+            let resp = widgets::field(ui, widgets::input(&mut self.text, "Was sagst du?").char_limit(600));
+            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.horizontal(|ui| {
+                let send = btn("Sagen").icon("conversation").small().primary().enabled(!self.text.trim().is_empty()).show(ui, &mut shell.art).clicked();
+                if (send || enter) && !self.text.trim().is_empty() {
+                    out.push(json!({ "type": "npc.say", "char": cid, "text": self.text.trim(), "private": self.private }));
+                    self.text.clear();
+                    resp.request_focus();
+                }
+                let recording = shell.ki.recording.as_ref().is_some_and(|r| r.npc == cid);
+                let label = if recording { "Ich höre … loslassen zum Senden" } else { "Gedrückt halten zum Sprechen" };
+                let talk = btn(label).icon("microphone").small().on(recording).enabled(ears && free).show(ui, &mut shell.art);
+                // auch die Sprechtaste aus den Einstellungen, solange niemand tippt
+                let key = shell.prefs.sound.talk_key();
+                let key = !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_down(key));
+                let held = ears && free && (talk.is_pointer_button_down_on() || key);
+                if held {
+                    shell.ki.record(&shell.audio, cid, self.private);
+                    if !recording {
+                        s.floor_wish(cid, true);
+                    }
+                    widgets::keep_moving(ui.ctx());
+                } else if recording {
+                    shell.ki.send_recording(&shell.audio, s, &mut shell.toasts);
+                }
+            });
+        });
+        if !ears {
+            widgets::hint(ui, "Zum Sprechen fehlt bei der Spielleitung die Spracherkennung.");
+        }
+    }
+}

@@ -1,6 +1,8 @@
 //! Der Spieltisch: Kopfzeile, Karte mit Werkzeugen und Seitenleiste.
 use super::chat::{self, Chat};
 use super::dialoge::Dialoge;
+use super::erzaehlt::Erzaehlt;
+use super::gespraech::Gespraech;
 use super::schatz::Schatz;
 use super::zeichnen::Zeichnen;
 use super::fenster::{self, Fenster, Panel, Stage};
@@ -62,6 +64,9 @@ pub struct Table {
     treasure: Schatz,
     sketch: Zeichnen,
     dialogs: Dialoge,
+    /// Gespräch mit einer Figur; Story-Karte und Handzettel für Mitspieler
+    talk: Gespraech,
+    tale: Erzaehlt,
     figures: Figuren,
     fight: Kampf,
     story: Story,
@@ -127,6 +132,8 @@ impl Table {
             treasure: Schatz::default(),
             sketch: Zeichnen::default(),
             dialogs: Dialoge::default(),
+            talk: Gespraech::default(),
+            tale: Erzaehlt::default(),
             figures: Figuren::default(),
             fight: Kampf::default(),
             story: Story::default(),
@@ -154,6 +161,7 @@ impl Table {
         }
         self.notes.flush(shell);
         shell.audio.apply_ambiences([]);
+        shell.ki.leave(&shell.audio);
         shell.audio.stop_sounds();
         self.session.autosave(true, |c| shell.store.save(c));
         self.session.stop();
@@ -170,8 +178,13 @@ impl Table {
             match note {
                 Note::Error(e) => shell.toasts.error(e),
                 Note::Ended(t) => ended = Some(t),
+                Note::NpcVoice { samples, rate, fx } => shell.audio.play_speech(&samples, rate, &fx),
                 Note::Event(kind) => self.event(kind),
             }
+        }
+        shell.ki.tick(&mut self.session, &shell.audio, &mut shell.toasts);
+        if let Some(wait) = shell.ki.wait(&self.session) {
+            ctx.request_repaint_after(wait);
         }
         // Im lokalen Modus (Tests) liegt die Einladung zusätzlich als Datei bereit.
         if let Side::Host(h) = &self.session.side {
@@ -193,6 +206,10 @@ impl Table {
                 self.map.focus(x, y);
             }
             EventKind::Sfx { id } => self.sounds.push(id),
+            EventKind::Fx { .. } => {
+                self.map.effect(&kind);
+                self.sight.effect(&kind);
+            }
             EventKind::Roll { id, .. } => {
                 self.sounds.push("dice".into());
                 if let Some(e) = self.session.state.log.get(&id) {
@@ -202,7 +219,7 @@ impl Table {
                     self.unread += 1;
                 }
             }
-            // Handouts und KI-Figuren kommen in späteren Etappen.
+            EventKind::Handout { id } => self.tale.handout = Some(id),
             _ => {}
         }
     }
@@ -246,6 +263,9 @@ impl Table {
         self.center(ui, shell, &mut out);
         self.detached(&ctx, shell, &mut out);
         self.floating_sight(&ctx, shell);
+        if let Some(aim) = self.fight.aim.take() {
+            self.map.aim = Some(aim);
+        }
         match self.figures.wish.take() {
             Some(super::figuren::Wish::New) => {
                 let gm = self.session.is_gm();
@@ -255,7 +275,18 @@ impl Table {
             Some(super::figuren::Wish::Sheet(cid)) => {
                 self.sheet.read(&ctx, &self.session, &cid);
             }
+            Some(super::figuren::Wish::Talk(cid)) => self.talk.open(&cid),
             None => {}
+        }
+        self.talk.show(&ctx, shell, &mut self.session, &mut out);
+        self.tale.show(&ctx, shell, &self.session, &mut out);
+        if let Some(wish) = self.story.wish.take() {
+            self.ai.wish_scene(&wish);
+            if self.stage == Stage::Prepare {
+                self.prep = Panel::Ai;
+            } else {
+                self.tab = Panel::Ai;
+            }
         }
         self.sheet.show(&ctx, shell, &self.session, &mut out);
         if let Some(mut g) = self.generator.take() {
@@ -706,7 +737,10 @@ impl Table {
             self.area = resp.rect;
         });
         for request in std::mem::take(&mut self.map.requests) {
-            self.dialogs.open(request);
+            match request {
+                crate::map::Request::Talk { char } => self.talk.open(&char),
+                other => self.dialogs.open(other),
+            }
         }
         self.dialogs.show(&ctx, shell, &self.session, out);
         let area = self.area;

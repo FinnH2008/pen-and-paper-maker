@@ -1,0 +1,306 @@
+//! Der Saal beim Host: wer gerade reden darf, wer als Nächstes beantwortet wird und was alle davon sehen.
+//! Immer nur eine Figur antwortet; die nächste erst, wenn die vorige ausgesprochen hat.
+use super::{Info, Job, Motor, Out, ReplyJob};
+use crate::session::Session;
+use crate::ui::Toasts;
+use pnp_audio::Audio;
+use pnp_core::Campaign;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, VecDeque};
+use std::time::{Duration, Instant};
+
+/// Von Mitspielern (oder der Spielleitung) beim Saal Angekommenes
+#[derive(Debug)]
+pub enum Incoming {
+    Floor { pid: String, npc: String, want: bool },
+    Speech { pid: String, npc: String, private: bool, samples: Vec<f32> },
+    /// Ansprache `n` im Protokoll
+    Heard { npc: String, n: i64 },
+}
+
+/// Stand an einer Figur, für alle sichtbar
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Spot {
+    /// wer das Wort hat (Spieler-id oder "gm"), leer: niemand
+    pub holder: String,
+    pub waiting: Vec<String>,
+    /// "" | "listening" | "queued" | "thinking" | "speaking"
+    pub phase: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Lage {
+    /// Ein Modell ist geladen: die Figuren antworten von selbst.
+    pub ready: bool,
+    /// Spracherkennung vorhanden
+    pub ears: bool,
+    pub npcs: BTreeMap<String, Spot>,
+}
+
+struct Talk {
+    id: u64,
+    npc: String,
+    pid: String,
+    private: bool,
+    text: String,
+}
+
+struct Active {
+    talk: Talk,
+    since: Instant,
+    /// Die Antwort wird bis dahin vorgelesen.
+    until: Option<Instant>,
+}
+
+#[derive(Default)]
+pub struct Hall {
+    queue: VecDeque<Talk>,
+    active: Option<Active>,
+    last: u64,
+    /// Aufnahmen, die gerade erkannt werden: (Person, Figur)
+    hearing: Vec<(String, String)>,
+}
+
+/// So viel darf eine Person auf einmal sagen (Zeichen).
+const SAID_MAX: usize = 1200;
+const QUEUE_MAX: usize = 24;
+
+/// Darf man mit dieser Figur reden?
+pub fn talkable(state: &Campaign, cid: &str) -> bool {
+    state.chars.get(cid).is_some_and(|c| c.shared && c.ai.as_ref().is_some_and(|a| a.on))
+}
+
+fn cut(text: &str, max: usize) -> String {
+    text.chars().filter(|c| !c.is_control() || *c == '\n').take(max).collect::<String>().trim().to_string()
+}
+
+fn who(state: &Campaign, pid: &str) -> String {
+    let hero = state.chars.values().find(|c| c.kind == "pc" && c.owners.get(pid) == Some(&true)).map(|c| c.name.clone());
+    hero.or_else(|| state.players.get(pid).map(|p| p.name.clone())).unwrap_or_else(|| "Spielleitung".into())
+}
+
+fn job(state: &Campaign, talk: &Talk) -> Option<ReplyJob> {
+    let ch = state.chars.get(&talk.npc)?;
+    let ai = ch.ai.as_ref()?;
+    let scene = state.scenes.get(&state.scene).map(|s| (s.name.clone(), s.tint.clone(), s.weather.clone()));
+    let card = state.story.nodes.get(&state.story.current).filter(|_| state.story.shown);
+    let fill = |t: &str| pnp_core::story::fill_vars(t, &state.story.vars);
+    Some(ReplyJob {
+        id: talk.id,
+        npc: talk.npc.clone(),
+        name: ch.name.clone(),
+        desc: ch.desc.clone(),
+        persona: ai.persona.clone(),
+        story: ai.story.clone(),
+        knows: ai.knows.clone(),
+        goal: ai.goal.clone(),
+        memory: ai.memory.clone(),
+        scene,
+        heroes: state.chars.values().filter(|c| c.kind == "pc").map(|c| c.name.clone()).collect(),
+        card: card.map(|n| (fill(&n.title), fill(&n.text))),
+        player: talk.pid.clone(),
+        who: who(state, &talk.pid),
+        text: talk.text.clone(),
+        private: talk.private,
+        voice: if ai.voice.is_empty() { "m1".into() } else { ai.voice.clone() },
+    })
+}
+
+impl Hall {
+    fn busy(&self, npc: &str, pid: &str) -> bool {
+        let mine = |t: &Talk| t.npc == npc && t.pid == pid;
+        self.queue.iter().any(mine) || self.active.as_ref().is_some_and(|a| mine(&a.talk)) || self.hearing.iter().any(|h| h.0 == pid && h.1 == npc)
+    }
+
+    /// Eine Ansprache aus dem Protokoll anstellen. Von derselben Person wartet höchstens eine.
+    fn heard(&mut self, state: &Campaign, npc: &str, n: i64) {
+        let Some(e) = state.log.values().rev().find(|e| e.n == n && e.to_npc == npc) else { return };
+        if !talkable(state, npc) {
+            return;
+        }
+        let private = e.to.is_some();
+        let text = cut(&e.text, SAID_MAX);
+        if let Some(t) = self.queue.iter_mut().find(|t| t.npc == npc && t.pid == e.from && t.private == private) {
+            t.text = cut(&format!("{}\n{text}", t.text), SAID_MAX);
+        } else if self.queue.len() < QUEUE_MAX {
+            self.last += 1;
+            self.queue.push_back(Talk { id: self.last, npc: npc.into(), pid: e.from.clone(), private, text });
+        }
+    }
+
+    pub(super) fn result(&mut self, out: Out, session: &mut Session, audio: &Audio, toasts: &mut Toasts) {
+        match out {
+            Out::Reply { id, result, audio: sound } => {
+                if !self.active.as_ref().is_some_and(|a| a.talk.id == id && a.until.is_none()) {
+                    return;
+                }
+                let Some(active) = &mut self.active else { return };
+                let talk = &active.talk;
+                match result {
+                    Ok((text, memory)) if talkable(&session.state, &talk.npc) => {
+                        let to = if talk.private { json!({ talk.pid.as_str(): true }) } else { Value::Null };
+                        session.dispatch(json!({ "type": "npc.reply", "char": talk.npc, "text": text, "to": to }));
+                        session.dispatch(json!({ "type": "set", "path": ["chars", talk.npc, "ai", "memory"], "value": memory }));
+                        let fx = session.state.chars.get(&talk.npc).and_then(|c| c.ai.as_ref()).map(|a| a.voice_fx.clone()).unwrap_or_default();
+                        let mut secs = 1.5;
+                        if let Some(s) = sound.filter(|s| s.rate > 0) {
+                            secs = s.samples.len() as f32 / s.rate as f32 + 0.5;
+                            audio.play_speech(&s.samples, s.rate, &fx);
+                            session.send_npc_voice(talk.private.then_some(talk.pid.as_str()), s.rate, &fx, &s.samples);
+                        }
+                        active.until = Some(Instant::now() + Duration::from_secs_f32(secs.min(90.0)));
+                    }
+                    Ok(_) => self.active = None,
+                    Err(e) => {
+                        toasts.error(e);
+                        self.active = None;
+                    }
+                }
+            }
+            Out::Memory { npc, before, text } => {
+                if session.state.chars.get(&npc).and_then(|c| c.ai.as_ref()).is_some_and(|a| a.memory == before) {
+                    session.dispatch(json!({ "type": "set", "path": ["chars", npc, "ai", "memory"], "value": text }));
+                }
+            }
+            Out::Transcript { pid, npc, private, text } => {
+                self.hearing.retain(|h| h.0 != pid);
+                let text = text.map(|t| cut(&t, SAID_MAX));
+                match text {
+                    Ok(t) if !t.is_empty() => {
+                        let action = json!({ "type": "npc.say", "char": npc, "text": t, "private": private });
+                        if pid == "gm" {
+                            session.dispatch(action);
+                        } else {
+                            session.act_for(&pid, action);
+                        }
+                    }
+                    Ok(_) => session.floor.release(&npc, &pid, Instant::now()),
+                    Err(e) => {
+                        toasts.error(format!("Sprache nicht erkannt: {e}"));
+                        session.floor.release(&npc, &pid, Instant::now());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Die laufende Antwort abbrechen (Spielleitung).
+    fn skip(&mut self, audio: &Audio) {
+        audio.stop_speech();
+        self.active = None;
+    }
+
+    /// Gibt zurück, wann spätestens wieder nachgesehen werden soll.
+    pub(super) fn tick(&mut self, session: &mut Session, motor: &mut Motor, info: &Info, brain: bool, audio: &Audio, toasts: &mut Toasts) {
+        let now = Instant::now();
+        for item in std::mem::take(&mut session.ki_in) {
+            match item {
+                Incoming::Floor { pid, npc, want } => {
+                    if !want {
+                        session.floor.release(&npc, &pid, now);
+                    } else if talkable(&session.state, &npc) {
+                        let _ = session.floor.claim(&npc, &pid, now);
+                    }
+                }
+                Incoming::Speech { pid, npc, private, samples } => {
+                    if !talkable(&session.state, &npc) || (pid != "gm" && !session.state.settings.npc_chat) {
+                        continue;
+                    }
+                    if !info.stt {
+                        toasts.error("Jemand hat gesprochen, aber die Spracherkennung fehlt (Reiter „KI“ → Modell).");
+                    } else if session.floor.claim(&npc, &pid, now).is_ok() && !self.hearing.iter().any(|h| h.0 == pid) {
+                        self.hearing.push((pid.clone(), npc.clone()));
+                        motor.submit(Job::Transcribe { pid, npc, private, samples });
+                    }
+                }
+                Incoming::Heard { npc, n } => {
+                    if brain {
+                        self.heard(&session.state, &npc, n);
+                    }
+                }
+            }
+        }
+        if !brain {
+            self.queue.clear();
+        }
+        let over = self.active.as_ref().is_some_and(|a| match a.until {
+            Some(until) => now >= until,
+            None => now.duration_since(a.since) > Duration::from_secs(240),
+        });
+        if over {
+            if let Some(a) = self.active.take() {
+                session.floor.touch(&a.talk.npc, now);
+            }
+        }
+        if self.active.is_none() && info.loaded.is_some() {
+            while let Some(talk) = self.queue.pop_front() {
+                if let Some(job) = job(&session.state, &talk).filter(|_| talkable(&session.state, &talk.npc)) {
+                    motor.submit(Job::Reply(Box::new(job)));
+                    self.active = Some(Active { talk, since: now, until: None });
+                    break;
+                }
+            }
+        }
+        session.floor.expire(now, |npc, pid| self.busy(npc, pid));
+        let mut lage = Lage { ready: info.loaded.is_some(), ears: info.stt, npcs: BTreeMap::new() };
+        for (npc, holder, waiting) in session.floor.iter() {
+            lage.npcs.insert(npc.into(), Spot { holder: holder.into(), waiting: waiting.map(String::from).collect(), phase: String::new() });
+        }
+        let mut phase = |npc: &str, p: &str| lage.npcs.entry(npc.into()).or_default().phase = p.into();
+        for t in &self.queue {
+            phase(&t.npc, "queued");
+        }
+        for (_, npc) in &self.hearing {
+            phase(npc, "listening");
+        }
+        if let Some(a) = &self.active {
+            phase(&a.talk.npc, if a.until.is_some() { "speaking" } else { "thinking" });
+        }
+        session.tell_lage(lage);
+    }
+}
+
+impl super::Ki {
+    pub fn skip(&mut self, audio: &Audio) {
+        self.hall.skip(audio);
+    }
+
+    /// Wann der Saal spätestens wieder nachsehen muss.
+    pub fn wait(&self, session: &Session) -> Option<Duration> {
+        if let Some(until) = self.hall.active.as_ref().and_then(|a| a.until) {
+            return Some(until.saturating_duration_since(Instant::now()));
+        }
+        (session.floor.iter().next().is_some() || self.hall.active.is_some()).then_some(Duration::from_secs(1))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stellt_an_und_haengt_an() {
+        let mut c = pnp_core::data::demo_campaign();
+        let id = c.chars.values().find(|x| x.kind == "npc").unwrap().id.clone();
+        let ch = &mut c.chars[&id];
+        ch.shared = true;
+        ch.ai = Some(pnp_core::state::Ai { on: true, voice: "f2@1.10".into(), ..Default::default() });
+        for (n, text) in [(1, "Hallo"), (2, "Wer da?")] {
+            let e = pnp_core::LogEntry { id: format!("l{n}"), n, from: "p1".into(), to_npc: id.clone(), text: text.into(), ..Default::default() };
+            c.log.insert(e.id.clone(), e);
+        }
+        let mut h = Hall::default();
+        h.heard(&c, &id, 1);
+        h.heard(&c, &id, 2);
+        h.heard(&c, "gibtsnicht", 2);
+        assert_eq!(h.queue.len(), 1);
+        assert_eq!(h.queue[0].text, "Hallo\nWer da?");
+        let j = job(&c, &h.queue[0]).unwrap();
+        assert_eq!((j.voice.as_str(), j.player.as_str()), ("f2@1.10", "p1"));
+        assert!(h.busy(&id, "p1") && !h.busy(&id, "p2"));
+    }
+}

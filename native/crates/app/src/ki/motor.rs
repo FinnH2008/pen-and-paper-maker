@@ -1,0 +1,384 @@
+//! Die KI auf zwei eigenen Fäden: einer schreibt (Sprachmodell), einer hört und spricht. Die Oberfläche
+//! wartet nie; Ergebnisse kommen über [`Motor::poll`].
+use super::draft::{ChestD, ChoiceD, MonsterD, NodeD, Thing};
+use super::{Adventure, Fit, Info, Job, NpcSeed, Out, Progress, ReplyJob, Row, SceneDraft, Sound};
+use pnp_ai::prompts::{self, AdventureRequest, NpcDraft, NpcMemory, NpcProfile, PublicContext, PublicScene, Said, VoiceChoice};
+use pnp_ai::{Ai, DownloadState, Fits, Message, Request};
+use pnp_net::Wake;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+
+/// Kennungen und Namen der Stimmen
+pub const VOICES: fn() -> Vec<(String, String)> = || pnp_ai::voices().into_iter().map(|v| (v.id, v.name)).collect();
+
+const REPLY_TOKENS: u32 = 220;
+/// So heißt der zuletzt geladene Stand im Modellordner; er wird beim nächsten Mal wieder geladen.
+const LAST: &str = "zuletzt.txt";
+
+#[derive(Clone)]
+struct Line {
+    out: Sender<Out>,
+    wake: Wake,
+}
+
+impl Line {
+    fn send(&self, out: Out) {
+        let _ = self.out.send(out);
+        (self.wake)();
+    }
+}
+
+struct Live {
+    ai: Ai,
+    writer: Sender<Job>,
+    speaker: Sender<Job>,
+}
+
+pub struct Motor {
+    models: PathBuf,
+    line: Line,
+    out: Receiver<Out>,
+    live: Option<Live>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Motor {
+    pub const AVAILABLE: bool = true;
+
+    pub fn new(models: PathBuf, wake: Wake) -> Motor {
+        let (tx, rx) = channel();
+        Motor { models, line: Line { out: tx, wake }, out: rx, live: None, stop: Arc::default() }
+    }
+
+    /// Fäden und Ordner entstehen erst beim ersten Auftrag – Mitspieler brauchen sie nie.
+    fn live(&mut self) -> Option<&Live> {
+        if self.live.is_none() {
+            let ai = match Ai::new(&self.models) {
+                Ok(ai) => ai,
+                Err(e) => {
+                    self.line.send(Out::Error(e));
+                    return None;
+                }
+            };
+            let ctx = Arc::new(AtomicU32::new(0));
+            let spawn = |name: &str| {
+                let (tx, rx) = channel::<Job>();
+                let hand = Hand { ai: ai.clone(), line: self.line.clone(), stop: self.stop.clone(), ctx: ctx.clone() };
+                let run = move || rx.into_iter().for_each(|job| hand.run(job));
+                if let Err(e) = std::thread::Builder::new().name(name.into()).spawn(run) {
+                    self.line.send(Out::Error(format!("Die KI konnte nicht starten: {e}")));
+                }
+                tx
+            };
+            let (writer, speaker) = (spawn("ki-schreiben"), spawn("ki-sprache"));
+            // Wie beim letzten Mal wieder laden
+            if let Ok(last) = std::fs::read_to_string(self.models.join(LAST)) {
+                let mut parts = last.split_whitespace();
+                if let (Some(id), ctx) = (parts.next(), parts.next().and_then(|c| c.parse().ok())) {
+                    if ai.models().iter().any(|m| m.id == id && m.downloaded) {
+                        let _ = writer.send(Job::Load { id: id.into(), ctx });
+                    }
+                }
+            }
+            self.live = Some(Live { ai, writer, speaker });
+        }
+        self.live.as_ref()
+    }
+
+    pub fn submit(&mut self, job: Job) {
+        if matches!(job, Job::Adventure { .. } | Job::Scene { .. } | Job::Npc { .. } | Job::Chronicle { .. }) {
+            self.stop.store(false, Ordering::SeqCst);
+        }
+        let Some(live) = self.live() else { return };
+        let tx = match job {
+            Job::Transcribe { .. } | Job::Speak { .. } => &live.speaker,
+            _ => &live.writer,
+        };
+        let _ = tx.send(job);
+    }
+
+    pub fn download(&mut self, id: &str) {
+        let line = self.line.clone();
+        let Some(live) = self.live() else { return };
+        let report = line.clone();
+        let started = live.ai.download(id, move |e| {
+            let end = match e.state {
+                DownloadState::Running => None,
+                DownloadState::Done | DownloadState::Cancelled => Some(String::new()),
+                DownloadState::Failed(e) => Some(e),
+            };
+            report.send(Out::Download(Progress { id: e.id.into(), done: e.done, total: e.total, speed: e.speed, end }));
+        });
+        if let Err(e) = started {
+            line.send(Out::Download(Progress { id: id.into(), done: 0, total: 0, speed: 0.0, end: Some(e) }));
+        }
+    }
+
+    pub fn cancel_download(&mut self, id: &str) {
+        if let Some(live) = &self.live {
+            live.ai.cancel_download(id);
+        }
+    }
+
+    pub fn cancel_work(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(live) = &self.live {
+            live.ai.stop("werk");
+        }
+    }
+
+    pub fn poll(&mut self) -> Vec<Out> {
+        self.out.try_iter().collect()
+    }
+}
+
+/// Ein Arbeitsfaden
+struct Hand {
+    ai: Ai,
+    line: Line,
+    stop: Arc<AtomicBool>,
+    /// Kontext des geladenen Modells
+    ctx: Arc<AtomicU32>,
+}
+
+fn fit(f: Fits) -> Fit {
+    match f {
+        Fits::Gpu => Fit::Gpu,
+        Fits::Cpu => Fit::Cpu,
+        Fits::No => Fit::No,
+    }
+}
+
+fn choice(voice: &str, fx: &str) -> VoiceChoice {
+    let (voice, speed) = super::draft::split_voice(voice);
+    VoiceChoice { voice: voice.into(), speed, fx: fx.into() }
+}
+
+fn choices(taken: &[(String, String)]) -> Vec<VoiceChoice> {
+    taken.iter().map(|(v, f)| choice(v, f)).collect()
+}
+
+/// Schlichte Figur aus Story oder Szene, mit eigener Stimme
+fn seed(n: NpcDraft, taken: &mut Vec<VoiceChoice>) -> NpcSeed {
+    let v = prompts::pick_voice(n.gender, "", 1.0, "", taken);
+    taken.push(v.clone());
+    let voice = super::draft::join_voice(&v.voice, v.speed);
+    NpcSeed { name: n.name, desc: n.desc, persona: n.persona, knows: n.knows, goal: n.goal, story: String::new(), voice, fx: v.fx }
+}
+
+impl Hand {
+    fn ask(&self, id: &str, messages: Vec<Message>, max_tokens: u32) -> Result<String, String> {
+        self.ai.generate(id, Request { messages, max_tokens, temperature: 0.8 }, |_| {})
+    }
+
+    fn step(&self, step: usize, of: usize, what: &str) -> bool {
+        self.line.send(Out::Step(format!("Schritt {step} von {of}: {what} …")));
+        !self.stop.load(Ordering::SeqCst)
+    }
+
+    fn info(&self) -> Info {
+        let specs = self.ai.specs();
+        let mut hardware = vec![format!("{} ({} Kerne)", specs.cpu, specs.cores), format!("{:.0} GB Arbeitsspeicher", specs.ram_gb)];
+        hardware.extend(specs.gpus.iter().map(|g| format!("{} ({:.0} GB)", g.name, g.vram_gb)));
+        hardware.push(format!("{:.0} GB frei auf der Platte", specs.disk_free_gb));
+        let status = self.ai.status();
+        let models = self.ai.models().into_iter().map(|m| Row {
+            id: m.id.into(),
+            name: m.name.into(),
+            desc: m.desc.into(),
+            size_gb: m.size_gb,
+            downloaded: m.downloaded,
+            partial: m.partial_bytes,
+            recommended: m.recommended,
+            fits: fit(m.fits),
+            ctx: m.ctx,
+            ctx_options: m.ctx_options.iter().map(|o| (o.ctx, fit(o.fits))).collect(),
+        });
+        let listening = self.ai.speech_models();
+        let has = |kind| listening.iter().any(|m| m.kind == kind && m.downloaded);
+        let (stt, tts) = (has(pnp_ai::SpeechKind::Stt), has(pnp_ai::SpeechKind::Tts));
+        let speech = listening.into_iter().map(|m| Row {
+            id: m.id.into(),
+            name: m.name.into(),
+            desc: m.desc.into(),
+            size_gb: m.size_gb,
+            downloaded: m.downloaded,
+            partial: m.partial_bytes,
+            recommended: m.recommended,
+            fits: Fit::Cpu,
+            ..Row::default()
+        });
+        Info {
+            hardware,
+            gpu: status.backend != "cpu",
+            models: models.collect(),
+            speech: speech.collect(),
+            loaded: status.loaded.map(|id| (id, self.ctx.load(Ordering::SeqCst))),
+            stt,
+            tts,
+        }
+    }
+
+    fn refresh(&self) {
+        self.line.send(Out::Info(Box::new(self.info())));
+    }
+
+    fn run(&self, job: Job) {
+        match job {
+            Job::Info => self.refresh(),
+            Job::Load { id, ctx } => {
+                match self.ai.load_with(&id, ctx) {
+                    Ok(info) => {
+                        self.ctx.store(info.ctx, Ordering::SeqCst);
+                        let _ = std::fs::write(self.ai.model_dir().join(LAST), format!("{id} {}", info.ctx));
+                    }
+                    Err(e) => self.line.send(Out::Error(e)),
+                }
+                self.refresh();
+            }
+            Job::Unload => {
+                if let Err(e) = self.ai.unload() {
+                    self.line.send(Out::Error(e));
+                }
+                let _ = std::fs::remove_file(self.ai.model_dir().join(LAST));
+                self.refresh();
+            }
+            Job::Delete(id) => {
+                if let Err(e) = self.ai.delete(&id) {
+                    self.line.send(Out::Error(e));
+                }
+                self.refresh();
+            }
+            Job::Reply(job) => self.reply(*job),
+            Job::Adventure { topic, nodes, context, skills } => {
+                let req = AdventureRequest { topic, nodes, context, skills };
+                let result = prompts::write_adventure(&req, |m, t| self.ask("werk", m, t), |s, of, w| self.step(s, of, w));
+                self.line.send(Out::Adventure(result.map(|a| adventure(a))));
+            }
+            Job::Scene { wish, context, taken } => {
+                let result = prompts::write_scene(&wish, &context, |m, t| self.ask("werk", m, t), |s, of, w| self.step(s, of, w));
+                self.line.send(Out::Scene(result.map(|s| scene(s, choices(&taken)))));
+            }
+            Job::Npc { wish, context, others, taken } => self.line.send(Out::Npc(self.create(&wish, &context, &others, &choices(&taken)))),
+            Job::Chronicle { lines, previous } => self.line.send(Out::Chronicle(self.chronicle(&lines, &previous))),
+            Job::Transcribe { pid, npc, private, samples } => {
+                let text = self.ai.transcribe(&samples, "de");
+                self.line.send(Out::Transcript { pid, npc, private, text });
+            }
+            Job::Speak { text, voice, fx } => {
+                let audio = self.speak(&text, &voice);
+                self.line.send(Out::Preview(audio.map(|a| (a, fx))));
+            }
+        }
+    }
+
+    fn speak(&self, text: &str, voice: &str) -> Result<Sound, String> {
+        let (id, speed) = super::draft::split_voice(voice);
+        let a = self.ai.speak(&prompts::spoken_text(text), id, speed)?;
+        Ok(Sound { samples: a.samples, rate: a.sample_rate })
+    }
+
+    fn reply(&self, job: ReplyJob) {
+        let ctx = self.ctx.load(Ordering::SeqCst).max(4096);
+        let profile = NpcProfile { name: job.name.clone(), desc: job.desc.clone(), persona: job.persona.clone(), story: job.story.clone(), knows: job.knows.clone(), goal: job.goal.clone() };
+        let public = PublicContext {
+            scene: job.scene.clone().map(|(name, tint, weather)| PublicScene { name, tint, weather }),
+            heroes: job.heroes.clone(),
+            card: job.card.clone(),
+        };
+        let mut memory = NpcMemory::from_text(&job.memory);
+        let said = Said { player: &job.player, who: &job.who, text: &job.text, reply: "", private: job.private };
+        let messages = prompts::remembering_messages(&profile, &public, &memory, said.clone(), ctx, REPLY_TOKENS);
+        let text = self.ask("antwort", messages, REPLY_TOKENS).map(|raw| prompts::clean_reply(&raw, &job.name, &[&job.who]));
+        let text = text.and_then(|t| if t.is_empty() { Err("Die Antwort blieb leer.".into()) } else { Ok(t) });
+        let text = match text {
+            Ok(t) => t,
+            Err(e) => return self.line.send(Out::Reply { id: job.id, result: Err(e), audio: None }),
+        };
+        memory.remember(&job.name, Said { reply: &text, ..said });
+        let stored = memory.to_text();
+        // ohne Sprachausgabe bleibt es beim Text
+        let audio = self.speak(&text, &job.voice).ok();
+        self.line.send(Out::Reply { id: job.id, result: Ok((text, stored.clone())), audio });
+        if let Some(key) = memory.due(ctx).map(str::to_string) {
+            if let Some((messages, count)) = memory.condense_messages(&key, &job.name) {
+                if let Ok(answer) = self.ask("gedaechtnis", messages, 600) {
+                    if memory.apply_condensed(&key, count, &answer) {
+                        self.line.send(Out::Memory { npc: job.npc, before: stored, text: memory.to_text() });
+                    }
+                }
+            }
+        }
+    }
+
+    fn create(&self, wish: &str, context: &str, others: &[(String, String)], taken: &[VoiceChoice]) -> Result<NpcSeed, String> {
+        self.step(1, 1, "Figur erfinden");
+        for _ in 0..2 {
+            let text = self.ask("werk", prompts::create_npc_messages(wish, context, others), 900)?;
+            if let Some(n) = prompts::parse_npc_creation(&text, taken) {
+                let plain = n.draft();
+                let voice = super::draft::join_voice(&n.voice.voice, n.voice.speed);
+                return Ok(NpcSeed { name: plain.name, desc: plain.desc, persona: plain.persona, knows: plain.knows, goal: plain.goal, story: n.story, voice, fx: n.voice.fx });
+            }
+            if self.stop.load(Ordering::SeqCst) {
+                return Err("Abgebrochen.".into());
+            }
+        }
+        Err("Das Modell hat keine brauchbare Figur geliefert. Bitte erneut versuchen.".into())
+    }
+
+    fn chronicle(&self, lines: &[String], previous: &str) -> Result<String, String> {
+        let ctx = self.ctx.load(Ordering::SeqCst).max(4096);
+        let chunks = prompts::chunk_lines(lines, prompts::input_budget(ctx, 600));
+        let total = chunks.len() + usize::from(chunks.len() > 1);
+        let mut parts = Vec::new();
+        for (i, chunk) in chunks.iter().enumerate() {
+            if !self.step(i + 1, total, "Protokoll lesen") {
+                return Err("Abgebrochen.".into());
+            }
+            let messages = prompts::summary_messages(chunk, if chunks.len() == 1 { previous } else { "" }, chunks.len() > 1);
+            parts.push(prompts::clean_text(&self.ask("werk", messages, 600)?));
+        }
+        if parts.len() > 1 {
+            self.step(total, total, "Zusammenfügen");
+            return Ok(prompts::clean_text(&self.ask("werk", prompts::combine_messages(&parts, previous), 700)?));
+        }
+        parts.pop().ok_or_else(|| "Es ist noch nichts passiert.".into())
+    }
+}
+
+fn adventure(a: prompts::Adventure) -> Adventure {
+    let mut taken = Vec::new();
+    let nodes = a.nodes.into_iter().map(|n| NodeD {
+        key: n.key,
+        kind: n.kind.into(),
+        title: n.title,
+        text: n.text,
+        gm: n.gm,
+        choices: n.choices.into_iter().map(|c| ChoiceD { text: c.text, to: c.to, check: c.check.map(|k| (k.formula, k.dc, k.fail)) }).collect(),
+        npcs: n.npcs.into_iter().map(|d| seed(d, &mut taken)).collect(),
+        handouts: n.handouts.into_iter().map(|h| (h.title, h.text)).collect(),
+        items: n.items,
+        place: n.place,
+    });
+    Adventure { title: a.title, nodes: nodes.collect() }
+}
+
+fn scene(s: prompts::SceneSpec, mut taken: Vec<VoiceChoice>) -> SceneDraft {
+    SceneDraft {
+        name: s.name,
+        description: s.description,
+        kind: s.kind,
+        theme: s.theme,
+        w: s.w,
+        h: s.h,
+        tint: s.tint,
+        weather: s.weather,
+        objects: s.objects.into_iter().map(|o| Thing { art: o.art, name: o.name, count: o.count, note: o.note }).collect(),
+        chests: s.chests.into_iter().map(|c| ChestD { art: c.art, name: c.name, locked: c.locked, items: c.items.into_iter().map(|i| (i.name, i.qty)).collect() }).collect(),
+        npcs: s.npcs.into_iter().map(|n| seed(n, &mut taken)).collect(),
+        monsters: s.monsters.into_iter().map(|m| MonsterD { name: m.name, count: m.count, desc: m.desc, behaviour: m.behaviour }).collect(),
+    }
+}

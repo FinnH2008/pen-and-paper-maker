@@ -16,9 +16,13 @@ concurrency:
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
-      # Kurzer Pfad gegen die 260-Zeichen-Grenze
+      VULKAN_VERSION: 1.4.357.0
+      # Muss zur Version von sherpa-onnx in native/Cargo.lock passen
+      SHERPA_VERSION: 2.0.4
+      SHERPA_SHA256: e20324f24f74efd6977b7b17bd21f0304e019c49f57f03fc81b40302c29a2be3
+      # Kurzer Pfad: Die Vulkan-Shader von llama.cpp sprengen sonst die 260-Zeichen-Grenze
       CARGO_TARGET_DIR: C:\t
     steps:
       - uses: actions/checkout@v4
@@ -31,6 +35,27 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native -> C:\t
+
+      - name: Vulkan-SDK installieren
+        run: |
+          $setup = "$env:RUNNER_TEMP\vulkan.exe"
+          curl.exe -fsSL --retry 3 -o $setup "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_VERSION.exe"
+          if ($LASTEXITCODE) { exit 1 }
+          Start-Process -Wait -FilePath $setup -ArgumentList '--accept-licenses','--default-answer','--confirm-command','install'
+          $sdk = "C:\VulkanSDK\$env:VULKAN_VERSION"
+          if (!(Test-Path "$sdk\Bin\glslc.exe")) { throw "Vulkan-SDK fehlt" }
+          Add-Content $env:GITHUB_ENV "VULKAN_SDK=$sdk"
+          Add-Content $env:GITHUB_PATH "$sdk\Bin"
+
+      - name: Bibliotheken für Sprache laden und prüfen
+        run: |
+          $dir = "$env:RUNNER_TEMP\sherpa"
+          $name = "sherpa-onnx-v$env:SHERPA_VERSION-win-x64-static-MT-Release-lib.tar.bz2"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          curl.exe -fsSL --retry 3 -o "$dir\$name" "https://github.com/k2-fsa/sherpa-onnx/releases/download/v$env:SHERPA_VERSION/$name"
+          if ($LASTEXITCODE) { exit 1 }
+          if ((Get-FileHash "$dir\$name" -Algorithm SHA256).Hash -ne $env:SHERPA_SHA256) { throw "Prüfsumme falsch" }
+          Add-Content $env:GITHUB_ENV "SHERPA_ONNX_ARCHIVE_DIR=$dir"
 
       # Im Ordner native, damit .cargo/config.toml gilt
       - name: App bauen

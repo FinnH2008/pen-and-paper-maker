@@ -6,6 +6,8 @@ pub mod catalog;
 pub mod character;
 pub mod core_map;
 pub mod creation;
+pub mod fight;
+pub mod monsters;
 pub mod forge;
 pub mod model;
 pub mod play;
