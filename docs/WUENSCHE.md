@@ -42,3 +42,10 @@
 - Getestet wird erst, wenn alles für kreatives, gutes Spielen drin ist; Fehler werden danach behoben.
 - Begrenztes Inventar für Spieler (Plätze oder Gewicht, von der Spielleitung wählbar).
 - Spieler behalten Freiheit: Items/Silber untereinander geben, Trank einem anderen geben. Je Item einstellbar, wer es benutzen darf (alle, Klassen …). Pool mit ca. 60–80 Items zum Start, weitere selbst anlegen.
+
+## Lücken schließen (30.12.)
+- Proben: Spielleitung fordert Würfe an (einzeln/alle, Attribut/Fertigkeit, geheimer Zielwert), z. B. Schloss knacken, Kraftprobe.
+- Talente rechnen selbst; nichts muss man sich merken.
+- Händler: stehen in Dörfern; Kartengenerator und KI setzen in etwa 80 % der Dörfer einen.
+- Tutorial, erzählt von einer alten, mystischen Stimme in hoher Qualität; erklärt Oberfläche und Spielweise; danach Tipps während des Spiels, abschaltbar.
+- Schnellstart bei der Charaktererstellung.
