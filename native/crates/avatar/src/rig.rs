@@ -125,7 +125,7 @@ impl Rig {
             let zoom = 1.0 + (760.0 / h - 1.0).clamp(0.0, 0.5) * 0.45;
             let lim = match item {
                 Item::Leer => 270.0,
-                Item::Streitaxt => 222.0,
+                Item::Streitaxt => 204.0,
                 Item::Rundschild | Item::Wappenschild | Item::Turmschild => 212.0,
                 Item::Hammer | Item::Axt | Item::Laute | Item::Armbrust | Item::Langschwert if rot.abs() > 20.0 => 196.0,
                 Item::Buch | Item::Krug | Item::Hellebarde => 228.0,

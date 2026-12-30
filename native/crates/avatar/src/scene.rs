@@ -18,6 +18,54 @@ pub struct View {
     pub oy: f32,
 }
 
+/// Figur in waagerechten Streifen auf mehreren Kernen. Jeder Streifen wird mit Überstand gemalt,
+/// weil das Licht jeder Form von ihrer Umgebung abhängt; an den Nähten wird übergeblendet.
+fn figure_bands(a: &Appearance, r: &Rig, q: &Pal, v: View, bands: u32) -> Option<Pixmap> {
+    let margin = (r.u * v.scale * MARGIN) as u32 + 8;
+    let n = bands.min(v.h / (margin * 2)).max(1);
+    if n == 1 {
+        return figure(a, r, q, v);
+    }
+    // Kopf und Oberkörper kosten am meisten: dort schmalere Streifen
+    let full = v.h as f32 * 0.9 > (GROUND - r.top()) * v.scale;
+    let cut = |i: u32| if n == 4 && full { v.h * [0, 27, 44, 63, 100][i as usize] / 100 } else { v.h * i / n };
+    let range = |i: u32| (cut(i).saturating_sub(margin), (cut(i + 1) + margin).min(v.h));
+    let work = |i: u32| {
+        let (y0, y1) = range(i);
+        figure(a, r, q, View { h: y1 - y0, oy: v.oy - y0 as f32, ..v })
+    };
+    let parts: Vec<Option<Pixmap>> = std::thread::scope(|s| {
+        let work = &work;
+        let rest: Vec<_> = (1..n).map(|i| s.spawn(move || work(i))).collect();
+        let mut out = vec![work(0)];
+        out.extend(rest.into_iter().map(|t| t.join().ok().flatten()));
+        out
+    });
+    let mut out = Pixmap::new(v.w, v.h)?;
+    let row = v.w as usize * 4;
+    const FADE: u32 = 6;
+    for (i, part) in parts.into_iter().enumerate() {
+        let (part, i) = (part?, i as u32);
+        let y0 = range(i).0;
+        let from = if i == 0 { 0 } else { cut(i) - FADE };
+        for y in from..cut(i + 1) + if i + 1 < n { FADE } else { 0 } {
+            let src = &part.data()[(y - y0) as usize * row..][..row];
+            let dst = &mut out.data_mut()[y as usize * row..][..row];
+            if i > 0 && y < cut(i) + FADE {
+                let t = (y - from) * 256 / (FADE * 2);
+                for (d, s) in dst.iter_mut().zip(src) {
+                    *d = ((*d as u32 * (256 - t) + *s as u32 * t) >> 8) as u8;
+                }
+            } else {
+                dst.copy_from_slice(src);
+            }
+        }
+    }
+    Some(out)
+}
+/// Überstand der Streifen in Kopfhöhen.
+const MARGIN: f32 = 0.45;
+
 /// Malt nur die Figur auf durchsichtigen Grund.
 fn figure(a: &Appearance, r: &Rig, q: &Pal, v: View) -> Option<Pixmap> {
     let mut cv = Cv::new(v.w, v.h, v.scale, v.ox, v.oy)?;
@@ -647,11 +695,24 @@ fn rim_color(a: &Appearance) -> (C, f32) {
 /// Fertiges Bild in vormultipliziertem RGBA.
 pub fn compose(a: &Appearance, v: View, r: &Rig) -> Option<Pixmap> {
     let q = Pal::new(a);
-    let fig = figure(a, r, &q, v)?;
-    let bg = background(a.background, v)?;
-    let mut cv = Cv::new(v.w, v.h, v.scale, v.ox, v.oy)?;
-    cv.pix = bg;
-    aura(&mut cv, a, r, false);
+    let behind = || {
+        let mut cv = Cv::new(1, 1, v.scale, v.ox, v.oy)?;
+        cv.pix = background(a.background, v)?;
+        aura(&mut cv, a, r, false);
+        Some(cv.pix)
+    };
+    let cores = cores() as u32;
+    let (fig, bg) = if cores > 1 {
+        std::thread::scope(|s| {
+            let t = s.spawn(behind);
+            (figure_bands(a, r, &q, v, cores.min(4)), t.join().ok().flatten())
+        })
+    } else {
+        (figure(a, r, &q, v), behind())
+    };
+    let fig = fig?;
+    let mut cv = Cv::new(1, 1, v.scale, v.ox, v.oy)?;
+    cv.pix = bg?;
     // Schatten am Boden
     let feet = (r.legs[1].toe.0 - r.legs[0].toe.0) * 0.5 + 0.55 * r.u;
     let light = if a.background == Background::Keine { 0.45 } else { 0.8 };

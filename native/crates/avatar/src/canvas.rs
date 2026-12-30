@@ -668,7 +668,7 @@ impl Cv {
         };
         let dim = 1.0 - m.shade;
         let ofx = (off.0 * ik, off.1 * ik);
-        par_rows(dst, cw * 4, w * h, |y, line| {
+        dst.chunks_exact_mut(cw * 4).enumerate().for_each(|(y, line)| {
             let fy = (y as f32 + 0.5) * ik - 0.5;
             let row = &src[y * w * 4..(y + 1) * w * 4];
             let drow = &mut line[org.0 as usize * 4..][..w * 4];
@@ -845,10 +845,14 @@ impl Cv {
     }
 }
 
+pub fn cores() -> usize {
+    static CORES: OnceLock<usize> = OnceLock::new();
+    *CORES.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()).min(6))
+}
+
 /// Zeilenweise rechnen; große Flächen (`px` Pixel) auf mehrere Kerne verteilt.
 pub fn par_rows(data: &mut [u8], stride: usize, px: usize, f: impl Fn(usize, &mut [u8]) + Sync) {
-    static CORES: OnceLock<usize> = OnceLock::new();
-    let cores = *CORES.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()).min(6));
+    let cores = cores();
     let rows = data.len() / stride;
     let n = (px / 14_000).min(cores).min(rows);
     if n < 2 {

@@ -234,6 +234,8 @@ macro_rules! appearance {
             /// Setzt eine Auswahl; `false`, wenn Schlüssel oder Index ungültig sind.
             pub fn set_choice(&mut self, key: &str, i: usize) -> bool {
                 match key {
+                    // ein neues Volk bringt Haut, Ohren, Hörner … mit
+                    "race" if i < Race::ALL.len() => self.set_race(Race::from_index(i)),
                     $(stringify!($c) if i < $T::ALL.len() => self.$c = $T::from_index(i),)+
                     _ => return false,
                 }

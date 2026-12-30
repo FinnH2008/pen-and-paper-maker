@@ -63,6 +63,9 @@ fn jede_auswahl_ist_sichtbar() {
         let mut seen: Vec<(Vec<u8>, &str)> = Vec::new();
         for (i, name) in names.iter().enumerate() {
             let mut a = Appearance { hand_right: Item::Magie, background: Background::Nebel, ..Default::default() };
+            if f.key.starts_with("metal") {
+                a.dress("Ritter");
+            }
             a.set_choice(f.key, i);
             let mut px = render(&a, 160, 240).rgba;
             px.extend(portrait(&a, 160).rgba);
