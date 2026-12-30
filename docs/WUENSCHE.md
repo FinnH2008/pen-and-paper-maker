@@ -49,3 +49,4 @@
 - Händler: stehen in Dörfern; Kartengenerator und KI setzen in etwa 80 % der Dörfer einen.
 - Tutorial, erzählt von einer alten, mystischen Stimme in hoher Qualität; erklärt Oberfläche und Spielweise; danach Tipps während des Spiels, abschaltbar.
 - Schnellstart bei der Charaktererstellung.
+- Zu jedem Abschnitt eines (KI-)Abenteuers direkt die passende Szene erstellen lassen.
