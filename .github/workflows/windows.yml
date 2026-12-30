@@ -79,4 +79,4 @@ jobs:
 
       - name: Tests
         working-directory: native
-        run: cargo test --release --locked -p pnp-core -p pnp-net -p pnp-audio -p pnp-app
+        run: cargo test --release --locked -p pnp-core -p pnp-rules -p pnp-avatar -p pnp-net -p pnp-audio -p pnp-app

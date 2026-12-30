@@ -73,7 +73,7 @@ fn echte_modelle() {
     let samples: Vec<f32> = (0..n).map(|i| a.samples[i * a.sample_rate as usize / 16_000]).collect();
     t.s.say_aloud(cid, false, &samples);
     t.until("Sprechtaste", |t| t.replies(cid).len() > 1);
-    let heard = t.s.state.log.values().filter(|e| e.to_npc == cid).next_back().unwrap().text.clone();
+    let heard = t.s.state.log.values().rfind(|e| e.to_npc == cid).unwrap().text.clone();
     println!("erkannt: {heard}\nAntwort: {:?}", t.replies(cid).last());
 
     t.ki.start(Kind::Scene, Job::Scene { wish: "ein Keller mit Fässern, einer verschlossenen Truhe und Ratten".into(), context: draft::context(&t.s.state), taken: Vec::new() });

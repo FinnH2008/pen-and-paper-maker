@@ -35,6 +35,11 @@ eigener Items (Art, Seltenheit, Stufe, Preis, Wirkung); an solchen Items ändern
 Vorschläge (`Campaign.proposals`): Spieler `prop.submit {char,item,note}`, `prop.withdraw {id}`; nur die Spielleitung
 `prop.decide {id,verdict:"ok"|"changed"|"no",item?,comment}`. Spieler sehen nur die eigenen.
 
+Logbuch und Aufgaben: alle schreiben mit `journal.write {id?,title,text}` / `journal.remove {id}` (Mitspieler nur
+eigene, höchstens 100; `JournalEntry.by`). `Campaign.quests` führt die Spielleitung (`set`/`del`); `view_for` zeigt nur
+freigegebene ohne geheime Schritte und Notiz. `table.roll` würfelt auch mitgelieferte Vorlagen (`data/tables.json` und
+`data/tables-mehr.txt`); eine eigene Tabelle mit derselben id ersetzt die Vorlage.
+
 Welt (`world.rs`): `Campaign.world` mit `places` (Lage je Szene), `exits`, `regions`, `pins`, `visited`, `show`; die
 Spielleitung ändert es mit `set`/`merge`/`del` unter `world.…`. Reisen: `exit.use {exit, tokens?}` (`travel.rs`);
 Spieler nur bei `Exit.open`, mit eigener Figur am Weg und den übrigen anwesenden Helden in der Nähe.

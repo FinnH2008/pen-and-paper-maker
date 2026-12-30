@@ -29,6 +29,12 @@ Signatur: `ui(&mut self, ui, shell, session, view, out)`. `session.state` lesen 
 gefilterte Sicht), `view` ist die angeschaute Szene, Aktionen als `json!({"type": …})` in `out` legen. Ereignisse
 (Würfel, Ping, Handzettel …) kommen in `Table::event` an. Kisten: `Token.loot`, Aktionen `loot.*` (README von core).
 
+## Handouts, Logbuch, Zufall, Regeln
+
+`ui/handouts.rs` (Blätter mit Bild, je Person aufdecken, Entroll-Animation), `ui/logbuch.rs` (Aufgaben und
+gemeinsames Logbuch), `ui/tafeln.rs` (Zufallstabellen, nur Spielleitung), `ui/regeln.rs` (Nachschlagewerk zu
+`pnp-rules`; Gegner nur für die Spielleitung).
+
 ## Ansichten und Fenster
 
 Drei Ansichten (`ui/fenster.rs`, `Stage`): Spielen, Vorbereiten, Welt. Jeder Bereich ist ein `Panel` und läuft in der
