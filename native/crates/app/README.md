@@ -35,6 +35,14 @@ Seitenleiste oder als eigenes Fenster (immediate viewport); Lage in `einstellung
 `Panel` ergänzen, in `Stage::tabs` eintragen, in `Table::panel` zeichnen. Spielersicht (`ui/spielersicht.rs`) zeigt nur
 `view_for`. Private Notizen: `notizen/` im Datenordner. Einstellungsmenü: `ui/einstellungen.rs`, Werte in `settings.rs`.
 
+## Items, Bilder, Zeichnen
+
+- `map/menu.rs`: Rechtsklick-Menü. Nur Einträge zeigen, die jetzt wirken; was ein Fenster braucht, geht als
+  `map::Request` an `ui/dialoge.rs`.
+- `ui/schatz.rs` (Vorrat, Vorschläge, Inventar), `ui/kiste.rs`, `ui/zeichnen.rs`, `map/sketch.rs` (Stift auf der Karte).
+- Eigene Bilder heißen `up:<sha256>` (`assets.rs`, zuschneiden in `ui/bild.rs`). Ablegen mit `art.assets.add(png)`;
+  `session.rs` lädt sie vor der Aktion hoch und liefert nur, was in der Sicht des Fragenden vorkommt.
+
 ## Flüssig bleiben
 
 - Dauerbewegung ruft `design::keep_moving(ctx)` auf (Bildschirmtakt), nie `request_repaint_after(33)`: das ruckelt.

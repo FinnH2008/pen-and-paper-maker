@@ -91,6 +91,17 @@ pub enum EventKind {
     Sound { asset: String, vol: f64 },
     SoundStop,
     Npc { char: String, from: String, n: i64 },
+    /// Kampf- und Zaubereffekt auf der Karte; Punkte in Feldern, `size` = Radius bzw. Länge
+    Fx { scene: String, element: String, form: String, color: String, from: [f64; 2], to: [f64; 2], size: f64, hits: Vec<FxHit> },
+}
+
+/// Getroffene Stelle mit schwebendem Text; `kind`: "dmg" | "heal" | "miss" | "cond"
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FxHit {
+    pub x: f64,
+    pub y: f64,
+    pub text: String,
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -804,7 +815,7 @@ fn add_combatant(s: &mut Campaign, c: &mut Ctx, token: Option<&Token>, cid: &str
     // Spielerfiguren würfeln selbst
     let init = (!pc).then(|| roll_init(s, c, cid).map_or(0.0, |r| r.total));
     let id = uid("k", 10);
-    let entry = Combatant { id: id.clone(), name, init, art, color, char, token: token.map(|t| t.id.clone()).unwrap_or_default(), hidden: token.is_some_and(|t| t.hidden) };
+    let entry = Combatant { id: id.clone(), name, init, art, color, char, token: token.map(|t| t.id.clone()).unwrap_or_default(), hidden: token.is_some_and(|t| t.hidden), ..Combatant::default() };
     s.combat.list.insert(id, entry);
 }
 
@@ -1600,6 +1611,7 @@ fn add_combatant_pending(s: &mut Campaign, cid: &str, token: Option<&Token>, ent
         token: token.map(|t| t.id.clone()).unwrap_or_default(),
         hidden: token.is_some_and(|t| t.hidden),
         init: None,
+        ..Combatant::default()
     };
     s.combat.list.insert(id.clone(), e);
     entries.push(id);

@@ -525,6 +525,10 @@ pub(crate) fn read_state(v: &Value) -> Campaign {
                     char: e.s("char", 100),
                     token: e.s("token", 100),
                     hidden: e.b("hidden", false),
+                    actions: e.n_in("actions", 0.0, 0.0, 4.0) as u8,
+                    reaction: e.b("reaction", false),
+                    attacks: e.n_in("attacks", 0.0, 0.0, 9.0) as u8,
+                    shield: e.b("shield", false),
                 }
             }),
         },

@@ -391,7 +391,11 @@ record!(Handout {
 record!(Note { id: String, title: String, text: String, n: f64 });
 record!(Table { id: String, name: String, group: String, entries: String });
 record!(Combat { on: bool, round: i64, turn: String, list: Coll<Combatant> });
-record!(Combatant { id: String, name: String, init: Option<f64>, art: String, color: String, char: String, token: String, hidden: bool });
+record!(Combatant {
+    id: String, name: String, init: Option<f64>, art: String, color: String, char: String, token: String, hidden: bool,
+    /// Zugzustand (setzt der Kampf in pnp-rules): übrige Aktionen, Reaktion, Angriffe in diesem Zug, Schild oben
+    actions: u8, reaction: bool, attacks: u8, shield: bool,
+});
 record!(Audio { amb: IndexMap<String, f64>, music: Option<Music> });
 record!(Music { asset: String, name: String, vol: f64, #[serde(rename = "loop")] looped: bool, at: f64, on: bool });
 

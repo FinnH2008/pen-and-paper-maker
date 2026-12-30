@@ -116,7 +116,7 @@ fn pick<T: Copy>(list: &[T], id: impl Fn(&T) -> &str, want: &str, fallback: usiz
 }
 
 /// Ersetzt die Platzhalter einer Wirkungsvorlage.
-fn fill(template: &str, s: u32, w: &str, element: &str) -> String {
+pub(crate) fn fill(template: &str, s: u32, w: &str, element: &str) -> String {
     let mut out = template.to_string();
     for (key, val) in [
         ("{2s}", 2 * s),

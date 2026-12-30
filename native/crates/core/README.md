@@ -28,6 +28,13 @@ Kisten: `Token.loot = Some(Loot { state: "closed" | "open" | "locked", items })`
 `scenes.<sid>.tokens.<tid>.loot`. Spieler: `loot.open {scene,id}`, `loot.close`, `loot.take {scene,id,item,char,qty?}`,
 jeweils nur mit eigener Figur direkt daneben. `view_for` zeigt den Inhalt nur offener Kisten.
 
+Items (`things.rs`): `Campaign.library` ist der Vorrat der Spielleitung (Spieler sehen ihn nicht), `Item.props` die Werte
+eigener Items (Art, Seltenheit, Stufe, Preis, Wirkung); an solchen Items ändern Spieler nur die Anzahl. Aktionen:
+`item.give {from,to,item,qty?}`, `item.drop {scene,char,item,qty?}` (Beutel auf der Karte), `item.use {char,item}`,
+`sketch.place {scene,art,x,y,size?,name}` und `sketch.del {scene,id}` (eigene Zeichnung als Gegenstand).
+Vorschläge (`Campaign.proposals`): Spieler `prop.submit {char,item,note}`, `prop.withdraw {id}`; nur die Spielleitung
+`prop.decide {id,verdict:"ok"|"changed"|"no",item?,comment}`. Spieler sehen nur die eigenen.
+
 Module:
 
 - `patch`: `diff(&Value, &Value) -> Vec<Value>`, `apply(&mut Value, &[Value])`, `get_in`, `set_in`, `del_in`, `safe_path`.
