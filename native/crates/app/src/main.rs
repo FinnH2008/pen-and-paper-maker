@@ -13,6 +13,7 @@ mod icons;
 mod map;
 mod session;
 mod sheet;
+mod sound;
 mod settings;
 mod store;
 mod terrain;

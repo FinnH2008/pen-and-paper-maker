@@ -122,6 +122,11 @@ impl RollShow {
         self.dice.iter().map(|d| d.delay + d.time).fold(0.0, f32::max)
     }
 
+    /// Sekunden vom Start bis alle Würfel liegen.
+    pub fn flight(&self) -> f32 {
+        self.landed_at()
+    }
+
     /// Rollen die Würfel noch? (Solange verrät auch das Protokoll nichts.)
     pub fn rolling(&self, ctx: &Context) -> bool {
         !kit(ctx).reduced() && self.start.is_none_or(|s| ((now(ctx) - s) as f32) < self.landed_at())

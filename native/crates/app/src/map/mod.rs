@@ -1,5 +1,6 @@
 //! Die Karte: Kamera, Werkzeuge und Bedienung (wie js/map/engine.js). Weltkoordinaten sind Zellen.
 mod draw;
+pub mod exits;
 pub mod effects;
 pub mod layers;
 mod menu;
@@ -234,9 +235,9 @@ impl MapView {
     }
 
     /// Kampf- oder Zaubereffekt abspielen.
-    pub fn effect(&mut self, kind: &pnp_core::EventKind) {
+    pub fn effect(&mut self, kind: &pnp_core::EventKind, delay: f32) {
         if let pnp_core::EventKind::Fx { scene, element, form, color, from, to, size, hits } = kind {
-            self.effects.add(scene, element, form, color, *from, *to, *size, hits);
+            self.effects.add(delay, scene, element, form, color, *from, *to, *size, hits);
         }
     }
 

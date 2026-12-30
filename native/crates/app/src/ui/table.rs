@@ -10,12 +10,19 @@ use super::figuren::Figuren;
 use super::generator::Generator;
 use super::kampf::Kampf;
 use super::karten::{Karten, Wish};
+use super::klang::{self, Soundboard};
 use super::ki::Ki;
 use super::notizen::Notizen;
 use super::spielersicht::Spielersicht;
 use super::stimmen::Stimmen;
 use super::story::Story;
+use super::handouts::Handouts;
+use super::logbuch::Logbuch;
+use super::regeln::Regeln;
+use super::tafeln::Tafeln;
 use super::tabletop::Tabletop;
+use super::wege;
+use super::welt::{self, Welt};
 use super::Shell;
 use crate::map::{health, sketch::pen_options, MapView, MeasureShape, Shape, Tool, View};
 use crate::session::{Note, Session, Side};
@@ -56,8 +63,11 @@ pub struct Table {
     sight: Spielersicht,
     /// Spielersicht als schwebendes Fenster
     sight_float: bool,
-    /// Geräusche, die noch abzuspielen sind
-    sounds: Vec<String>,
+    /// Geräusche, Soundboard-Dateien und Musik, wie sie hier zu hören sind
+    sound: crate::sound::Player,
+    soundboard: Soundboard,
+    /// Soundboard als schwebendes Fenster
+    sound_float: bool,
     heard: u64,
     chat: Chat,
     /// Items, eigene Zeichnungen und die Fenster aus dem Rechtsklick-Menü
@@ -70,12 +80,19 @@ pub struct Table {
     figures: Figuren,
     fight: Kampf,
     story: Story,
+    handouts: Handouts,
+    journal: Logbuch,
+    tables: Tafeln,
+    rules: Regeln,
     ai: Ki,
     voices: Stimmen,
     tabletop: Tabletop,
     generator: Option<Generator>,
+    world: Welt,
     swatches: Swatches,
     roll: Option<RollShow>,
+    /// Kampfwürfe liegen unten, damit die Karte mit dem Effekt frei bleibt
+    roll_low: bool,
     /// verlassen: nur noch zeichnen, bis das Tor zu ist
     closed: bool,
     unread: usize,
@@ -126,7 +143,9 @@ impl Table {
             maps: Karten::default(),
             sight: Spielersicht::default(),
             sight_float: false,
-            sounds: Vec::new(),
+            sound: Default::default(),
+            soundboard: Soundboard::default(),
+            sound_float: false,
             heard: u64::MAX,
             chat: Chat::new(),
             treasure: Schatz::default(),
@@ -137,12 +156,18 @@ impl Table {
             figures: Figuren::default(),
             fight: Kampf::default(),
             story: Story::default(),
+            handouts: Handouts::default(),
+            journal: Logbuch::default(),
+            tables: Tafeln::default(),
+            rules: Regeln::default(),
             ai: Ki::default(),
             voices: Stimmen::default(),
             tabletop: Tabletop::default(),
             generator: None,
+            world: Welt::default(),
             swatches: Swatches { worker: Worker::new(ctx.clone()), tex: HashMap::new(), asked: Default::default() },
             roll: None,
+            roll_low: false,
             closed: false,
             unread: 0,
             leave: false,
@@ -163,6 +188,7 @@ impl Table {
         shell.audio.apply_ambiences([]);
         shell.ki.leave(&shell.audio);
         shell.audio.stop_sounds();
+        shell.audio.stop_music();
         self.session.autosave(true, |c| shell.store.save(c));
         self.session.stop();
         self.closed = true;
@@ -174,6 +200,10 @@ impl Table {
             return None;
         }
         self.session.assets = shell.art.assets.clone();
+        if self.session.sounds.is_unset() {
+            self.sound.files = crate::sound::Files::new(shell.store.dir.join("klaenge"));
+            self.session.sounds = self.sound.files.clone();
+        }
         for note in self.session.poll() {
             match note {
                 Note::Error(e) => shell.toasts.error(e),
@@ -205,21 +235,36 @@ impl Table {
                 self.follow = true;
                 self.map.focus(x, y);
             }
-            EventKind::Sfx { id } => self.sounds.push(id),
+            EventKind::Sfx { id } => self.sound.sfx(0.0, &id),
+            EventKind::Sound { asset, vol } => self.sound.shot(&asset, vol),
+            EventKind::SoundStop => self.sound.stop(),
             EventKind::Fx { .. } => {
-                self.map.effect(&kind);
+                // Liegt gerade ein Wurf auf dem Tisch, rückt er nach unten und der Effekt wartet auf ihn.
+                let delay = self.roll.as_ref().map_or(0.0, |r| r.flight() - 0.2);
+                self.roll_low = self.roll.is_some();
+                self.map.effect(&kind, delay);
                 self.sight.effect(&kind);
+                if let EventKind::Fx { element, form, hits, .. } = &kind {
+                    self.sound.fx(delay, element, form, hits);
+                }
             }
             EventKind::Roll { id, .. } => {
-                self.sounds.push("dice".into());
+                self.sound.sfx(0.0, "dice");
                 if let Some(e) = self.session.state.log.get(&id) {
                     self.roll = show_of(e);
+                    self.roll_low = false;
                 }
                 if self.tab != Panel::Chat {
                     self.unread += 1;
                 }
             }
-            EventKind::Handout { id } => self.tale.handout = Some(id),
+            EventKind::Handout { id } => {
+                self.sound.sfx(0.0, "page");
+                // Die Spielleitung weiß, was sie aufgedeckt hat; ihr rollt sich nichts auf.
+                if !self.session.is_gm() {
+                    self.handouts.reveal(id);
+                }
+            }
             _ => {}
         }
     }
@@ -253,16 +298,24 @@ impl Table {
             self.view = self.session.state.scene.clone();
             self.follow = true;
         }
-        self.play_sounds(shell);
         self.notes.tick(&ctx, shell);
+        // Spieler sehen den Atlas nur solange die Welt freigegeben ist.
+        if !self.session.is_gm() && self.stage == Stage::World && !self.session.state.world.show {
+            self.stage = Stage::Play;
+        }
         let mut out = Vec::new();
+        self.play_sounds(&ctx, shell, &mut out);
         if self.stage != Stage::World {
             self.side(ui, shell, &mut out);
         }
         self.header(ui, shell, &mut out);
         self.center(ui, shell, &mut out);
         self.detached(&ctx, shell, &mut out);
-        self.floating_sight(&ctx, shell);
+        self.floating(&ctx, shell, Panel::Sight, &mut out);
+        self.floating(&ctx, shell, Panel::Sound, &mut out);
+        let clicked = (self.map.selection.len() == 1).then(|| self.map.selection.first()).flatten();
+        let clicked = clicked.and_then(|id| self.session.state.scenes.get(&self.view)?.tokens.get(id));
+        self.fight.follow(clicked.map_or("", |t| &t.char));
         if let Some(aim) = self.fight.aim.take() {
             self.map.aim = Some(aim);
         }
@@ -280,6 +333,7 @@ impl Table {
         }
         self.talk.show(&ctx, shell, &mut self.session, &mut out);
         self.tale.show(&ctx, shell, &self.session, &mut out);
+        self.handouts.overlay(&ctx, shell, &self.session);
         if let Some(wish) = self.story.wish.take() {
             self.ai.wish_scene(&wish);
             if self.stage == Stage::Prepare {
@@ -303,7 +357,7 @@ impl Table {
             }
         }
         let leave = self.confirm_leave(&ctx, shell);
-        if !leave && !self.closed && self.generator.is_none() && !shell.settings_open {
+        if !leave && !self.closed && self.generator.is_none() && !shell.settings_open && self.stage != Stage::World && !self.world.wege.busy() {
             self.keys(&ctx, &mut out);
         }
         self.dispatch(&ctx, shell, out);
@@ -381,8 +435,8 @@ impl Table {
             let elsewhere = gm && self.view != self.session.state.scene;
             let buttons = |compact: bool| match (gm, compact) {
                 (false, _) => 190.0,
-                (true, false) => 190.0 + 130.0 + 330.0 + if elsewhere { 160.0 } else { 0.0 },
-                (true, true) => 215.0 + 38.0 + 330.0 + if elsewhere { 38.0 } else { 0.0 },
+                (true, false) => 228.0 + 130.0 + 330.0 + if elsewhere { 160.0 } else { 0.0 },
+                (true, true) => 253.0 + 38.0 + 330.0 + if elsewhere { 38.0 } else { 0.0 },
             };
             let compact = full < buttons(false) + 180.0 + 140.0;
             let fixed = buttons(compact) + if compact { 90.0 } else { 160.0 } + 60.0;
@@ -430,6 +484,10 @@ impl Table {
                         self.follow = true;
                     }
                 } else if let Some(sc) = state.scenes.get(&self.view) {
+                    let on = self.stage == Stage::World;
+                    if state.world.show && btn("Welt").icon("globe").small().on(on).tip("Welt zeigen (besuchte Orte)").show(ui, &mut shell.art).clicked() {
+                        self.stage = if on { Stage::Play } else { Stage::World };
+                    }
                     ui.add(egui::Label::new(egui::RichText::new(&sc.name).font(body(16.0)).color(theme::INK_2)).truncate());
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -447,6 +505,13 @@ impl Table {
                             fenster::set_open(shell, Panel::Sight, false);
                         } else {
                             self.sight.fit();
+                        }
+                    }
+                    let open = self.sound_float || fenster::is_open(shell, Panel::Sound);
+                    if gm && btn("").icon("musical-notes").ghost().small().on(open).tip("Soundboard").show(ui, &mut shell.art).clicked() {
+                        self.sound_float = !open;
+                        if open {
+                            fenster::set_open(shell, Panel::Sound, false);
                         }
                     }
                     let (color, text) = match &self.session.side {
@@ -530,7 +595,9 @@ impl Table {
                     _ => 0,
                 }))
                 .collect();
-            widgets::tabs(ui, &mut shell.art, &mut current, &items);
+            for row in items.chunks(fenster::TAB_ROW) {
+                widgets::tabs(ui, &mut shell.art, &mut current, row);
+            }
             if prepare {
                 self.prep = current;
             } else {
@@ -590,6 +657,10 @@ impl Table {
             Panel::Figures => self.figures.ui(ui, shell, &self.session, &self.view, out),
             Panel::Fight => self.fight.ui(ui, shell, &self.session, &self.view, out),
             Panel::Notes => self.notes.ui(ui, shell, &self.session),
+            Panel::Handouts => self.handouts.ui(ui, shell, &self.session, out),
+            Panel::Journal => self.journal.ui(ui, shell, &self.session, out),
+            Panel::Tables => self.tables.ui(ui, shell, &self.session, out),
+            Panel::Rules => self.rules.ui(ui, shell, self.session.is_gm()),
             Panel::Story => self.story.ui(ui, shell, &self.session, &self.view, out),
             Panel::Ai => self.ai.ui(ui, shell, &self.session, &self.view, out),
             Panel::Voices => self.voices.ui(ui, shell, &self.session, &self.view, out),
@@ -610,6 +681,7 @@ impl Table {
                 }
             }
             Panel::Sight => self.sight.ui(ui, shell, &self.session),
+            Panel::Sound => self.soundboard.ui(ui, shell, &mut self.sound, &self.session, &self.view, out),
         }
     }
 
@@ -620,20 +692,24 @@ impl Table {
             self.board(ui, shell, out);
             return;
         }
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::VOID)).show(ui, |ui| {
-            if world {
-                let t = widgets::appear(ui.ctx(), egui::Id::unique("welt"), 0.5);
-                ui.add_space(ui.available_height() * 0.22);
-                ui.scope(|ui| {
-                    ui.multiply_opacity(t);
-                    super::soon(ui, shell, "globe", "Die Welt", "Hier legst du bald Karten nebeneinander und verbindest ihre Wege.");
-                });
-            } else {
-                ui.add_space(ui.available_height() * 0.22);
-                if Self::elsewhere(ui, shell, Panel::Map) {
-                    fenster::set_open(shell, Panel::Map, false);
+        if world {
+            match self.world.ui(ui, shell, &self.session, &self.view, out) {
+                Some(welt::Wish::Open(id)) => {
+                    self.follow = id == self.session.state.scene;
+                    self.view = id;
+                    self.stage = Stage::Play;
                     self.map.fit();
                 }
+                Some(welt::Wish::NewMap) => self.generator = Some(Generator::new(ui.ctx())),
+                None => {}
+            }
+            return;
+        }
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::VOID)).show(ui, |ui| {
+            ui.add_space(ui.available_height() * 0.22);
+            if Self::elsewhere(ui, shell, Panel::Map) {
+                fenster::set_open(shell, Panel::Map, false);
+                self.map.fit();
             }
         });
     }
@@ -661,30 +737,38 @@ impl Table {
                 if btn("").icon("return-arrow").tip("Wieder andocken").show(&mut c, &mut shell.art).clicked() {
                     fenster::set_open(shell, panel, false);
                     self.sight_float |= panel == Panel::Sight;
+                    self.sound_float |= panel == Panel::Sound;
                 }
                 let mut ui = ui.new_child(egui::UiBuilder::new().id_salt(("fenster", panel)).max_rect(inner));
                 ui.set_clip_rect(inner);
                 ui.spacing_mut().item_spacing.y = 5.0;
                 ui.vertical_centered(|ui| ui.label(egui::RichText::new(panel.title()).font(head(21.0)).color(theme::BRASS_HI)));
                 self.panel(&mut ui, shell, panel, out);
+                if panel == Panel::Sound {
+                    self.hotkeys(ui.ctx(), out);
+                }
             });
         }
         windows.tick(ctx, shell);
         self.windows = windows;
     }
 
-    /// Spielersicht als schwebendes, verschiebbares Fenster im Hauptfenster.
-    fn floating_sight(&mut self, ctx: &egui::Context, shell: &mut Shell) {
-        if !self.sight_float || !self.session.is_gm() || fenster::is_open(shell, Panel::Sight) {
+    /// Spielersicht und Soundboard als schwebende, verschiebbare Fenster im Hauptfenster.
+    fn floating(&mut self, ctx: &egui::Context, shell: &mut Shell, panel: Panel, out: &mut Vec<Value>) {
+        let sight = panel == Panel::Sight;
+        let float = if sight { self.sight_float } else { self.sound_float };
+        if !float || !self.session.is_gm() || fenster::is_open(shell, panel) {
             return;
         }
-        let t = widgets::appear(ctx, egui::Id::unique("sicht-schwebt"), 0.25);
-        egui::Window::new("Spielersicht")
-            .id(egui::Id::unique("spielersicht"))
+        let id = egui::Id::unique(("schwebt", panel.key()));
+        let t = widgets::appear(ctx, id.with("an"), 0.25);
+        let (pos, size) = if sight { (self.area.left_top() + vec2(90.0, 60.0), vec2(480.0, 470.0)) } else { (self.area.right_top() + vec2(-440.0, 70.0), vec2(420.0, 560.0)) };
+        egui::Window::new(panel.title())
+            .id(id)
             .title_bar(false)
             .frame(egui::Frame::NONE)
-            .default_pos(self.area.left_top() + vec2(90.0, 60.0))
-            .default_size(vec2(480.0, 470.0))
+            .default_pos(pos)
+            .default_size(size)
             .min_size(vec2(360.0, 340.0))
             .show(ctx, |ui| {
                 ui.multiply_opacity(t);
@@ -693,31 +777,48 @@ impl Table {
                 kit.shade(ui.painter(), r.center() + vec2(0.0, 10.0), r.size() * 0.62, 0.7);
                 ui.painter().add(widgets::panel(&kit, r, 44.0));
                 let mut c = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink(16.0)));
-                c.set_clip_rect(r);
+                c.set_clip_rect(r.shrink(8.0));
+                let (mut close, mut detach) = (false, false);
                 c.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Spielersicht").font(head(19.0)).color(theme::BRASS_HI));
+                    ui.label(egui::RichText::new(panel.title()).font(head(19.0)).color(theme::BRASS_HI));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if btn("").icon("cross-mark").ghost().small().tip("Schließen").show(ui, &mut shell.art).clicked() {
-                            self.sight_float = false;
-                        }
-                        if btn("").icon("window").ghost().small().tip("In eigenes Fenster").show(ui, &mut shell.art).clicked() {
-                            Self::detach(shell, Panel::Sight);
-                            self.sight.fit();
-                        }
+                        close = btn("").icon("cross-mark").ghost().small().tip("Schließen").show(ui, &mut shell.art).clicked();
+                        detach = btn("").icon("window").ghost().small().tip("In eigenes Fenster").show(ui, &mut shell.art).clicked();
                     });
                 });
-                self.sight.ui(&mut c, shell, &self.session);
+                if close || detach {
+                    *(if sight { &mut self.sight_float } else { &mut self.sound_float }) = false;
+                }
+                if detach {
+                    Self::detach(shell, panel);
+                    if sight {
+                        self.sight.fit();
+                    }
+                }
+                self.panel(&mut c, shell, panel, out);
             });
     }
 
-    /// Würfel, Geräusche der Leitung und die Atmosphäre des Spielstands.
-    fn play_sounds(&mut self, shell: &mut Shell) {
-        for id in self.sounds.drain(..) {
-            shell.audio.play_sfx(&id);
-        }
+    /// Ereignisgeräusche, Musik und Dateien, dazu die Atmosphäre des Spielstands.
+    fn play_sounds(&mut self, ctx: &egui::Context, shell: &mut Shell, out: &mut Vec<Value>) {
+        let done = self.sound.tick(ctx, &shell.audio, &mut self.session, &mut shell.toasts);
+        klang::imported(&self.session.state, done, shell, out);
         if self.heard != self.session.rev {
             self.heard = self.session.rev;
             shell.audio.apply_ambiences(self.session.state.audio.amb.iter().map(|(k, v)| (k.as_str(), *v as f32)));
+        }
+    }
+
+    /// Zifferntasten 1–9 der Spielleitung.
+    fn hotkeys(&mut self, ctx: &egui::Context, out: &mut Vec<Value>) {
+        if !self.session.is_gm() || ctx.egui_wants_keyboard_input() || self.dialogs.busy() || self.sheet.is_open() {
+            return;
+        }
+        const DIGITS: [Key; 9] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+        for (n, key) in (1..).zip(DIGITS) {
+            if ctx.input(|i| i.key_pressed(key) && !i.modifiers.command) {
+                out.extend(crate::sound::hotkey(&self.session.state, n));
+            }
         }
     }
 
@@ -739,10 +840,20 @@ impl Table {
         for request in std::mem::take(&mut self.map.requests) {
             match request {
                 crate::map::Request::Talk { char } => self.talk.open(&char),
+                crate::map::Request::Way { scene, id, x, y } => self.world.wege.edit(&self.session.state, &scene, &id, x, y),
+                crate::map::Request::Look(id) => {
+                    self.follow = id == self.session.state.scene;
+                    self.view = id;
+                }
                 other => self.dialogs.open(other),
             }
         }
         self.dialogs.show(&ctx, shell, &self.session, out);
+        let gm_now = self.session.is_gm();
+        // im Atlas zeichnet er seine Fenster selbst
+        if gm_now && self.stage != Stage::World {
+            self.world.wege.show(&ctx, shell, &self.session, out);
+        }
         let area = self.area;
         if area.width() < 50.0 {
             return;
@@ -752,7 +863,9 @@ impl Table {
         self.view_controls(&ctx, shell, area);
         self.players_and_banner(&ctx, shell, area, out);
         self.selection_card(&ctx, shell, area, out);
-        if self.roll.as_mut().is_some_and(|r| !r.show(&ctx, area)) {
+        wege::board_hint(&ctx, shell, area, &self.session, &self.view, &self.map.selection, out);
+        let low = if self.roll_low { area.with_min_y(area.bottom() - (area.height() * 0.45).max(330.0)) } else { area };
+        if self.roll.as_mut().is_some_and(|r| !r.show(&ctx, low)) {
             self.roll = None;
         }
     }
@@ -1069,6 +1182,7 @@ impl Table {
                 self.map.opts.tool = tool;
             }
         }
+        self.hotkeys(ctx, out);
         if pressed(Key::Num0) {
             self.map.fit();
         }

@@ -302,7 +302,7 @@ impl Ki {
         let (lines, until) = draft::unrecorded(&s.state);
         widgets::hint(ui, format!("{} neue Einträge im Protokoll seit dem letzten Rückblick. Geheimes und Geflüstertes bleibt außen vor.", lines.len()));
         if status(ui, shell, Kind::Chronicle) && btn("Zusammenfassen lassen").icon("scroll-unfurled").primary().wide().enabled(!lines.is_empty()).show(ui, &mut shell.art).clicked() {
-            let previous = s.state.journal.values().max_by(|a, b| a.n.total_cmp(&b.n)).map(|j| j.text.clone()).unwrap_or_default();
+            let previous = s.state.journal.values().filter(|j| j.by.is_empty()).max_by(|a, b| a.n.total_cmp(&b.n)).map(|j| j.text.clone()).unwrap_or_default();
             self.until = until;
             shell.ki.start(Kind::Chronicle, Job::Chronicle { lines, previous });
         }

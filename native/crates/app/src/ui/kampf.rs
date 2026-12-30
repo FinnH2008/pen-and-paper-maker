@@ -16,6 +16,8 @@ pub struct Kampf {
     pub aim: Option<Aim>,
     /// gewählte Figur (Kennung)
     selected: String,
+    /// zuletzt auf der Karte Angeklicktes
+    clicked: String,
     search: String,
     crazy: String,
     cond: String,
@@ -25,8 +27,18 @@ pub struct Kampf {
 
 impl Default for Kampf {
     fn default() -> Self {
-        Kampf { aim: None, selected: String::new(), search: String::new(), crazy: String::new(), cond: "veraengstigt".into(), hidden_spawn: false, form: None }
+        Kampf { aim: None, selected: String::new(), clicked: String::new(), search: String::new(), crazy: String::new(), cond: "veraengstigt".into(), hidden_spawn: false, form: None }
     }
+}
+
+/// Ein Porträt in der Leiste.
+struct Face<'a> {
+    cid: &'a str,
+    art: &'a str,
+    color: &'a str,
+    name: &'a str,
+    turn: bool,
+    init: Option<f64>,
 }
 
 const GOLD: Color32 = Color32::from_rgb(0xff, 0xd2, 0x6a);
@@ -81,6 +93,16 @@ fn line(ui: &mut Ui, text: impl Into<String>) {
 }
 
 impl Kampf {
+    /// Ein Klick auf eine Figur der Karte wählt sie auch hier.
+    pub fn follow(&mut self, cid: &str) {
+        if self.clicked != cid {
+            self.clicked = cid.to_string();
+            if !cid.is_empty() {
+                self.selected = cid.to_string();
+            }
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, shell: &mut Shell, s: &Session, view: &str, out: &mut Vec<Value>) {
         egui::ScrollArea::vertical().id_salt("kampf").auto_shrink(false).show(ui, |ui| {
             let gm = s.is_gm();
@@ -90,8 +112,21 @@ impl Kampf {
             self.header(ui, shell, s, view, &mine, out);
             let cb = &state.combat;
             let current = cb.list.get(&cb.turn).map(|e| e.char.clone()).unwrap_or_default();
-            for e in turn_order(cb).into_iter().filter(|_| cb.on) {
-                self.row(ui, shell, state, e, gm, mine.contains(&e.char.as_str()), out);
+            if cb.on {
+                let order: Vec<&Combatant> = turn_order(cb);
+                let list: Vec<Face> = order.iter().map(|e| Face { cid: &e.char, art: &e.art, color: &e.color, name: &e.name, turn: e.id == cb.turn, init: e.init }).collect();
+                self.strip(ui, shell, state, gm, &mine, &list);
+            } else if gm {
+                // ohne Kampf: alle Figuren der Karte, etwa zum Zaubern
+                let tokens = state.scenes.get(view).into_iter().flat_map(|sc| sc.tokens.values());
+                let list: Vec<Face> = tokens
+                    .filter(|t| t.layer != "prop" && state.chars.contains_key(&t.char))
+                    .map(|t| Face { cid: &t.char, art: &t.art, color: &t.color, name: &t.name, turn: t.char == self.selected, init: None })
+                    .collect();
+                if !list.is_empty() {
+                    widgets::hint(ui, "Wer handelt?");
+                    self.strip(ui, shell, state, gm, &mine, &list);
+                }
             }
             // Wessen Möglichkeiten zeigen wir?
             let actor = if gm {
@@ -112,6 +147,12 @@ impl Kampf {
                     }
                 });
             }
+            let list = |me: &mut Self, ui: &mut Ui, shell: &mut Shell, out: &mut Vec<Value>| {
+                widgets::section(ui, "Reihenfolge");
+                for e in turn_order(cb) {
+                    me.row(ui, shell, state, e, gm, mine.contains(&e.char.as_str()), out);
+                }
+            };
             if let Some(f) = crate::fight::fighter(state, &actor) {
                 widgets::slide_in(ui, &actor, vec2(24.0, 0.0), |ui| self.actions(ui, shell, s, view, &actor, &f, out));
                 if gm {
@@ -119,6 +160,9 @@ impl Kampf {
                 }
             } else if !gm {
                 widgets::hint(ui, "Du hast noch keine Figur. Leg im Reiter „Figuren“ eine an.");
+            }
+            if cb.on {
+                list(self, ui, shell, out);
             }
             if gm {
                 self.bestiary(ui, shell, state, view, out);
@@ -185,6 +229,30 @@ impl Kampf {
         }
     }
 
+    /// Die Reihenfolge auf einen Blick; Klick wählt die Figur.
+    fn strip(&mut self, ui: &mut Ui, shell: &mut Shell, state: &Campaign, gm: bool, mine: &[&str], list: &[Face]) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+            for e in list {
+                let size = if e.turn { 52.0 } else { 38.0 };
+                let (r, resp) = ui.allocate_exact_size(vec2(size, 52.0), egui::Sense::click());
+                let r = egui::Rect::from_center_size(r.center(), vec2(size, size));
+                widgets::portrait(ui, &mut shell.art, e.art, e.color, e.name, r);
+                if fight::health(state, e.cid).is_some_and(|h| h.0 <= 0 && h.1 > 0) {
+                    ui.painter().rect_filled(r.shrink(size * 0.12), 2, Color32::from_black_alpha(190));
+                    shell.art.paint(ui.painter(), "gi:skeleton", r.shrink(size * 0.22), Color32::WHITE);
+                }
+                if e.turn {
+                    ui.painter().rect_stroke(r, 4, egui::Stroke::new(2.0, GOLD), egui::StrokeKind::Inside);
+                }
+                let tip = e.init.map_or_else(|| e.name.to_string(), |i| format!("{} · Initiative {i:.0}", e.name));
+                if widgets::tip(resp, &tip).clicked() && (gm || mine.contains(&e.cid)) {
+                    self.selected = e.cid.to_string();
+                }
+            }
+        });
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn row(&mut self, ui: &mut Ui, shell: &mut Shell, state: &Campaign, e: &Combatant, gm: bool, mine: bool, out: &mut Vec<Value>) {
         let turn = e.id == state.combat.turn;
@@ -195,7 +263,7 @@ impl Kampf {
         let resp = ui.scope(|ui| {
             widgets::card(ui, &e.id, accent, turn, |ui| {
                 ui.horizontal(|ui| {
-                    let size = if turn { 62.0 } else { 46.0 };
+                    let size = if turn { 52.0 } else { 38.0 };
                     let (rect, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
                     widgets::portrait(ui, &mut shell.art, &e.art, &e.color, &e.name, rect);
                     ui.vertical(|ui| {
@@ -219,7 +287,7 @@ impl Kampf {
                             }
                             let conds = ch.map(fight::conditions).unwrap_or_default();
                             for (id, stage) in &conds {
-                                let def = state.system.conditions.iter().find(|c| &c.id == id);
+                                let def = state.system.conditions.iter().find(|c| &c.id == id).or_else(|| crate::fight::condition(id));
                                 let name = def.map_or(id.as_str(), |d| d.name.as_str());
                                 let text = if *stage > 1 { format!("{name} {stage}") } else { name.to_string() };
                                 let color = def.map_or(theme::BRASS, |d| theme::hex(&d.color)).lerp_to_gamma(Color32::WHITE, 0.45);
@@ -368,7 +436,7 @@ impl Kampf {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            let name = |id: &str| state.system.conditions.iter().find(|c| c.id == id).map_or_else(|| id.to_string(), |c| c.name.clone());
+            let name = |id: &str| crate::fight::condition(id).map_or_else(|| id.to_string(), |c| c.name.clone());
             widgets::combo(ui, "kampf-zustand", 170.0, &name(&self.cond), |ui| {
                 for c in pnp_rules::Catalog::builtin().conditions.values() {
                     ui.selectable_value(&mut self.cond, c.id.clone(), &c.name);
@@ -384,7 +452,7 @@ impl Kampf {
         });
         ui.horizontal_wrapped(|ui| {
             for (id, stage) in &f.conds {
-                let name = state.system.conditions.iter().find(|c| &c.id == id).map_or(id.as_str(), |c| c.name.as_str());
+                let name = crate::fight::condition(id).map_or(id.as_str(), |c| c.name.as_str());
                 if btn(&format!("{name} {stage} ✕")).small().ghost().show(ui, &mut shell.art).clicked() {
                     out.push(json!({ "type": "fight.cond", "who": cid, "cond": id, "stage": 0 }));
                 }

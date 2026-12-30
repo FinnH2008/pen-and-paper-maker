@@ -39,6 +39,13 @@ struct Effect {
     seed: u32,
 }
 
+impl Effect {
+    /// Sekunden seit dem Start; None, solange noch auf die Würfel gewartet wird.
+    fn age(&self) -> Option<f32> {
+        Instant::now().checked_duration_since(self.start).map(|d| d.as_secs_f32())
+    }
+}
+
 #[derive(Default)]
 pub struct Effects {
     list: Vec<Effect>,
@@ -47,7 +54,7 @@ pub struct Effects {
 
 impl Effects {
     #[allow(clippy::too_many_arguments)]
-    pub fn add(&mut self, scene: &str, element: &str, form: &str, color: &str, from: [f64; 2], to: [f64; 2], size: f64, hits: &[FxHit]) {
+    pub fn add(&mut self, delay: f32, scene: &str, element: &str, form: &str, color: &str, from: [f64; 2], to: [f64; 2], size: f64, hits: &[FxHit]) {
         self.seq = self.seq.wrapping_add(1);
         let at = |p: [f64; 2]| vec2(p[0] as f32, p[1] as f32);
         self.list.push(Effect {
@@ -59,7 +66,7 @@ impl Effects {
             to: at(to),
             size: (size as f32).clamp(0.5, 40.0),
             hits: hits.iter().take(60).cloned().collect(),
-            start: Instant::now(),
+            start: Instant::now() + std::time::Duration::from_secs_f32(delay.clamp(0.0, 3.0)),
             seed: self.seq.wrapping_mul(2_654_435_761),
         });
         let n = self.list.len();
@@ -337,7 +344,7 @@ fn paint(b: &mut Brush, e: &Effect, t: f32, a: Pos2, z: Pos2) {
         "kegel" | "linie" => {
             let cone = e.form == "kegel";
             let reach = e.size * s;
-            let n = (50.0 + e.size * 16.0).min(220.0) as u32;
+            let n = (110.0 + e.size * 34.0).min(420.0) as u32;
             for i in 0..n {
                 let born = noise(b.seed, i * 3) * 0.55;
                 let age = t - born;
@@ -352,7 +359,7 @@ fn paint(b: &mut Brush, e: &Effect, t: f32, a: Pos2, z: Pos2) {
                 } else {
                     a + Vec2::angled(angle) * along * reach + Vec2::angled(angle + PI / 2.0) * across * 0.9 * s
                 };
-                b.particle(el, pos + vec2(0.0, gravity * age * age * 0.3 * s), 0.1 + 0.16 * k, 1.0 - age / 0.7, angle + i as f32 + age * 5.0);
+                b.particle(el, pos + vec2(0.0, gravity * age * age * 0.3 * s), 0.13 + 0.27 * k, 1.0 - age / 0.7, angle + i as f32 + age * 5.0);
             }
             let front = ease(t / 0.5) * reach;
             let alpha = fade(0.3, 1.0);
@@ -528,10 +535,11 @@ impl MapView {
             }
         }
 
-        self.effects.list.retain(|e| e.start.elapsed().as_secs_f32() < length(&e.form));
+        self.effects.list.retain(|e| e.age().is_none_or(|t| t < length(&e.form)));
         let mut moving = false;
         for e in self.effects.list.iter().filter(|e| e.scene == sc.id) {
-            let t = e.start.elapsed().as_secs_f32();
+            moving = true;
+            let Some(t) = e.age() else { continue };
             let screen = |w: Vec2| rect.center() + (w - self.cam.center) * s;
             let (a, z) = (screen(e.from), screen(e.to));
             let hit_at = if calm { 0.0 } else { impact(&e.form) };
@@ -569,7 +577,6 @@ impl MapView {
                 let at = screen(vec2(h.x as f32, h.y as f32)) - vec2(0.0, (rise * s).max(18.0) + stack * size);
                 float_text(p, at, &h.text, color, size, ((length(&e.form) - t) / 0.35).clamp(0.0, 1.0));
             }
-            moving = true;
         }
         if moving {
             if calm {

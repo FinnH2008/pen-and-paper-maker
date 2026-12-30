@@ -20,8 +20,9 @@ wer einen baut, ändert nur diese Datei.
 | Datei | Reiter | Stand |
 |---|---|---|
 | `chat.rs` | Chat und Würfel | fertig |
-| `figuren.rs` | Figuren | Übernehmen, Anlegen, Aufstellen |
-| `kampf.rs`, `story.rs`, `ki.rs`, `stimmen.rs` | Kampf, Story, KI, Stimmen | leer |
+| `figuren.rs` | Figuren | Übernehmen, Anlegen, Aufstellen; sprechende Figuren (`npc.rs`) |
+| `story.rs`, `ki.rs` | Story, KI | fertig (nur Spielleitung) |
+| `kampf.rs`, `stimmen.rs` | Kampf (Zielwahl und Effekte: `map/effects.rs`), Stimmen | siehe Datei |
 | `tabletop.rs` | Tisch | Einladung, Regeln, Szene, Darstellung |
 
 Signatur: `ui(&mut self, ui, shell, session, view, out)`. `session.state` lesen (beim Mitspieler ist es schon die
@@ -35,6 +36,21 @@ Seitenleiste oder als eigenes Fenster (immediate viewport); Lage in `einstellung
 `Panel` ergänzen, in `Stage::tabs` eintragen, in `Table::panel` zeichnen. Spielersicht (`ui/spielersicht.rs`) zeigt nur
 `view_for`. Private Notizen: `notizen/` im Datenordner. Einstellungsmenü: `ui/einstellungen.rs`, Werte in `settings.rs`.
 
+## Welt (Atlas)
+
+`ui/welt.rs` (Kacheln, Wege, Suche; nur Sichtbares wird gezeichnet, Miniaturen zwischengespeichert), `ui/wege.rs`
+(Weg- und Nachbarkarten-Fenster, Hinweis auf der Karte), `map/exits.rs` (Ausgänge auf der Karte). Spieler sehen den
+Atlas erst mit `world.show` und nur `state.world.places`.
+
+## Klang (`src/sound/`, `ui/klang.rs`)
+
+Alle hören dasselbe, weil der Host nur Befehle schickt (`sfx`, `board.play`, `audio.amb`, `audio.music`) und jeder selbst
+abspielt: `sound::Player` folgt Spielstand und Ereignissen, `cues.rs` ordnet Kampf- und Zaubereffekten Geräusche zu.
+Ein Audio-Ausgang für alles: `shell.audio` (auch NPC-Stimmen und Sprach-Chat). Eigene Dateien (`snd-<sha256>`, höchstens
+12 MB, `<daten>/klaenge`) holt sich ein Mitspieler beim ersten Abspielen; vorher gibt der Host sie nicht heraus.
+Das Soundboard (Knopf in der Kopfzeile, ablösbar) legt Klänge auf die Tasten 1–9 (`board`, `n` = Ziffer) und merkt
+je Szene Atmosphäre und Musik.
+
 ## Items, Bilder, Zeichnen
 
 - `map/menu.rs`: Rechtsklick-Menü. Nur Einträge zeigen, die jetzt wirken; was ein Fenster braucht, geht als
@@ -42,6 +58,16 @@ Seitenleiste oder als eigenes Fenster (immediate viewport); Lage in `einstellung
 - `ui/schatz.rs` (Vorrat, Vorschläge, Inventar), `ui/kiste.rs`, `ui/zeichnen.rs`, `map/sketch.rs` (Stift auf der Karte).
 - Eigene Bilder heißen `up:<sha256>` (`assets.rs`, zuschneiden in `ui/bild.rs`). Ablegen mit `art.assets.add(png)`;
   `session.rs` lädt sie vor der Aktion hoch und liefert nur, was in der Sicht des Fragenden vorkommt.
+
+## KI und Gespräche (`src/ki/`)
+
+Cargo-Feature `ki` (Standard an) bindet `pnp-ai` ein, unter Windows mit Vulkan (MSVC, `build.rs` lädt
+`vulkan-1.dll` verzögert). `--no-default-features` baut ohne (auch mit dem GNU-Ziel). Alles rechnet beim Host auf
+den Fäden in `motor.rs`; die Oberfläche redet nur mit `ki::Ki` (`shell.ki`). Modelle: `%LOCALAPPDATA%\PenAndPaper\modelle`
+bzw. `<daten>/modelle`. `hall.rs` + `floor.rs`: Rederecht je Figur, eine Antwort zur Zeit; Mitspieler schicken
+Aufnahmen als Blob (`session.rs`), die Stimme der Figur geht als Blob zurück, der Stand als `{"t":"ki"}`.
+`draft.rs` macht aus KI-Entwürfen Aktionen. `ui/gespraech.rs` Gesprächsfenster, `ui/erzaehlt.rs` Story-Karte und
+Handzettel der Mitspieler. Ganzer Weg mit echten Modellen: `ki/echt.rs` (`--ignored`).
 
 ## Flüssig bleiben
 

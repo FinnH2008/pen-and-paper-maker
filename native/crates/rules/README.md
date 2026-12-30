@@ -57,6 +57,11 @@ let system = core_map::core_system(&cat);             // Regelwerk für die Kamp
 let figur = core_map::to_core_char(&bogen, &cat, id); // state::Char; Tabelle der Abbildung in core_map.rs
 ```
 
+## Kampf (`fight`, `monsters`)
+`fight::apply(state, aktion, akteur, env, sheets)` rechnet auf dem Gastgeber: `fight.start/spawn/init_all/attack/cast/act/hp/cond/turn/undo/cleanup/monster_save/monster_del`
+sowie `combat.start/next/prev/add`, `turn.end`, `init.roll`. Spieler dürfen nur eigene Figuren führen. Monster: `data/monsters.json` und eigene.
+Schrittweite beim Bewegen wird nicht erzwungen; Wirkungen ohne feste Mechanik (z. B. Illusion, Beschwören) entscheidet die Spielleitung.
+
 ## Zauberkosten
 Punkte = Σ(Wirkungskosten × Stärke) × Form × Fläche × Dauer × Aktionen × (1,2 ohne nötige Rettung),
 plus Reichweite, minus Zutaten/Nebenwirkungen (max. 40 %), ×1,1 lautlos bzw. fremdes Element.

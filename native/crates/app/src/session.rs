@@ -25,6 +25,8 @@ pub struct HostSide {
     views: HashMap<String, Value>,
     /// angenommene Bilder je Person: (Anzahl, Bytes)
     uploads: HashMap<String, (usize, usize)>,
+    /// Tondateien, die alle holen dürfen, weil sie schon zu hören waren
+    released: std::collections::HashSet<String>,
     pub ticket: String,
     pub relay: bool,
     pub password: String,
@@ -58,6 +60,8 @@ pub struct Session {
     pub rev: u64,
     /// eigene Bilder (gemeinsam mit der Oberfläche)
     pub assets: Assets,
+    /// eigene Tondateien
+    pub sounds: crate::sound::Files,
     notes: Vec<Note>,
     /// Rederecht an den Figuren (nur beim Host)
     pub floor: Floor,
@@ -74,15 +78,15 @@ impl Session {
         }
         state.vc.clear();
         let host = Host::start(HostConfig { password: password.to_string(), secret_key, mode, wake: Some(wake), ..Default::default() }).map_err(|e| e.to_string())?;
-        let mut side = HostSide { host, views: HashMap::new(), uploads: HashMap::new(), ticket: String::new(), relay: false, password: password.to_string(), dirty: None, save_failed: false };
+        let mut side = HostSide { host, views: HashMap::new(), uploads: HashMap::new(), released: Default::default(), ticket: String::new(), relay: false, password: password.to_string(), dirty: None, save_failed: false };
         side.dirty = Some((Instant::now(), Instant::now()));
-        Ok(Session { side: Side::Host(Box::new(side)), state, ready: true, rev: 1, assets: Assets::default(), notes: Vec::new(), floor: Floor::default(), lage: Lage::default(), ki_in: Vec::new() })
+        Ok(Session { side: Side::Host(Box::new(side)), state, ready: true, rev: 1, assets: Assets::default(), sounds: Default::default(), notes: Vec::new(), floor: Floor::default(), lage: Lage::default(), ki_in: Vec::new() })
     }
 
     pub fn join(ticket: &str, profile: Profile, password: &str, mode: Mode, wake: Wake) -> Result<Session, String> {
         let client = Client::connect(ClientConfig { ticket: ticket.trim().to_string(), profile, password: password.to_string(), mode, wake: Some(wake) }).map_err(|e| e.to_string())?;
         let side = ClientSide { client, json: Value::Null, me: String::new(), status: Status::Connecting, pending: Vec::new(), held: Vec::new(), sent: Vec::new() };
-        Ok(Session { side: Side::Client(Box::new(side)), state: Campaign::default(), ready: false, rev: 0, assets: Assets::default(), notes: Vec::new(), floor: Floor::default(), lage: Lage::default(), ki_in: Vec::new() })
+        Ok(Session { side: Side::Client(Box::new(side)), state: Campaign::default(), ready: false, rev: 0, assets: Assets::default(), sounds: Default::default(), notes: Vec::new(), floor: Floor::default(), lage: Lage::default(), ki_in: Vec::new() })
     }
 
     pub fn is_gm(&self) -> bool {
@@ -159,6 +163,13 @@ impl Session {
                 send_events(h, applied.events, &mut self.notes);
             }
             Err(e) => self.notes.push(Note::Error(e)),
+        }
+    }
+
+    /// Als Mitspieler eine Tondatei beim Host erbitten.
+    pub fn request_sound(&self, id: &str) {
+        if let Side::Client(c) = &self.side {
+            c.client.request_asset(id);
         }
     }
 
@@ -287,6 +298,13 @@ impl Session {
                     }
                 }
                 HostEvent::Asset { pid, id, reply } => {
+                    if crate::sound::is_sound(&id) {
+                        // nur was gerade als Musik läuft oder schon für alle abgespielt wurde
+                        let heard = h.released.contains(&id) || self.state.audio.music.as_ref().is_some_and(|m| m.on && m.asset == id);
+                        let data = heard.then(|| self.sounds.read(&id)).flatten();
+                        reply.send(data.map(|d| Asset { meta: json!({}), data: d.into() }));
+                        continue;
+                    }
                     // nur was in der Sicht dieser Person vorkommt
                     let art = format!("up:{id}");
                     let shown = h.views.get(&pid).is_some_and(|v| mentions(v, &art));
@@ -367,7 +385,11 @@ impl Session {
                     }
                 }
                 ClientEvent::Asset { id, data, .. } => {
-                    self.assets.insert(&id, data);
+                    if crate::sound::is_sound(&id) {
+                        self.sounds.write(&id, &data);
+                    } else {
+                        self.assets.insert(&id, data);
+                    }
                 }
                 _ => {}
             }
@@ -481,7 +503,7 @@ fn pcm(samples: &[f32]) -> Vec<u8> {
 }
 
 fn unpcm(data: &[u8]) -> Vec<f32> {
-    data.chunks_exact(2).map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0).collect()
+    data.as_chunks::<2>().0.iter().map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.0).collect()
 }
 
 /// Wortmeldung oder Aufnahme eines Mitspielers – alles daran ist ungeprüft.
@@ -536,8 +558,11 @@ fn uploads_in(v: &Value) -> Vec<String> {
     out
 }
 
-fn send_events(h: &HostSide, events: Vec<Event>, notes: &mut Vec<Note>) {
+fn send_events(h: &mut HostSide, events: Vec<Event>, notes: &mut Vec<Note>) {
     for ev in events {
+        if let EventKind::Sound { asset, .. } = &ev.kind {
+            h.released.insert(asset.clone());
+        }
         if ev.to != "gm" {
             let msg = json!({ "t": "event", "ev": ev });
             let to = if ev.to == "all" { To::All } else { To::Player(&ev.to) };
@@ -631,5 +656,69 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
         host.stop();
         client.stop();
+    }
+
+    #[test]
+    fn mit_einer_figur_spricht_nur_eine_person() {
+        let wake: Wake = Arc::new(|| {});
+        let mut demo = pnp_core::data::demo_campaign();
+        let npc = demo.chars.values().find(|c| c.kind == "npc").unwrap().id.clone();
+        let ch = &mut demo.chars[&npc];
+        ch.shared = true;
+        ch.ai = Some(pnp_core::state::Ai { on: true, ..Default::default() });
+        let mut host = Session::host(demo, "", None, Mode::Loopback, wake.clone()).unwrap();
+        for _ in 0..600 {
+            host.poll();
+            if matches!(&host.side, Side::Host(h) if !h.ticket.is_empty()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let Side::Host(h) = &host.side else { unreachable!() };
+        let ticket = h.ticket.clone();
+        let join = |name: &str| {
+            let profile = Profile { name: name.into(), color: "#5b9bd5".into(), secret: format!("geheim-{name}") };
+            Session::join(&ticket, profile, "", Mode::Loopback, wake.clone()).unwrap()
+        };
+        let (mut a, mut b) = (join("Ada"), join("Ben"));
+        pump(&mut host, &mut a, |_, c| c.ready);
+        pump(&mut host, &mut b, |_, c| c.ready);
+        assert!(a.state.chars[&npc].talk && a.state.chars[&npc].ai.is_none());
+
+        a.dispatch(json!({ "type": "npc.say", "char": npc, "text": "Hallo" }));
+        pump(&mut host, &mut a, |h, _| !h.ki_in.is_empty());
+        assert!(matches!(&host.ki_in[0], Incoming::Heard { npc: n, .. } if *n == npc));
+        b.dispatch(json!({ "type": "npc.say", "char": npc, "text": "Ich auch" }));
+        let notes = pump(&mut host, &mut b, |h, _| h.floor.iter().any(|(_, _, mut w)| w.next().is_some()));
+        let mut refused = notes.iter().any(|n| matches!(n, Note::Error(e) if e.contains("Ada")));
+        for _ in 0..100 {
+            host.poll();
+            refused |= b.poll().iter().any(|n| matches!(n, Note::Error(e) if e.contains("Ada")));
+            if refused {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(refused && !host.state.log.values().any(|e| e.text == "Ich auch"));
+
+        // Aufnahme kommt an, die Stimme der Figur geht zurück
+        host.ki_in.clear();
+        a.say_aloud(&npc, false, &vec![0.25; 8_000]);
+        pump(&mut host, &mut a, |h, _| !h.ki_in.is_empty());
+        assert!(matches!(&host.ki_in[0], Incoming::Speech { samples, .. } if samples.len() == 8_000 && (samples[0] - 0.25).abs() < 0.001));
+        host.send_npc_voice(None, 24_000, "ghost", &[0.5; 2_400]);
+        let mut heard = false;
+        for _ in 0..300 {
+            host.poll();
+            heard |= a.poll().iter().any(|n| matches!(n, Note::NpcVoice { samples, rate: 24_000, fx } if samples.len() == 2_400 && fx == "ghost"));
+            if heard {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(heard);
+        a.stop();
+        b.stop();
+        host.stop();
     }
 }

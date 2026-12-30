@@ -70,6 +70,7 @@ impl MapView {
         self.draw_light(&ctx, &p, world, sc, &tokens);
         self.draw_shapes(&p, rect, sc);
         self.draw_fog(&ctx, &p, world, sc, v.gm);
+        self.draw_exits(&p, rect, art, v);
         for t in &tokens {
             self.draw_decor(&p, rect, art, v, t);
         }
@@ -301,7 +302,8 @@ impl MapView {
             let n = conds.len().min(8);
             let step = (std::f32::consts::TAU / n as f32).min(br * 2.05 / r);
             for (i, id) in conds.iter().take(8).enumerate() {
-                let def = v.state.system.conditions.iter().find(|c| &c.id == *id);
+                // Regelwerke ohne die Kampfzustände leihen sich Farbe und Symbol aus dem Kampf-Katalog
+                let def = v.state.system.conditions.iter().find(|c| &c.id == *id).or_else(|| crate::fight::condition(id));
                 let a = -std::f32::consts::FRAC_PI_2 + (i as f32 - (n as f32 - 1.0) / 2.0) * step;
                 let at = c + Vec2::angled(a) * r * 1.02;
                 p.circle(at, br, def.map_or(Color32::from_rgb(0xb0, 0x5a, 0xd0), |d| theme::hex(&d.color)), Stroke::new(br * 0.22, Color32::from_black_alpha(235)));

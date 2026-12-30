@@ -1,4 +1,4 @@
-//! Reiter „Story“ (Spielleitung): Abschnitte, Entscheidungen, Handzettel. Aktionen `story.*`, `handout.show`.
+//! Reiter „Story“ (Spielleitung): Abschnitte, Entscheidungen. Aktionen `story.*`.
 use super::ki::{area, para};
 use super::Shell;
 use crate::design::{self as widgets, btn};
@@ -8,6 +8,7 @@ use egui::{RichText, Ui};
 use pnp_core::util::uid;
 use pnp_core::{Choice, Node};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 
 const KINDS: [(&str, &str); 5] = [("scene", "Szene"), ("choice", "Wahl"), ("fight", "Kampf"), ("secret", "Geheimnis"), ("end", "Ende")];
 
@@ -15,16 +16,29 @@ const KINDS: [(&str, &str); 5] = [("scene", "Szene"), ("choice", "Wahl"), ("figh
 pub struct Story {
     /// bearbeiteter Abschnitt (Arbeitskopie bis „Speichern“)
     edit: Option<Node>,
-    /// (id, Titel, Text) des bearbeiteten Handzettels
-    handout: Option<(String, String, String)>,
     sure: Option<String>,
     /// Die KI soll eine Karte bauen (der Tisch wechselt in den KI-Reiter).
     pub wish: Option<String>,
 }
 
+/// Vom Anfang aus den Entscheidungen nach; was nicht erreichbar ist, kommt am Ende.
 fn nodes_in_order(s: &Session) -> Vec<&Node> {
-    let mut list: Vec<&Node> = s.state.story.nodes.values().collect();
-    list.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+    let story = &s.state.story;
+    let mut list: Vec<&Node> = story.nodes.get(&story.start).into_iter().collect();
+    let mut seen: HashSet<&str> = list.iter().map(|n| n.id.as_str()).collect();
+    let mut at = 0;
+    while let Some(n) = list.get(at).copied() {
+        let next = n.choices.iter().flat_map(|c| std::iter::once(&c.to).chain(c.check.as_ref().map(|k| &k.fail)));
+        for id in next {
+            if let Some(n) = story.nodes.get(id).filter(|n| seen.insert(n.id.as_str())) {
+                list.push(n);
+            }
+        }
+        at += 1;
+    }
+    let mut rest: Vec<&Node> = story.nodes.values().filter(|n| !seen.contains(n.id.as_str())).collect();
+    rest.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+    list.extend(rest);
     list
 }
 
@@ -54,7 +68,7 @@ impl Story {
                 } else {
                     self.current(ui, shell, s, out);
                     self.list(ui, shell, s, out);
-                    self.handouts(ui, shell, s, out);
+                    widgets::hint(ui, "Briefe und Bilder zum Aufdecken liegen im Reiter „Handouts“.");
                 }
             });
         });
@@ -230,52 +244,6 @@ impl Story {
         });
         if done {
             self.edit = None;
-        }
-    }
-
-    fn handouts(&mut self, ui: &mut Ui, shell: &mut Shell, s: &Session, out: &mut Vec<Value>) {
-        widgets::section(ui, "Handzettel");
-        let mut list: Vec<_> = s.state.handouts.values().collect();
-        list.sort_by(|a, b| a.n.total_cmp(&b.n));
-        for h in list {
-            widgets::card(ui, &h.id, theme::BRASS, false, |ui| {
-                ui.label(RichText::new(&h.title).font(bold(15.0)).color(theme::INK));
-                ui.horizontal_wrapped(|ui| {
-                    let given = h.to.as_ref().is_some_and(|t| *t != pnp_core::Audience::None);
-                    let (label, to) = if given { ("Zurücknehmen", "none") } else { ("An alle geben", "all") };
-                    if btn(label).small().primary().show(ui, &mut shell.art).clicked() {
-                        out.push(json!({ "type": "handout.show", "id": h.id, "to": to }));
-                    }
-                    if btn("Bearbeiten").small().show(ui, &mut shell.art).clicked() {
-                        self.handout = Some((h.id.clone(), h.title.clone(), h.text.clone()));
-                    }
-                    if delete(ui, shell, &mut self.sure, &h.id) {
-                        out.push(json!({ "type": "del", "path": ["handouts", h.id] }));
-                    }
-                });
-            });
-        }
-        if let Some((id, title, text)) = &mut self.handout {
-            widgets::field(ui, widgets::input(title, "Überschrift").char_limit(200));
-            area(ui, text, "Was auf dem Zettel steht", 5);
-            let mut done = false;
-            ui.horizontal(|ui| {
-                if btn("Speichern").small().primary().show(ui, &mut shell.art).clicked() {
-                    let old = s.state.handouts.get(id.as_str());
-                    let n = old.map_or_else(|| s.state.handouts.values().fold(0.0f64, |m, h| m.max(h.n)) + 1.0, |h| h.n);
-                    let to = old.and_then(|h| h.to.clone()).unwrap_or_default();
-                    out.push(json!({ "type": "set", "path": ["handouts", id], "value": { "id": id, "title": title, "text": text, "to": to, "n": n } }));
-                    done = true;
-                }
-                if btn("Abbrechen").small().ghost().show(ui, &mut shell.art).clicked() {
-                    done = true;
-                }
-            });
-            if done {
-                self.handout = None;
-            }
-        } else if btn("Neuer Handzettel").small().show(ui, &mut shell.art).clicked() {
-            self.handout = Some((uid("h", 8), String::new(), String::new()));
         }
     }
 }

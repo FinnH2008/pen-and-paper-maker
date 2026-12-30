@@ -1,0 +1,254 @@
+# Fantasy | Fantasy-Begegnungen-Stadt | fantasy-begegnungen-stadt
+Ein Straßenjunge rempelt jemanden an – und hat danach einen Geldbeutel mehr
+Die Stadtwache sucht jemanden, der genau so aussieht wie eine Person aus eurer Gruppe
+Ein Marktschreier verkauft „echte Drachenschuppen“, die verdächtig nach Fisch riechen
+Zwei Zünfte prügeln sich mitten auf der Brücke, der Verkehr steht
+Eine verschleierte Dame lässt im Vorbeigehen einen versiegelten Brief fallen
+Ein Karren mit Fässern rollt führerlos die Gasse hinab
+Ein Herold verkündet ein Kopfgeld von {2d6} Goldstücken – auf einen Bekannten
+Aus einem Kellerfenster ruft jemand leise um Hilfe
+Ein Priester bittet euch, eine Glocke zu bewachen, nur für eine Nacht
+Eine Ziege mit Halsband des Bürgermeisters läuft euch hinterher
+Ein Gaukler erkennt eine Person aus eurer Gruppe und tut so, als nicht
+3x {Fantasy-Gerüchte}
+
+# Fantasy | Fantasy-Begegnungen-Berge | fantasy-begegnungen-berge
+Ein Ziegenhirt warnt vor dem Pass: „Seit drei Tagen kommt von drüben keiner mehr.“
+Steinschlag – jemand oben hat nachgeholfen
+Ein verlassenes Nachtlager, das Feuer glimmt noch
+{1d4} Bergräuber verlangen Wegzoll, höflich und mit gespannten Armbrüsten
+Ein Zwergenbote mit gebrochenem Bein und einer dringenden Nachricht
+Ein Greif kreist über euch und interessiert sich sehr für die Lasttiere
+Eine Hängebrücke, der genau drei Bretter fehlen
+Ein uralter Wegstein, dessen Runen bei Berührung warm werden
+Plötzlicher Nebel, und darin eine Stimme, die eure Namen kennt
+Eine Höhle mit frischen Fußspuren, die nur hineinführen
+
+# Fantasy | Fantasy-Begegnungen-Sumpf | fantasy-begegnungen-sumpf
+Irrlichter locken abseits des Stegs
+Ein Fährmann verlangt als Lohn eine Erinnerung
+Ein versunkener Wagen, aus dem es noch klopft
+Frösche verstummen alle im selben Augenblick
+Eine Kräuterfrau bietet Tee an und fragt sehr genau nach eurem Weg
+{1d6} Blutegel pro Person, und einer davon trägt ein Zeichen
+Ein Moorwanderer, seit hundert Jahren tot, will wissen, welches Jahr ist
+Der Steg endet. Die Karte sagt, er geht weiter.
+
+# Fantasy | Fantasy-Nachtlager | fantasy-nachtlager
+Die Nacht bleibt ruhig; im Morgengrauen liegt eine Feder auf jeder Decke
+Ein Wanderer bittet um einen Platz am Feuer und erzählt eine Geschichte, die zu gut passt
+Wölfe umkreisen das Lager, greifen aber nicht an – sie warten auf etwas
+Jemand aus der Gruppe träumt vom selben Ort wie alle anderen
+Die Vorräte wurden angeknabbert; die Spuren sind sehr klein und tragen Schuhe
+Fern läutet eine Glocke, obwohl es hier kein Dorf gibt
+Ein Sternenschauer: wer sich etwas wünscht, sollte vorsichtig formulieren
+Das Feuer brennt für eine Stunde blau
+Am Morgen steht ein Wegweiser dort, wo gestern keiner war
+{1d4} Kobolde versuchen, die Stiefel zu stehlen
+
+# Fantasy | Fantasy-Dungeonraum | fantasy-dungeonraum
+Eine Halle mit umgestürzten Säulen, zwischen denen Wasser steht
+Eine Bibliothek, in der alle Bücher denselben Titel tragen
+Ein Speisesaal, für zwölf gedeckt, ein Teller noch warm
+Eine Waffenkammer, fast leer – nur ein Ständer ist unberührt und staubfrei
+Ein Gang voller Spiegel, einer zeigt den Raum dahinter
+Eine Schmiede, deren Esse ohne Kohle glüht
+Eine Zellenreihe; in der letzten hat jemand {3d20} Striche an die Wand gemacht
+Ein Schrein, auf dem frische Blumen liegen
+Ein Schacht nach oben, aus dem warme Luft und Stimmen kommen
+Ein Raum, dessen Boden ein riesiges Spielbrett ist
+Ein Pilzgarten, der bei Licht zurückweicht
+Eine Schatzkammer mit offener Tür und höflichem Schild: „Bitte nicht.“
+
+# Fantasy | Fantasy-Fallen | fantasy-fallen
+Eine Druckplatte löst Pfeile aus den Wänden aus (Reflex SG 15, {2d6} Schaden)
+Eine Fallgrube unter morschen Brettern ({1d10} Schaden beim Sturz)
+Ein gespannter Draht bringt eine Glocke zum Läuten – und weckt, was nebenan schläft
+Die Tür fällt zu, der Raum füllt sich langsam mit Sand
+Ein Schloss mit Giftnadel (Zäh SG 16, sonst kränkelnd)
+Eine pendelnde Klinge quer durch den Gang
+Der Boden ist mit Öl bedeckt, darüber hängt eine Fackel an einem dünnen Seil
+Eine Rune an der Schwelle: wer lügt, während er sie quert, verliert die Stimme für eine Stunde
+Eine falsche Schatzkiste mit zu vielen Zähnen
+Die Treppe klappt zur Rutsche um
+
+# Fantasy | Fantasy-Banditentaschen | fantasy-banditentaschen
+{3d6} Kupfermünzen und ein abgebissener Apfel
+Ein Liebesbrief, nie abgeschickt
+Gezinkte Würfel
+Ein Steckbrief mit dem eigenen Gesicht, sehr schmeichelhaft gezeichnet
+Ein Schlüssel mit der Nummer {1d20}
+Ein halber Plan eines Überfalls auf {Fantasy-Ortsnamen}
+Ein Kinderschuh
+Eine Flasche „Mutmacher“ (schmeckt nach Lampenöl)
+Ein Siegelring, der nicht zu ihnen passt
+Eine Kartoffel mit eingeritztem Gesicht und Namen: {Fantasy-Vornamen}
+
+# Fantasy | Fantasy-Schatzhort | fantasy-schatzhort
+{4d10} Goldstücke in einer Truhe und {Fantasy-Zauberdinge}
+Silberbarren mit dem Stempel eines untergegangenen Reiches
+Ein Kelch, der jede Flüssigkeit kalt hält
+{2d4} Edelsteine, einer davon flüstert
+Eine Krone, die niemandem richtig passt
+Seidenballen, noch in Wachstuch, Wert {5d10} Goldstücke
+Eine Besitzurkunde für ein Haus in {Fantasy-Ortsnamen}
+Eine Rüstung, die für jemanden gemacht wurde, der genau so groß ist wie du
+Drei versiegelte Tränke ohne Beschriftung
+Ein Beutel voller Zähne. Goldzähne. Meistens.
+
+# Fantasy | Fantasy-Auftraggeber | fantasy-auftraggeber
+Die Müllerswitwe {Fantasy-Vornamen} {Fantasy-Nachnamen}, die mehr weiß, als sie sagt
+Ein nervöser Schreiber, der im Namen „eines hohen Herrn“ spricht
+Ein Kind mit [drei|sieben|zwölf] Kupferstücken und sehr großem Ernst
+Der Wirt von nebenan – er will, dass niemand davon erfährt
+Eine Ritterin ohne Wappen
+Ein Gelehrter, der seit Wochen nicht geschlafen hat
+Die Vorsteherin der Fischerzunft
+Ein Geist, der sich nicht für einen Geist hält
+Ein Händler, der im Voraus zahlt, was immer ein schlechtes Zeichen ist
+Ein alter Feind, der diesmal wirklich Hilfe braucht
+
+# Fantasy | Fantasy-Auftrag | fantasy-auftrag
+Bringt ein versiegeltes Kästchen nach {Fantasy-Ortsnamen}, ohne es zu öffnen
+Findet {Fantasy-Vornamen}, seit drei Nächten verschwunden
+Vertreibt, was in der alten Mühle haust – aber tötet es nicht
+Stehlt eine Urkunde aus dem Haus {Fantasy-Nachnamen}
+Begleitet eine Braut, die nicht ankommen will
+Holt das Glockenseil zurück, das die Kobolde haben
+Haltet die Brücke bis zum Sonnenaufgang
+Findet heraus, warum die Toten auf dem Friedhof sich umgedreht haben
+Zeichnet eine Karte von einem Wald, der sich nachts verschiebt
+Überbringt eine Kriegserklärung, möglichst freundlich
+
+# Fantasy | Fantasy-Abenteuer-Baukasten | fantasy-abenteuer-baukasten
+Auftraggeber: {Fantasy-Auftraggeber}. Auftrag: {Fantasy-Auftrag}. Haken: {Fantasy-Wendungen}
+Ein Gerücht führt euch los: {Fantasy-Gerüchte}. Vor Ort: {Fantasy-Ruinen}
+Unterwegs: {Fantasy-Begegnungen-Straße}. Am Ziel: {Fantasy-Waldorte}
+
+# Fantasy | Fantasy-Zwergennamen | fantasy-zwergennamen
+[Bal|Dur|Grim|Thor|Kaz|Mor|Brom|Hil|Ori|Dag][in|ak|gar|bert|rik|da|na|li] [Eisenbart|Steinfaust|Tiefschürf|Ambossschlag|Glutkessel|Erzader|Felsherz|Kupferkrug]
+
+# Fantasy | Fantasy-Elfennamen | fantasy-elfennamen
+[Ae|Ela|Ith|Lia|Sil|Thal|Vel|Ny|Cae|Isi][riel|wen|dor|ndil|rae|las|mir|nor] [Sternenlied|Silberlaub|Morgentau|Windläuferin|Nachtblüte|vom Weißen Ufer|Mondschatten]
+
+# Fantasy | Fantasy-Orknamen | fantasy-orknamen
+[Gor|Ug|Mak|Throg|Urz|Sha|Bol|Rok|Ash|Yaz][gash|muk|ra|grim|uk|na|bak|dush] [Knochenbrecher|Rotzahn|die Geduldige|Eisenmagen|Sturmrufer|Halbohr|die Narbe]
+
+# Fantasy | Fantasy-Halblingnamen | fantasy-halblingnamen
+[Pim|Rosi|Bodo|Tilda|Merri|Fips|Lotte|Gundel|Nobbe|Pella] [Apfelbaum|Butterblume|Krümelich|Leisfuß|Honigtopf|Pfeifenkraut|Unterbühl]
+
+# Fantasy | Fantasy-Tavernengast | fantasy-tavernengast
+Ein Söldner, der jedem seine Narben erklärt
+Eine Kartenspielerin, die nie verliert und das schrecklich findet
+Ein Mönch, der „nur ein Wasser“ bestellt – zum siebten Mal
+Zwei Brüder, die seit einer Stunde über ein Schwein streiten
+Eine Frau in Reisekleidung, die die Tür nicht aus den Augen lässt
+Ein Barde, der bereits ein Lied über euch dichtet. Es ist nicht gut.
+Ein Greis, der behauptet, den Drachen persönlich gekannt zu haben
+Jemand mit Kapuze, der offensichtlich die Prinzessin ist
+Ein Kopfgeldjäger, der sehr freundlich nach Namen fragt
+Ein betrunkener Alchemist mit rauchender Tasche
+
+# Fantasy | Fantasy-Speisekarte | fantasy-speisekarte
+Eintopf „wie gestern“ (es ist der von gestern) – 3 Kupfer
+Gebratene Forelle mit Kräuterbutter – 1 Silber
+Schwarzbrot, Käse und eine Zwiebel – 2 Kupfer
+Pastete mit Überraschungsfüllung – 5 Kupfer
+Wildschweinkeule für vier – 6 Silber
+Zwergenstarkbier, nur auf eigene Gefahr – 8 Kupfer
+Holunderwein vom letzten guten Jahr – 2 Silber
+Honigkuchen, noch warm – 4 Kupfer
+
+# Fantasy | Fantasy-Marktstand | fantasy-marktstand
+Gebrauchte Zauberstäbe, Rückgabe ausgeschlossen
+Kräuter gegen alles, besonders gegen volle Geldbörsen
+Landkarten von Orten, die es teilweise gibt
+Singvögel, einer davon spricht und bittet um Befreiung
+Rüstungsteile, alle linke Seite
+Glücksbringer aus {Fantasy-Ortsnamen}
+Ein Tisch voller Schlüssel ohne Schlösser
+Kerzen, die verschieden schnell Geschichten erzählen
+
+# Fantasy | Fantasy-NPC-Motive | fantasy-npc-motive
+Will Schulden loswerden, bevor jemand Bestimmtes davon erfährt
+Sucht seit Jahren ein verschwundenes Geschwisterkind
+Möchte einmal im Leben als Held gelten
+Deckt ein Familienmitglied, das Schlimmes getan hat
+Braucht {1d6} Goldstücke bis Vollmond
+Will die Stadt verlassen und traut sich nicht
+Rächt sich sehr langsam und sehr gründlich
+Glaubt, verflucht zu sein, und hat damit fast recht
+Hat einen Eid geschworen, der inzwischen albern ist
+Liebt jemanden aus der gegnerischen Zunft
+
+# Fantasy | Fantasy-Geheimnisse | fantasy-geheimnisse
+Ist in Wahrheit von Adel und auf der Flucht
+Hat die Wache bestochen – dreimal
+Kann seit dem Unfall mit Krähen reden
+Hat die Glocke selbst gestohlen
+Schreibt heimlich die Drohbriefe an sich selbst
+Ist vor {2d10} Jahren gestorben und hat es niemandem gesagt
+Arbeitet für beide Seiten und mag keine davon
+Versteckt im Keller etwas, das gefüttert werden muss
+Kennt den wahren Namen des Flusses
+Kann nicht lesen und hat den Vertrag trotzdem unterschrieben
+
+# Spielhilfen | Kritischer Treffer | krit-treffer
+Der Schlag sitzt so, dass das Ziel ein Feld zurücktaumelt
+Die Waffe des Ziels fliegt in hohem Bogen davon
+Ein Helm, ein Gürtel oder ein Stolz geht zu Bruch
+Das Ziel ist bis zum Ende seines nächsten Zuges eingeschüchtert
+Ein Treffer, über den man in der Schenke noch lange spricht
+Das Ziel landet im nächsten Möbelstück
+Verbündete fassen Mut: der nächste Wurf eines Freundes erhält +1
+Die Narbe wird das Ziel für immer an euch erinnern
+
+# Spielhilfen | Patzer | patzer
+Die Waffe rutscht aus der Hand und landet {1d4} Felder weiter
+Du stolperst und liegst am Boden
+Dein Ruf hallt: alle in der Nähe wissen jetzt, wo du bist
+Der Schwung geht ins Leere, deine Deckung ist bis zu deinem nächsten Zug offen
+Ein Riemen reißt, etwas fällt aus deinem Rucksack
+Du triffst etwas, das man besser nicht getroffen hätte
+Ein Moment der Verwirrung: du verlierst deine Reaktion
+Nichts passiert – außer dass es alle gesehen haben
+
+# Spielhilfen | Magischer Unfall | magie-unfall
+Alle im Umkreis sprechen für eine Minute in Reimen
+Dein Haar wechselt die Farbe
+Es regnet drei Atemzüge lang Frösche
+Das nächste Feuer in der Nähe wird zu Seifenblasen
+Du und die nächste Person tauschen für einen Zug die Stimmen
+Alle Münzen in deiner Tasche singen leise
+Ein kleiner, höflicher Dämon erscheint und bittet um Entschuldigung
+Die Schwerkraft macht kurz Pause: alle schweben einen Fingerbreit
+Blumen sprießen aus dem Boden, sehr viele, sehr schnell
+Der Zauber wirkt – aber eine Stunde später
+
+# Spielhilfen | Ja, nein, vielleicht | orakel
+Ja, und noch besser
+3x Ja
+2x Ja, aber es hat einen Preis
+2x Nein, aber es gibt einen anderen Weg
+3x Nein
+Nein, und es wird schlimmer
+
+# Spielhilfen | Komplikation | komplikation
+Jemand hat euch beobachtet
+Die Zeit wird knapp: es bleiben nur noch {1d4} Stunden
+Ein Unschuldiger gerät zwischen die Fronten
+Das Wetter schlägt um: {Fantasy-Wetter}
+Ein Werkzeug oder eine Waffe nimmt Schaden
+Die Gegenseite war schneller
+Ein Verbündeter stellt eine Bedingung
+Der Weg zurück ist versperrt
+
+# Spielhilfen | Stimmung des Gegenübers | stimmung
+Misstrauisch: jedes Wort wird zweimal gewogen
+Gut gelaunt und redselig
+In Eile, schaut ständig zur Tür
+Gekränkt, aber zu höflich, es zu sagen
+Neugierig bis zur Aufdringlichkeit
+Müde und froh über jede Abkürzung
+Ängstlich: flüstert und rückt näher
+Geschäftstüchtig: alles hat heute einen Preis

@@ -195,7 +195,7 @@ impl Hall {
     }
 
     /// Gibt zurück, wann spätestens wieder nachgesehen werden soll.
-    pub(super) fn tick(&mut self, session: &mut Session, motor: &mut Motor, info: &Info, brain: bool, audio: &Audio, toasts: &mut Toasts) {
+    pub(super) fn tick(&mut self, session: &mut Session, motor: &mut Motor, info: &Info, brain: bool, toasts: &mut Toasts) {
         let now = Instant::now();
         for item in std::mem::take(&mut session.ki_in) {
             match item {

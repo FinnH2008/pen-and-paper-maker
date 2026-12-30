@@ -512,6 +512,10 @@ pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, art: &mut Art, value: &mut T, item
             mark = r.center().x;
         }
     }
+    // Reihen ohne den gewählten Reiter bekommen keine Zierlinie
+    if !items.iter().any(|i| i.0 == *value) {
+        return changed;
+    }
     let y = rect.bottom() - 4.0;
     let p = ui.painter();
     let m = glide(ui.ctx(), group.id.with("stein"), mark - rect.left(), 0.22) + rect.left();

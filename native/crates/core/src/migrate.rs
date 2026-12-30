@@ -441,14 +441,31 @@ fn fix_entry(id: &str, v: &Value) -> LogEntry {
     }
 }
 
+/// Atmosphären und Musik (Spielstand oder gemerkter Klang einer Szene).
+pub(crate) fn fix_audio(v: &Value) -> Audio {
+    let audio = In::of(v);
+    let music = In::of(audio.get("music"));
+    let amb = obj(audio.get("amb"));
+    Audio {
+        amb: amb.keys().take(32).map(|k| (k.clone(), In(amb).n_in(k, 0.0, 0.0, 1.0))).collect::<IndexMap<_, _>>(),
+        music: audio.get("music").is_object().then(|| Music {
+            asset: music.s("asset", 200),
+            name: music.s("name", 200),
+            vol: music.n_in("vol", 0.7, 0.0, 1.0),
+            looped: music.b("loop", true),
+            at: music.n("at", 0.0),
+            on: music.b("on", false),
+        }),
+    }
+}
+
 /// Liest einen Zustand typsicher ein, ohne Szenen zu ergänzen oder Verbindungen zu verwerfen
 /// (für Änderungen der GM auf der JSON-Ebene).
 pub(crate) fn read_state(v: &Value) -> Campaign {
     let s = In::of(v);
-    let (story, combat, audio, settings) = (In::of(s.get("story")), In::of(s.get("combat")), In::of(s.get("audio")), In::of(s.get("settings")));
+    let (story, combat, settings) = (In::of(s.get("story")), In::of(s.get("combat")), In::of(s.get("settings")));
     let mut log = coll(s.get("log"), fix_entry);
     trim_log(&mut log);
-    let music = In::of(audio.get("music"));
     Campaign {
         v: VERSION,
         id: s.s("id", 100),
@@ -534,21 +551,29 @@ pub(crate) fn read_state(v: &Value) -> Campaign {
                 }
             }),
         },
-        audio: Audio {
-            amb: obj(audio.get("amb")).keys().map(|k| (k.clone(), In(obj(audio.get("amb"))).n_in(k, 0.0, 0.0, 1.0))).collect::<IndexMap<_, _>>(),
-            music: audio.get("music").is_object().then(|| Music {
-                asset: music.s("asset", 200),
-                name: music.s("name", 200),
-                vol: music.n_in("vol", 0.7, 0.0, 1.0),
-                looped: music.b("loop", true),
-                at: music.n("at", 0.0),
-                on: music.b("on", false),
-            }),
-        },
+        audio: fix_audio(s.get("audio")),
         log,
         journal: coll(s.get("journal"), |id, v| {
             let j = In::of(v);
-            JournalEntry { id: id.into(), n: j.n("n", 0.0), at: j.i("at", 0), title: j.s("title", 200), text: j.s("text", LONG), until: j.i("until", 0), shared: j.b("shared", false) }
+            JournalEntry { id: id.into(), n: j.n("n", 0.0), at: j.i("at", 0), title: j.s("title", 200), text: j.s("text", LONG), until: j.i("until", 0), shared: j.b("shared", false), by: j.s("by", 100) }
+        }),
+        quests: coll(s.get("quests"), |id, v| {
+            let q = In::of(v);
+            let state = q.s("state", 10);
+            Quest {
+                id: id.into(),
+                n: q.n("n", 0.0),
+                title: q.s("title", 200),
+                text: q.s("text", LONG),
+                reward: q.s("reward", 500),
+                gm: q.s("gm", LONG),
+                state: if matches!(state.as_str(), "done" | "failed") { state } else { "open".into() },
+                shared: q.b("shared", false),
+                steps: q.get("steps").as_array().into_iter().flatten().take(40).map(|x| {
+                    let x = In::of(x);
+                    Step { text: x.s("text", 500), done: x.b("done", false), hidden: x.b("hidden", false) }
+                }).collect(),
+            }
         }),
         vc: coll(s.get("vc"), |_, v| {
             let c = In::of(v);
@@ -561,7 +586,7 @@ pub(crate) fn read_state(v: &Value) -> Campaign {
         }),
         library: coll(s.get("library"), fix_item).into_iter().take(MAX_LIBRARY).collect(),
         proposals: coll(s.get("proposals"), fix_proposal),
-        extra: s.extra("v id name created updated view settings system players chars scenes scene story handouts notes tables combat audio log journal vc voiceFx board library proposals world"),
+        extra: s.extra("v id name created updated view settings system players chars scenes scene story handouts notes tables combat audio log journal quests vc voiceFx board library proposals world"),
     }
 }
 

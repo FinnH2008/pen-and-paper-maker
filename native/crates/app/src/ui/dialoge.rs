@@ -55,7 +55,7 @@ impl Dialoge {
         match request {
             Request::Chest { scene, id } => self.chest = Some(Kiste::new(&scene, &id)),
             Request::Picture { scene, id } => self.picture = Some((scene, id, Bild::new())),
-            Request::Terrain(_) | Request::Draw => {}
+            Request::Terrain(_) | Request::Draw | Request::Talk { .. } => {}
             other => {
                 let start = match &other {
                     Request::Rename { name, .. } => name.clone(),

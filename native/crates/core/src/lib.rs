@@ -7,6 +7,7 @@ pub mod dice;
 pub mod mapgen;
 pub mod migrate;
 pub mod patch;
+pub mod sound;
 pub mod state;
 pub mod story;
 pub mod tables;

@@ -35,6 +35,13 @@ eigener Items (Art, Seltenheit, Stufe, Preis, Wirkung); an solchen Items ändern
 Vorschläge (`Campaign.proposals`): Spieler `prop.submit {char,item,note}`, `prop.withdraw {id}`; nur die Spielleitung
 `prop.decide {id,verdict:"ok"|"changed"|"no",item?,comment}`. Spieler sehen nur die eigenen.
 
+Welt (`world.rs`): `Campaign.world` mit `places` (Lage je Szene), `exits`, `regions`, `pins`, `visited`, `show`; die
+Spielleitung ändert es mit `set`/`merge`/`del` unter `world.…`. Reisen: `exit.use {exit, tokens?}` (`travel.rs`);
+Spieler nur bei `Exit.open`, mit eigener Figur am Weg und den übrigen anwesenden Helden in der Nähe.
+
+Klang je Szene (`sound.rs`): `scenes.<id>.sound = {amb, music}` gilt beim Wechsel auf die Szene von selbst, außer die
+Aktion setzt `audio` selbst. `door` und `loot.open` melden `Sfx` („door“, „chest“).
+
 Module:
 
 - `patch`: `diff(&Value, &Value) -> Vec<Value>`, `apply(&mut Value, &[Value])`, `get_in`, `set_in`, `del_in`, `safe_path`.

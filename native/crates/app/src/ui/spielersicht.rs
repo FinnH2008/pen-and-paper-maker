@@ -50,7 +50,7 @@ impl Spielersicht {
             let seen = self.seen.scenes.get(scene);
             hits.retain(|h| seen.is_some_and(|s| s.tokens.values().any(|t| (t.x - h.x).abs() < 0.5 && (t.y - h.y).abs() < 0.5)));
         }
-        map.effect(&kind);
+        map.effect(&kind, 0.0);
     }
 
     pub fn ui(&mut self, ui: &mut Ui, shell: &mut Shell, s: &Session) {

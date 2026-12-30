@@ -25,10 +25,17 @@ pub enum Panel {
     Voices,
     /// Spielersicht: angedockt ein schwebendes Fenster
     Sight,
+    /// Soundboard: angedockt ebenfalls schwebend
+    Sound,
+    Handouts,
+    Journal,
+    /// Zufallstabellen
+    Tables,
+    Rules,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 13] = [
+    pub const ALL: [Panel; 18] = [
         Panel::Map,
         Panel::Chat,
         Panel::Figures,
@@ -42,6 +49,11 @@ impl Panel {
         Panel::Ai,
         Panel::Voices,
         Panel::Sight,
+        Panel::Sound,
+        Panel::Handouts,
+        Panel::Journal,
+        Panel::Tables,
+        Panel::Rules,
     ];
 
     /// Schlüssel in der Einstellungsdatei.
@@ -60,6 +72,11 @@ impl Panel {
             Panel::Ai => "ki",
             Panel::Voices => "stimmen",
             Panel::Sight => "spielersicht",
+            Panel::Sound => "klang",
+            Panel::Handouts => "handouts",
+            Panel::Journal => "logbuch",
+            Panel::Tables => "zufall",
+            Panel::Rules => "regeln",
         }
     }
 
@@ -78,6 +95,11 @@ impl Panel {
             Panel::Ai => "KI",
             Panel::Voices => "Stimmen",
             Panel::Sight => "Spielersicht",
+            Panel::Sound => "Soundboard",
+            Panel::Handouts => "Handouts",
+            Panel::Journal => "Logbuch",
+            Panel::Tables => "Zufall",
+            Panel::Rules => "Regeln",
         }
     }
 
@@ -96,11 +118,16 @@ impl Panel {
             Panel::Ai => "crystal-ball",
             Panel::Voices => "microphone",
             Panel::Sight => "eyeball",
+            Panel::Sound => "musical-notes",
+            Panel::Handouts => "scroll-unfurled",
+            Panel::Journal => "quill-ink",
+            Panel::Tables => "rolling-dices",
+            Panel::Rules => "book-cover",
         }
     }
 
     pub fn gm_only(self) -> bool {
-        matches!(self, Panel::Story | Panel::Maps | Panel::Ai | Panel::Voices | Panel::Sight)
+        matches!(self, Panel::Story | Panel::Maps | Panel::Ai | Panel::Voices | Panel::Sight | Panel::Sound | Panel::Tables)
     }
 
     fn size(self) -> [f32; 2] {
@@ -124,14 +151,19 @@ pub enum Stage {
 impl Stage {
     pub const NAMES: [(Stage, &'static str); 3] = [(Stage::Play, "Spielen"), (Stage::Prepare, "Vorbereiten"), (Stage::World, "Welt")];
 
-    /// Reiter der Seitenleiste in dieser Ansicht.
+    /// Reiter der Seitenleiste in dieser Ansicht; die ersten [`TAB_ROW`] in der oberen Reihe, der Rest darunter.
     pub fn tabs(self, gm: bool) -> &'static [Panel] {
+        use Panel::*;
         match (self, gm) {
-            (Stage::Prepare, true) => &[Panel::Story, Panel::Maps, Panel::Items, Panel::Draw, Panel::Figures, Panel::Ai, Panel::Voices],
-            _ => &[Panel::Chat, Panel::Figures, Panel::Fight, Panel::Items, Panel::Draw, Panel::Notes, Panel::Table],
+            (Stage::Prepare, true) => &[Story, Maps, Items, Draw, Figures, Ai, Voices, Handouts, Journal, Tables, Rules],
+            (_, true) => &[Chat, Figures, Fight, Items, Draw, Notes, Table, Handouts, Journal, Tables, Rules],
+            _ => &[Chat, Figures, Fight, Items, Draw, Notes, Table, Handouts, Journal, Rules],
         }
     }
 }
+
+/// Reiter je Reihe.
+pub const TAB_ROW: usize = 7;
 
 #[derive(Default)]
 pub struct Fenster {

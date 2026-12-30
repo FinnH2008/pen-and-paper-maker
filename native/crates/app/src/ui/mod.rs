@@ -16,6 +16,11 @@ pub mod figuren;
 mod generator;
 mod kampf;
 mod karten;
+mod klang;
+mod handouts;
+mod logbuch;
+mod regeln;
+mod tafeln;
 mod ki;
 mod notizen;
 mod spielersicht;
@@ -24,6 +29,8 @@ mod stimmen;
 mod story;
 mod table;
 mod tabletop;
+mod wege;
+mod welt;
 
 use crate::art::Art;
 use crate::settings::{Geo, Talk};
@@ -79,6 +86,10 @@ impl Toasts {
     }
     pub fn info(&mut self, text: impl Into<String>) {
         self.push(text.into(), false);
+    }
+    #[cfg(test)]
+    pub fn texts(&self) -> Vec<&str> {
+        self.0.iter().map(|t| t.0.as_str()).collect()
     }
     fn push(&mut self, text: String, error: bool) {
         self.0.retain(|t| t.0 != text);

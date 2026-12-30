@@ -577,10 +577,14 @@ impl Run<'_, '_, '_> {
     fn log_roll(&mut self, cid: &str, text: String, roll: RollResult, hidden: bool) {
         let color = self.state.chars.get(cid).map_or_else(String::new, |c| c.color.clone());
         let from = self.actor.key().to_string();
+        let announce = roll.formula.starts_with("1d20");
         let e = LogEntry { kind: "roll".into(), from: from.clone(), name: self.name(cid), color, as_char: cid.into(), text, hidden, roll: Some(roll), ..LogEntry::default() };
         let (id, _) = pnp_core::add_log(&mut self.state, e, self.env.now);
-        let to = if hidden { if self.actor.is_gm() { "gm".into() } else { from.clone() } } else { "all".into() };
-        self.events.push(Event { to, kind: EventKind::Roll { id, from } });
+        // Nur der W20 rollt über den Tisch; große Schadenshaufen würden den Zaubereffekt verdecken.
+        if announce {
+            let to = if hidden { if self.actor.is_gm() { "gm".into() } else { from.clone() } } else { "all".into() };
+            self.events.push(Event { to, kind: EventKind::Roll { id, from } });
+        }
     }
 
     /// Darf der Handelnde diese Figur jetzt für `cost` Aktionen benutzen? Bucht die Kosten.
@@ -776,7 +780,7 @@ impl Run<'_, '_, '_> {
             Degree::KritFehlschlag => "kläglich daneben".into(),
         };
         let down = if amount > 0 && self.fighter(&target.cid)?.is_down() { " – am Boden!" } else { "" };
-        let line = format!("{} → {}: {verdict}{down}", attack.name, target.name);
+        let line = format!("{} » {}: {verdict}{down}", attack.name, target.name);
         let from_hidden = from.as_ref().is_some_and(|s| s.hidden);
         self.publish(&cid, &line, roll, from_hidden || target.hidden);
         let at = (target.x, target.y);
@@ -884,9 +888,9 @@ impl Run<'_, '_, '_> {
         }
         let (out, roll) = self.resolve(&cid, &f, &p, &scene, &spots, origin, aim)?;
         let from_hidden = from.as_ref().is_some_and(|s| s.hidden);
-        let mut line = format!("✨ {}", p.spell.name);
+        let mut line = p.spell.name.clone();
         if !out.lines.is_empty() {
-            line = format!("{line} → {}", out.lines.join(" · "));
+            line = format!("{line} » {}", out.lines.join(" · "));
         }
         let open: Vec<&str> = p.effects.iter().filter(|e| !MECHANIC.contains(&e.0.as_str())).filter_map(|e| base_catalog().effects.get(&e.0)).map(|e| e.name.as_str()).collect();
         if !open.is_empty() {

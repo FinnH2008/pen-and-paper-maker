@@ -1,4 +1,4 @@
-//! Was Mitspieler von der Story sehen: die gezeigte Karte mit Abstimmung und zugesteckte Handzettel.
+//! Was Mitspieler von der Story sehen: die gezeigte Karte mit Abstimmung. Handouts: `handouts.rs`.
 use super::ki::para;
 use super::Shell;
 use crate::design::{self as widgets, btn};
@@ -11,8 +11,6 @@ use serde_json::{json, Value};
 pub struct Erzaehlt {
     /// zugeklappte Story-Karte
     folded: String,
-    /// offener Handzettel
-    pub handout: Option<String>,
 }
 
 impl Erzaehlt {
@@ -39,17 +37,6 @@ impl Erzaehlt {
                     }
                 });
             });
-        }
-        let Some(id) = self.handout.clone() else { return };
-        let Some(h) = s.state.handouts.get(&id) else { return };
-        let open = widgets::window(ctx, "handzettel", 420.0, &h.title, |ui| {
-            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| para(ui, &h.text, theme::INK));
-            if btn("Weglegen").wide().show(ui, &mut shell.art).clicked() {
-                ui.close();
-            }
-        });
-        if !open {
-            self.handout = None;
         }
     }
 }

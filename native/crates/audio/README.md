@@ -14,6 +14,9 @@ audio.apply_ambiences([("rain", 0.6), ("fire", 0.3)]); // state.audio.amb; oder 
 audio.play_sfx("thunder");                             // Listen: AMBIENCES, SFX, VOICE_FX
 audio.stop_sounds();                                   // Geräusche, Dateien, NPC-Stimmen
 
+audio.stop_effects();                                  // nur Geräusche und Dateien, Stimmen reden weiter
+// set_music mit neuer id und stop_music blenden das alte Stück aus (Überblenden)
+
 // Eigene Dateien (wav, mp3, ogg/vorbis, flac, m4a/aac; max. 20 min). decode nicht im GUI-Thread.
 let clip = Arc::new(Clip::decode(bytes)?);
 audio.play_clip(clip.clone(), 1.0);                    // Soundboard

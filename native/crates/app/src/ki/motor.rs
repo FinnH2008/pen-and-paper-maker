@@ -78,6 +78,8 @@ impl Motor {
                 let mut parts = last.split_whitespace();
                 if let (Some(id), ctx) = (parts.next(), parts.next().and_then(|c| c.parse().ok())) {
                     if ai.models().iter().any(|m| m.id == id && m.downloaded) {
+                        // erst zeigen, was es gibt; das Laden dauert
+                        let _ = writer.send(Job::Info);
                         let _ = writer.send(Job::Load { id: id.into(), ctx });
                     }
                 }
@@ -229,6 +231,7 @@ impl Hand {
         match job {
             Job::Info => self.refresh(),
             Job::Load { id, ctx } => {
+                self.line.send(Out::Loading(id.clone()));
                 match self.ai.load_with(&id, ctx) {
                     Ok(info) => {
                         self.ctx.store(info.ctx, Ordering::SeqCst);
@@ -255,7 +258,7 @@ impl Hand {
             Job::Adventure { topic, nodes, context, skills } => {
                 let req = AdventureRequest { topic, nodes, context, skills };
                 let result = prompts::write_adventure(&req, |m, t| self.ask("werk", m, t), |s, of, w| self.step(s, of, w));
-                self.line.send(Out::Adventure(result.map(|a| adventure(a))));
+                self.line.send(Out::Adventure(result.map(adventure)));
             }
             Job::Scene { wish, context, taken } => {
                 let result = prompts::write_scene(&wish, &context, |m, t| self.ask("werk", m, t), |s, of, w| self.step(s, of, w));
@@ -290,7 +293,7 @@ impl Hand {
         };
         let mut memory = NpcMemory::from_text(&job.memory);
         let said = Said { player: &job.player, who: &job.who, text: &job.text, reply: "", private: job.private };
-        let messages = prompts::remembering_messages(&profile, &public, &memory, said.clone(), ctx, REPLY_TOKENS);
+        let messages = prompts::remembering_messages(&profile, &public, &memory, said, ctx, REPLY_TOKENS);
         let text = self.ask("antwort", messages, REPLY_TOKENS).map(|raw| prompts::clean_reply(&raw, &job.name, &[&job.who]));
         let text = text.and_then(|t| if t.is_empty() { Err("Die Antwort blieb leer.".into()) } else { Ok(t) });
         let text = match text {

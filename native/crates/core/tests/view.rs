@@ -186,3 +186,59 @@ fn geheimes_aendert_nichts_aufdecken_schon() {
     assert!(t.contains_key("fogged") && !t.contains_key("hidden"));
     assert_eq!(b.scenes["s1"].rows[0], "gggg#ggg");
 }
+
+#[test]
+fn logbuch_und_aufgaben() {
+    let mut c = new_campaign("T", None);
+    let mut env = Env::new();
+    for (pid, name) in [("p1", "Ann"), ("p2", "Ben")] {
+        c.players.insert(pid.into(), Player { id: pid.into(), name: name.into(), ..Player::default() });
+    }
+    let act = |c: &mut Campaign, env: &mut Env, v: serde_json::Value, who: &Actor| apply_json(c, &v, who, env);
+    let p1 = Actor::player("p1");
+    let p2 = Actor::player("p2");
+    let long = "x".repeat(100_000);
+    let id = act(&mut c, &mut env, json!({ "type": "journal.write", "title": long, "text": long }), &p1).unwrap().result.unwrap();
+    let id = id.as_str().unwrap().to_string();
+    assert!(c.journal[&id].by == "p1" && c.journal[&id].shared && c.journal[&id].title.chars().count() <= 120 && c.journal[&id].text.chars().count() < 100_000);
+    assert!(view_for(&c, "p2").journal.contains_key(&id));
+    // fremde Einträge bleiben unberührt
+    assert!(act(&mut c, &mut env, json!({ "type": "journal.write", "id": id, "title": "a", "text": "b" }), &p2).is_err());
+    assert!(act(&mut c, &mut env, json!({ "type": "journal.remove", "id": id }), &p2).is_err());
+    act(&mut c, &mut env, json!({ "type": "journal.write", "id": id, "title": "Neu", "text": "b" }), &p1).unwrap();
+    act(&mut c, &mut env, json!({ "type": "journal.remove", "id": id }), &Actor::Gm).unwrap();
+    assert!(c.journal.is_empty());
+    for _ in 0..100 {
+        act(&mut c, &mut env, json!({ "type": "journal.write", "title": "", "text": "a" }), &p1).unwrap();
+    }
+    assert!(act(&mut c, &mut env, json!({ "type": "journal.write", "title": "", "text": "a" }), &p1).is_err());
+
+    let quest = json!({ "id": "q1", "title": "Glocke", "text": "Findet sie", "gm": "GEHEIM-notiz", "shared": false,
+        "steps": [{ "text": "Zum Turm", "done": true }, { "text": "GEHEIM-schritt", "hidden": true }] });
+    act(&mut c, &mut env, json!({ "type": "set", "path": ["quests", "q1"], "value": quest }), &Actor::Gm).unwrap();
+    assert!(view_for(&c, "p1").quests.is_empty());
+    assert!(act(&mut c, &mut env, json!({ "type": "set", "path": ["quests", "q1", "shared"], "value": true }), &p1).is_err());
+    act(&mut c, &mut env, json!({ "type": "set", "path": ["quests", "q1", "shared"], "value": true }), &Actor::Gm).unwrap();
+    let v = view_for(&c, "p1");
+    assert_eq!((v.quests["q1"].steps.len(), v.quests["q1"].state.as_str()), (1, "open"));
+    assert!(!serde_json::to_string(&v).unwrap().contains("GEHEIM"));
+    // gespeichert und geladen bleibt alles erhalten
+    let back = migrate(&serde_json::to_value(&c).unwrap()).unwrap();
+    assert_eq!((back.quests, back.journal), (c.quests.clone(), c.journal.clone()));
+}
+
+#[test]
+fn vorlagen_wuerfeln_ohne_kopie() {
+    let mut c = new_campaign("T", None);
+    let mut env = Env::new();
+    assert!(pnp_core::data::tables().len() > 70);
+    for t in pnp_core::data::tables() {
+        for _ in 0..30 {
+            let r = apply_json(&mut c, &json!({ "type": "table.roll", "id": t.id, "hidden": true }), &Actor::Gm, &mut env).unwrap();
+            let text = r.result.unwrap();
+            let text = text.as_str().unwrap();
+            assert!(!text.is_empty() && !text.contains(['{', '}', '[', '|']), "{}: {text}", t.name);
+        }
+    }
+    assert!(c.tables.is_empty());
+}

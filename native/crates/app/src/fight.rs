@@ -14,6 +14,12 @@ fn sheet_of(_state: &Campaign, ch: &Char) -> Option<(Sheet, Catalog)> {
     Some((bogen.effective(Some(ch), &grants, &cat), cat))
 }
 
+/// Ein Zustand des Kampfsystems (für Name, Farbe und Symbol).
+pub fn condition(id: &str) -> Option<&'static pnp_core::state::Condition> {
+    static LIST: std::sync::LazyLock<Vec<pnp_core::state::Condition>> = std::sync::LazyLock::new(|| pnp_rules::core_map::core_system(&Catalog::builtin()).conditions);
+    LIST.iter().find(|c| c.id == id)
+}
+
 /// Jede Aktion läuft beim Gastgeber hier durch.
 pub fn apply(state: &mut Campaign, action: &Value, actor: &Actor, env: &mut Env) -> Result<Applied, String> {
     fight::apply(state, action, actor, env, &sheet_of)

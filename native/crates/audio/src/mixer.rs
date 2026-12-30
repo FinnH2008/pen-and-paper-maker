@@ -52,6 +52,27 @@ struct Music {
     gain: Smooth,
 }
 
+/// Zeitkonstante beim Überblenden der Musik (s).
+const FADE: f32 = 0.6;
+
+impl Music {
+    fn add(&mut self, out: &mut [[f32; 2]]) {
+        for o in out {
+            if self.pos >= self.clip.len() as f64 {
+                if !self.looped {
+                    self.done = true;
+                    break;
+                }
+                self.pos -= self.clip.len() as f64;
+            }
+            let g = self.gain.tick();
+            let s = self.clip.at(self.pos);
+            *o = [o[0] + s[0] * g, o[1] + s[1] * g];
+            self.pos += self.clip.step();
+        }
+    }
+}
+
 struct Speech {
     data: Vec<f32>,
     pos: usize,
@@ -126,6 +147,8 @@ pub(crate) struct Mixer {
     ambiences: HashMap<String, Ambience>,
     shots: Vec<Shot>,
     music: Option<Music>,
+    /// Stücke, die gerade ausgeblendet werden, mit Restzeit
+    leaving: Vec<(Music, usize)>,
     queue: VecDeque<(Vec<f32>, VoiceChain)>,
     speech: Option<Speech>,
     tails: Vec<(VoiceChain, usize)>,
@@ -152,6 +175,7 @@ impl Mixer {
             ambiences: HashMap::new(),
             shots: Vec::new(),
             music: None,
+            leaving: Vec::new(),
             queue: VecDeque::new(),
             speech: None,
             tails: Vec::new(),
@@ -229,7 +253,8 @@ impl Mixer {
     pub fn set_music(&mut self, id: &str, clip: Arc<Clip>, volume: f32, looped: bool, position: f64) {
         let fresh = self.music.as_ref().is_none_or(|m| m.id != id);
         if fresh {
-            let gain = Smooth::new(0.0, 0.2);
+            self.fade_out_music();
+            let gain = Smooth::new(0.0, FADE);
             self.music = Some(Music { id: id.into(), clip, pos: 0.0, looped, paused: false, done: false, gain });
         }
         let Some(m) = &mut self.music else { return };
@@ -256,7 +281,17 @@ impl Mixer {
     }
 
     pub fn stop_music(&mut self) {
-        self.music = None;
+        self.fade_out_music();
+    }
+
+    /// Das laufende Stück klingt aus, während das nächste einsetzt.
+    fn fade_out_music(&mut self) {
+        let Some(mut old) = self.music.take().filter(|m| !m.paused && !m.done) else { return };
+        old.gain.target = 0.0;
+        self.leaving.push((old, (5.0 * FADE * SR) as usize));
+        if self.leaving.len() > 3 {
+            self.leaving.remove(0);
+        }
     }
 
     pub fn music_id(&self) -> Option<&str> {
@@ -370,20 +405,13 @@ impl Mixer {
         });
 
         if let Some(m) = self.music.as_mut().filter(|m| !m.paused && !m.done) {
-            for o in &mut music[..n] {
-                if m.pos >= m.clip.len() as f64 {
-                    if !m.looped {
-                        m.done = true;
-                        break;
-                    }
-                    m.pos -= m.clip.len() as f64;
-                }
-                let g = m.gain.tick();
-                let s = m.clip.at(m.pos);
-                *o = [s[0] * g, s[1] * g];
-                m.pos += m.clip.step();
-            }
+            m.add(&mut music[..n]);
         }
+        self.leaving.retain_mut(|(m, left)| {
+            m.add(&mut music[..n]);
+            *left = left.saturating_sub(n);
+            *left > 0 && !m.done
+        });
 
         for s in &mut speech[..n] {
             if self.speech.is_none() {

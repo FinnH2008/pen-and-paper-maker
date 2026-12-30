@@ -13,6 +13,8 @@ use serde_json::{json, Value};
 /// Was ein Menüeintrag außerhalb der Karte braucht (Dialog, anderer Reiter).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
+    /// Gespräch mit einer Figur öffnen
+    Talk { char: String },
     Chest { scene: String, id: String },
     Rename { scene: String, id: String, name: String },
     Info { scene: String, id: String, info: String },
@@ -21,6 +23,10 @@ pub enum Request {
     Text { scene: String, x: f64, y: f64 },
     NewFigure { scene: String, x: f64, y: f64, monster: bool },
     Picture { scene: String, id: String },
+    /// Weg anlegen (`id` leer) oder bearbeiten
+    Way { scene: String, id: String, x: f64, y: f64 },
+    /// andere Karte anschauen
+    Look(String),
     /// bleibt in der Karte: Gelände aufnehmen
     Terrain(char),
     /// bleibt in der Karte: Zeichenstift nehmen
@@ -698,6 +704,8 @@ impl MapView {
                 menu.empty(ui, art, &mut requests, out);
                 menu.drawings(ui, self.drawing_at(v, w), &mut requests, out);
             }
+            let clicked: Vec<&Token> = hit.as_deref().and_then(|id| sc.tokens.get(id)).map(|t| if v.gm && self.selection.contains(&t.id) { self.selection.iter().filter_map(|i| sc.tokens.get(i)).collect() } else { vec![t] }).unwrap_or_default();
+            super::exits::menu(ui, v, w, &clicked, &mut requests, out);
             ui.separator();
             if v.gm && active && item(ui, false, "Alle hierhin blicken lassen") {
                 out.push(json!({ "type": "focus", "x": w.x, "y": w.y }));

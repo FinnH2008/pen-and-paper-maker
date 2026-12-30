@@ -156,6 +156,11 @@ impl Audio {
         m.stop_speech();
     }
 
+    /// Bricht nur Geräusche und einmalige Tondateien ab; Stimmen reden weiter.
+    pub fn stop_effects(&self) {
+        lock(&self.shared.mixer).stop_sounds();
+    }
+
     /// Musik ab `position` Sekunden. Derselbe `id` läuft weiter und springt erst ab 1 s Abweichung.
     pub fn set_music(&self, id: &str, clip: Arc<Clip>, volume: f32, looped: bool, position: f64) {
         lock(&self.shared.mixer).set_music(id, clip, volume, looped, position);

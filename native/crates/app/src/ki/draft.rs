@@ -123,7 +123,7 @@ pub fn context(state: &Campaign) -> String {
     if let Some(n) = state.story.nodes.get(&state.story.current) {
         lines.push(format!("Aktuelle Story-Szene: {}", short(&format!("{}. {} (Geheim: {})", n.title, n.text, n.gm), 700)));
     }
-    if let Some(j) = state.journal.values().max_by(|a, b| a.n.total_cmp(&b.n)) {
+    if let Some(j) = state.journal.values().filter(|j| j.by.is_empty()).max_by(|a, b| a.n.total_cmp(&b.n)) {
         lines.push(format!("Bisher geschah: {}", short(&j.text, 900)));
     }
     lines.join("\n")
@@ -275,7 +275,7 @@ pub fn scene_actions(draft: &SceneDraft, state: &Campaign, seed: u32) -> (String
         }
     }
     // Die Gruppe kommt am Eingang an
-    let spawn = (f64::from(map.spawn.x), f64::from(map.spawn.y));
+    let spawn = (map.spawn.x, map.spawn.y);
     let party = state.scenes.get(&state.scene).into_iter().flat_map(|s| s.tokens.values());
     for t in party.filter(|t| state.chars.get(&t.char).is_some_and(|c| c.kind == "pc")) {
         let (Some(at), Ok(v)) = (spots.near(spawn), serde_json::to_value(t)) else { continue };

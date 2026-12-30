@@ -1,8 +1,11 @@
 //! Die lokale KI in der App. Sie läuft nur beim Host auf eigenen Fäden (`motor`); ohne das Cargo-Feature `ki`
 //! übernimmt `leer.rs`. Alles andere – Rederecht, Gesprächsreihenfolge, Entwürfe – ist ohne Modell prüfbar.
+#![cfg_attr(not(feature = "ki"), allow(dead_code))]
 pub mod draft;
 mod floor;
 mod hall;
+#[cfg(all(test, feature = "ki"))]
+mod echt;
 #[cfg(feature = "ki")]
 mod motor;
 #[cfg(not(feature = "ki"))]
@@ -20,7 +23,6 @@ use pnp_audio::Audio;
 use pnp_net::Wake;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Instant;
 
 /// Passt ein Modell (samt Kontext) auf diesen Rechner?
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -118,6 +120,8 @@ pub enum Job {
 
 pub enum Out {
     Info(Box<Info>),
+    /// ein Modell wird jetzt geladen
+    Loading(String),
     Download(Progress),
     /// Stand eines längeren Auftrags
     Step(String),
@@ -157,7 +161,6 @@ pub struct Work {
 pub struct Recording {
     pub npc: String,
     pub private: bool,
-    pub since: Instant,
 }
 
 pub struct Ki {
@@ -255,7 +258,7 @@ impl Ki {
     pub fn record(&mut self, audio: &Audio, npc: &str, private: bool) {
         if self.recording.is_none() {
             audio.start_recording();
-            self.recording = Some(Recording { npc: npc.into(), private, since: Instant::now() });
+            self.recording = Some(Recording { npc: npc.into(), private });
         }
     }
 
@@ -288,6 +291,7 @@ impl Ki {
                     self.info = *info;
                     self.loading = None;
                 }
+                Out::Loading(id) => self.loading = Some(id),
                 Out::Download(p) => match &p.end {
                     Some(end) => {
                         if !end.is_empty() {
@@ -316,7 +320,7 @@ impl Ki {
         }
         // Während des Ladens sammeln sich Ansprachen schon an
         let brain = self.info.loaded.is_some() || self.loading.is_some();
-        self.hall.tick(session, &mut self.motor, &self.info, brain, audio, toasts);
+        self.hall.tick(session, &mut self.motor, &self.info, brain, toasts);
     }
 
     fn done<T>(&mut self, kind: Kind, result: Result<T, String>, keep: impl FnOnce(&mut Work, T)) {

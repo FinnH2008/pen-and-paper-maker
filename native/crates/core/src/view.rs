@@ -184,6 +184,12 @@ pub fn view_for(state: &Campaign, pid: &str) -> Campaign {
             .map(|(k, e)| (k.clone(), e.clone()))
             .collect(),
         journal: state.journal.iter().filter(|(_, j)| j.shared).map(|(k, j)| (k.clone(), j.clone())).collect(),
+        quests: state
+            .quests
+            .iter()
+            .filter(|(_, q)| q.shared)
+            .map(|(k, q)| (k.clone(), Quest { gm: String::new(), steps: q.steps.iter().filter(|s| !s.hidden).cloned().collect(), ..q.clone() }))
+            .collect(),
         vc: state.vc.clone(),
         world: crate::world::view(state),
         voice_fx,

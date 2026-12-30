@@ -78,6 +78,7 @@ record_with!(Campaign {
     audio: Audio = Audio::default(),
     log: Coll<LogEntry> = Coll::new(),
     journal: Coll<JournalEntry> = Coll::new(),
+    #[serde(skip_serializing_if = "IndexMap::is_empty")] quests: Coll<Quest> = Coll::new(),
     vc: Coll<Vc> = Coll::new(),
     voice_fx: Coll<String> = Coll::new(),
     board: Coll<BoardKey> = Coll::new(),
@@ -441,7 +442,30 @@ record!(LogEntry {
     #[serde(skip_serializing_if = "String::is_empty")] to_npc: String,
 });
 
-record!(JournalEntry { id: String, n: f64, at: i64, title: String, text: String, until: i64, shared: bool });
+record!(JournalEntry {
+    id: String, n: f64, at: i64, title: String, text: String, until: i64, shared: bool,
+    /// pid der Person, die den Eintrag schrieb; leer = Spielleitung
+    #[serde(skip_serializing_if = "String::is_empty")] by: String,
+});
+record!(Quest {
+    id: String,
+    n: f64,
+    title: String,
+    text: String,
+    reward: String,
+    /// Notiz der Spielleitung; fehlt in Spielersichten
+    #[serde(skip_serializing_if = "String::is_empty")] gm: String,
+    /// "open" | "done" | "failed"
+    state: String,
+    shared: bool,
+    steps: Vec<Step>,
+});
+record!(Step {
+    text: String,
+    done: bool,
+    /// noch geheim; fehlt in Spielersichten
+    #[serde(skip_serializing_if = "no")] hidden: bool,
+});
 record!(Vc { peer: String, muted: bool });
 record!(BoardKey { id: String, name: String, icon: String, sfx: String, asset: String, vol: f64, n: f64 });
 

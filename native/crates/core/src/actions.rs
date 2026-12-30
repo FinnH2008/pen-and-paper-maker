@@ -269,17 +269,25 @@ pub enum Action {
     SketchDel { scene: String, id: String },
     /// Gegenstand aus einer offenen Kiste in den Bogen einer Figur; ohne `qty` den ganzen Stapel.
     /// durch einen Ausgang reisen; `tokens` nur für die Spielleitung, ohne = alle Helden der Karte
+    /// Logbuch: neuer Eintrag (ohne `id`) oder eigenen ändern; die Spielleitung darf jeden
+    #[serde(rename = "journal.write")]
+    JournalWrite { #[serde(default)] id: Option<String>, title: String, text: String },
+    #[serde(rename = "journal.remove")]
+    JournalRemove { id: String },
     #[serde(rename = "exit.use")]
     ExitUse { exit: String, #[serde(default)] tokens: Option<Vec<String>> },
     #[serde(rename = "loot.take")]
     LootTake { scene: String, id: String, item: String, char: String, #[serde(default)] qty: Option<f64> },
 }
 
+/// So viele Logbuch-Einträge darf eine Person höchstens haben.
+const JOURNAL_PER_PLAYER: usize = 100;
+
 const GM_ONLY: &str = "set del merge batch scene.activate story.goto story.choose story.show combat.start combat.next combat.prev combat.end \
 combat.add combat.del combat.set sfx board.play board.stop focus player.kick table.roll terrain.paint fog.paint fog.all tokens.move tokens.del \
 handout.show log.clear npc.reply npc.memory voice.fx prop.decide";
 const FOR_ALL: &str = "chat roll token.move char.create char.set char.del char.claim char.release token.place ping door draw.add draw.del vote \
-init.roll turn.end player.set npc.say voice.set voice.leave loot.open loot.close loot.take prop.submit prop.withdraw item.give item.drop item.use sketch.place sketch.del exit.use";
+init.roll turn.end player.set npc.say voice.set voice.leave loot.open loot.close loot.take prop.submit prop.withdraw item.give item.drop item.use sketch.place sketch.del exit.use journal.write journal.remove";
 
 impl Action {
     pub fn is_gm_only(&self) -> bool {
@@ -290,6 +298,7 @@ impl Action {
                 | TokenPlace { .. } | Ping { .. } | Door { .. } | DrawAdd { .. } | DrawDel { .. } | Vote { .. } | InitRoll { .. } | TurnEnd
                 | PlayerSet { .. } | NpcSay { .. } | VoiceSet { .. } | VoiceLeave | LootOpen { .. } | LootClose { .. } | LootTake { .. }
                 | PropSubmit { .. } | PropWithdraw { .. } | ItemGive { .. } | ItemDrop { .. } | ItemUse { .. } | SketchPlace { .. } | SketchDel { .. } | ExitUse { .. }
+                | JournalWrite { .. } | JournalRemove { .. }
         )
     }
 }
@@ -1147,9 +1156,10 @@ fn run(s: &mut Campaign, a: &Action, c: &mut Ctx) -> R {
             }
         }
         A::TableRoll { id, hidden } => {
-            let Some(t) = s.tables.get(id) else { return fail("Diese Tabelle gibt es nicht.") };
+            let all = crate::tables::with_builtin(&s.tables);
+            let Some(t) = all.get(id) else { return fail("Diese Tabelle gibt es nicht.") };
             let name = t.name.clone();
-            let result = cut(&roll_table(&s.tables, id, &mut *c.env.rng), TEXT_MAX);
+            let result = cut(&roll_table(&all, id, &mut *c.env.rng), TEXT_MAX);
             c.result = Some(result.clone().into());
             add_log(s, LogEntry { kind: "table".into(), name, text: result, hidden: *hidden, ..LogEntry::default() }, c.env.now);
         }
@@ -1431,6 +1441,8 @@ fn run(s: &mut Campaign, a: &Action, c: &mut Ctx) -> R {
             let ch = if door == "open" { 'D' } else { 'O' };
             let sc = scene_mut(s, scene)?;
             sc.rows = paint_rows(&sc.rows, &[x, y], ch)?;
+            let to = if *scene == s.scene { "all" } else { "gm" };
+            c.event(to, EventKind::Sfx { id: "door".into() });
         }
         A::LootOpen { scene, id } | A::LootClose { scene, id } => {
             let open = matches!(a, A::LootOpen { .. });
@@ -1439,6 +1451,10 @@ fn run(s: &mut Campaign, a: &Action, c: &mut Ctx) -> R {
                 return fail("Das ist verschlossen.");
             }
             let state = if open { "open" } else { "closed" };
+            if open && loot.state != "open" {
+                let to = if *scene == s.scene { "all" } else { "gm" };
+                c.event(to, EventKind::Sfx { id: "chest".into() });
+            }
             if let Some(l) = scene_mut(s, scene)?.tokens.get_mut(id).and_then(|t| t.loot.as_mut()) {
                 l.state = state.into();
             }
@@ -1597,6 +1613,36 @@ fn run(s: &mut Campaign, a: &Action, c: &mut Ctx) -> R {
             }
             s.vc.insert(c.from(), Vc { peer: peer.clone(), muted: *muted });
         }
+        A::JournalWrite { id, title, text } => {
+            let text = body(text, "Der Eintrag ist leer.")?;
+            let title = one_line(title, 120);
+            let title = if title.is_empty() { "Notiz".to_string() } else { title };
+            let me = if c.gm() { String::new() } else { c.actor.key().to_string() };
+            match id {
+                Some(id) => {
+                    let Some(j) = s.journal.get_mut(id).filter(|j| c.gm() || j.by == me) else { return fail("Diesen Eintrag kannst du nicht ändern.") };
+                    (j.title, j.text) = (title, text);
+                }
+                None => {
+                    if !c.gm() && s.journal.values().filter(|j| j.by == me).count() >= JOURNAL_PER_PLAYER {
+                        return fail("Dein Logbuch ist voll – lösche erst alte Einträge.");
+                    }
+                    let id = uid("j", 8);
+                    let n = s.journal.values().fold(0.0f64, |m, j| m.max(j.n)) + 1.0;
+                    // Einträge von Mitspielern sehen alle; die der Spielleitung zeigt sie selbst.
+                    let shared = !c.gm();
+                    s.journal.insert(id.clone(), JournalEntry { id: id.clone(), n, at: c.env.now, title, text, until: 0, shared, by: me });
+                    c.result = Some(id.into());
+                }
+            }
+        }
+        A::JournalRemove { id } => {
+            let me = c.actor.key();
+            if !s.journal.get(id).is_some_and(|j| c.gm() || j.by == me) {
+                return fail("Diesen Eintrag kannst du nicht löschen.");
+            }
+            s.journal.shift_remove(id);
+        }
         A::VoiceLeave => {
             s.vc.shift_remove(c.actor.key());
         }
@@ -1633,6 +1679,10 @@ fn sight<'a>(s: &Campaign, scene: &'a Scene) -> Vec<(&'a str, f64, f64, f64, f64
 fn finish(prev: &Campaign, s: &mut Campaign, now: i64) {
     if !s.scenes.contains_key(&s.scene) {
         s.scene = s.scenes.keys().next().cloned().unwrap_or_default();
+    }
+    // neue Szene, neuer Klang – außer die Aktion hat ihn selbst gesetzt (Story-Knoten)
+    if prev.scene != s.scene && prev.audio == s.audio {
+        crate::sound::enter_scene(s, now);
     }
     // Was die Gruppe gesehen hat, bleibt im Atlas besucht.
     if prev.scene != s.scene && !prev.scene.is_empty() && !s.scene.is_empty() {

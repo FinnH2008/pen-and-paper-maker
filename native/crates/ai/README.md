@@ -67,7 +67,7 @@ Sonst startet sie ohne Grafiktreiber nicht. Echte Modelle: `tests/inference.rs`,
 
 ## Windows-Build auf GitHub (MSVC)
 
-`.github/workflows/windows.yml` reicht noch nicht, sobald `pnp-app` von `pnp-ai` abhängt. Nötig (Vorlage `web-app.yml`):
+`.github/workflows/windows.yml` erledigt das inzwischen (Vorlage war `web-app.yml`):
 
 1. In der App: `[target.'cfg(windows)'.dependencies] pnp-ai = { path = "../ai", features = ["vulkan"] }`
    (so braucht kein `cargo`-Aufruf `--features`, und llama.cpp wird nicht doppelt gebaut), und in `build.rs`

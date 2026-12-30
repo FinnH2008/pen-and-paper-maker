@@ -57,10 +57,8 @@ impl Figuren {
                 ui.set_width(ui.available_width());
                 self.list(ui, shell, s, out);
                 ui.add_space(8.0);
-                if s.is_gm() {
-                    if btn("Sprechende Figur erschaffen").icon("conversation").wide().tip("Charakter, Geschichte und Stimme – mit oder ohne KI-Hilfe").show(ui, &mut shell.art).clicked() {
-                        self.editor = Some(super::npc::Editor::new());
-                    }
+                if s.is_gm() && btn("Sprechende Figur erschaffen").icon("conversation").wide().tip("Charakter, Geschichte und Stimme – mit oder ohne KI-Hilfe").show(ui, &mut shell.art).clicked() {
+                    self.editor = Some(super::npc::Editor::new());
                 }
                 if s.is_gm() || s.state.settings.create_chars {
                     let label = if s.is_gm() { "Eigene Spielfigur erschaffen" } else { "Figur erschaffen" };
