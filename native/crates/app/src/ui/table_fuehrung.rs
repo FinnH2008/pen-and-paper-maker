@@ -50,7 +50,7 @@ impl Table {
                 out.push(id);
             }
         };
-        when(!pnp_core::proben::list(state).is_empty(), "probe");
+        when(pnp_core::proben::list(state).iter().any(|p| p.by == "gm"), "probe");
         when(state.combat.on, "kampf");
         when(self.stage == Stage::World, "welt");
         when(self.stage == Stage::Prepare && self.prep == Panel::Ai, "ki");
@@ -61,6 +61,10 @@ impl Table {
         when(!state.handouts.is_empty() && !gm, "handout");
         when(self.stage != Stage::World && self.tab == Panel::Handouts, "handout");
         when(state.scenes.get(&self.view).is_some_and(|s| s.tokens.values().any(|t| t.loot.is_some() && (gm || !t.hidden))), "kiste");
+        let shown = state.scenes.get(&self.view);
+        when(shown.is_some_and(|s| s.tokens.values().any(|t| (gm || !t.hidden) && pnp_core::shop::get(state, &t.char).is_some())), "haendler");
+        let traps = pnp_core::proben::traps(state);
+        when(shown.is_some_and(|s| s.tokens.keys().any(|k| traps.contains(k))), "falle");
         when(gm && state.players.values().any(|p| p.online && p.id != "gm"), "mitspieler");
         when(state.log.values().any(|e| e.roll.is_some()), "wurf");
         when(self.stage == Stage::Play && self.tab == Panel::Voices, "stimmen");

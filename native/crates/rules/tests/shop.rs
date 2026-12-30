@@ -188,3 +188,11 @@ fn acht_von_zehn_doerfern() {
     assert!(merchants_for("city", 1).len() <= 3 && merchants_for("dungeon", 1).is_empty());
     assert!((0..100).any(|s| merchants_for("city", s).len() >= 2));
 }
+
+#[test]
+fn haendler_halten_sich_aus_dem_kampf_heraus() {
+    let (mut c, id) = table("kraemer");
+    assert_eq!(c.chars[&id].values["lp"]["cur"], 16);
+    ok(&mut c, &Actor::Gm, json!({ "type": "fight.start", "scene": "s" }));
+    assert!(c.combat.on && !c.combat.list.values().any(|e| e.char == id));
+}

@@ -16,12 +16,17 @@ pub const TRAPS: &str = "fallen";
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Goal {
-    /// "tuer" | "kiste" | "falle" | "entdecken"
+    /// "tuer" | "kiste" | "falle" | "entdecken" | "ausloesen" (Rettungswurf gegen eine Falle)
     pub art: String,
     pub scene: String,
     pub x: i64,
     pub y: i64,
     pub token: String,
+    /// bei "ausloesen": Schadensformel und Zustand der zugeschnappten Falle
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub damage: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub cond: String,
 }
 
 /// Ergebnis einer Figur.
@@ -95,8 +100,19 @@ pub struct Lock {
     /// Zielwert zum Aufbrechen; 0 = passend zur Stufe
     pub force: i32,
     pub trap: bool,
-    /// Schaden der Falle beim kritischen Fehlschlag
+    /// Schaden der Falle (leer = 2W6, "0" = keiner)
     pub damage: String,
+    /// Falle löst beim Betreten nicht aus
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
+    /// Rettungswurf beim Auslösen: "reflex" | "zaeh" | "wille", leer = keiner
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub save: String,
+    /// Zielwert des Rettungswurfs; 0 = passend zur Stufe
+    pub save_dc: i32,
+    /// Zustand, den die Falle hinterlässt (Kennung), leer = keiner
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub cond: String,
     /// "figur:methode"
     pub tried: Vec<String>,
 }

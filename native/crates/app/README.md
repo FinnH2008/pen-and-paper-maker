@@ -29,6 +29,13 @@ Signatur: `ui(&mut self, ui, shell, session, view, out)`. `session.state` lesen 
 gefilterte Sicht), `view` ist die angeschaute Szene, Aktionen als `json!({"type": …})` in `out` legen. Ereignisse
 (Würfel, Ping, Handzettel …) kommen in `Table::event` an. Kisten: `Token.loot`, Aktionen `loot.*` (README von core).
 
+## Händler
+
+`ui/laden.rs` (Ladenansicht), Daten und Spielersicht `pnp_core::shop`, gerechnet in `pnp_rules::shop` (`shop.*`):
+Zugang daneben stehend oder von der Spielleitung für alle geöffnet; Kaufen, Verkaufen (halber Grundpreis), Feilschen
+als Probe. Rechtsklick „Händler hinstellen“ / „Laden einrichten“; Kartengenerator und KI-Szenenbau setzen in etwa
+8 von 10 Dörfern und Stadtvierteln welche.
+
 ## Handouts, Logbuch, Zufall, Regeln
 
 `ui/handouts.rs` (Blätter mit Bild, je Person aufdecken, Entroll-Animation), `ui/logbuch.rs` (Aufgaben und
@@ -47,6 +54,13 @@ Texte: `assets/stimme/sprechertexte.txt`, je Abschnitt eine Aufnahme `assets/sti
 sanfte Verdichtung, leichter Hall, −18 LUFS, Vorbis 32 kHz mono. Aussprache per Rückerkennung (Parakeet) geprüft.
 Ändert sich ein Text, muss die Aufnahme neu erzeugt werden. Neben der exe ersetzen `stimme/<id>.{wav,mp3,ogg,flac,m4a}`
 die eingebauten Aufnahmen (und `stimme/sprechertexte.txt` die Untertitel).
+
+## Fallen
+
+„Als Falle einrichten“ (Rechtsklick, `probe.lock`): Eine verborgene Falle löst aus, wenn eine Heldenfigur per
+`token.move` ihr Feld betritt (`pnp_rules::trap`). Die Bewegung endet dort; dann wirken Schaden und Zustand, auf
+Wunsch erst nach einem Rettungswurf als Probe. Sichtbare (entdeckte) Fallen lösen nicht aus, nur die Warnung im
+Chat; je Falle lässt sich das Auslösen abschalten.
 
 ## Sprach-Chat (`src/voice.rs`, `ui/stimmen.rs`)
 

@@ -22,6 +22,7 @@ pub mod talent;
 mod talent_run;
 pub use talent_run::reach;
 pub mod trade;
+mod trap;
 pub mod usable;
 
 pub use bogen::Bogen;

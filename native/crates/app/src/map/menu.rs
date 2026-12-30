@@ -531,7 +531,7 @@ impl Menu<'_> {
     fn prop(&self, ui: &mut Ui, t: &Token, tokens: &[&Token], requests: &mut Vec<Request>, out: &mut Vec<Value>) {
         let sc = self.v.scene;
         let single = tokens.len() == 1;
-        let goal = |art: &str| Goal { art: art.into(), scene: sc.id.clone(), x: 0, y: 0, token: t.id.clone() };
+        let goal = |art: &str| Goal { art: art.into(), scene: sc.id.clone(), token: t.id.clone(), ..Goal::default() };
         let trap = single && pnp_core::proben::traps(self.v.state).contains(&t.id);
         if single {
             let near = self.own().into_iter().find(|(o, _)| Self::reaches(o, t)).map(|(_, c)| c.id.clone());
@@ -714,8 +714,13 @@ impl Menu<'_> {
 
     fn lock_edit(&self, goal: Goal, trap: bool) -> LockEdit {
         let key = if goal.art == "tuer" { pnp_core::proben::door_key(&goal.scene, goal.x, goal.y) } else { goal.token.clone() };
-        let l = pnp_core::proben::locks(self.v.state).get(&key).cloned().unwrap_or_default();
-        LockEdit { scene: goal.scene, x: goal.x, y: goal.y, token: goal.token, trap, pick: l.pick, force: l.force, damage: l.damage }
+        let known = pnp_core::proben::locks(self.v.state).get(&key).cloned();
+        // Eine neue Falle ist verborgen und lässt einen Reflexwurf zu
+        let new = !known.as_ref().is_some_and(|l| l.trap);
+        let hide = new || self.v.scene.tokens.get(&goal.token).is_some_and(|t| t.hidden);
+        let l = known.unwrap_or_default();
+        let save = if new { "reflex".into() } else { l.save };
+        LockEdit { scene: goal.scene, x: goal.x, y: goal.y, token: goal.token, trap, pick: l.pick, force: l.force, damage: l.damage, armed: !l.off, save, save_dc: l.save_dc, cond: l.cond, hide }
     }
 
     fn door(&self, ui: &mut Ui, requests: &mut Vec<Request>, out: &mut Vec<Value>) {
@@ -743,7 +748,7 @@ impl Menu<'_> {
             }
         }
         if self.v.gm {
-            let goal = Goal { art: "tuer".into(), scene: sc.id.clone(), x: x.into(), y: y.into(), token: String::new() };
+            let goal = Goal { art: "tuer".into(), scene: sc.id.clone(), x: x.into(), y: y.into(), ..Goal::default() };
             if door == "locked" {
                 self.lock_items(ui, goal, "Verschlossene Tür", requests);
             }

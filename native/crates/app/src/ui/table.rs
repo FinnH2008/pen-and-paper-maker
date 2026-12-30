@@ -918,6 +918,9 @@ impl Table {
         self.shop.hint(&ctx, shell, &self.session, area);
         let rolling = self.roll.is_some();
         self.checks.show(&ctx, shell, &self.session, area, rolling, out);
+        if self.sheet.is_open() {
+            self.checks.remind(shell, &self.session);
+        }
         let low = if self.roll_low { area.with_min_y(area.bottom() - (area.height() * 0.45).max(330.0)) } else { area };
         if self.roll.as_mut().is_some_and(|r| !r.show(&ctx, low)) {
             self.roll = None;

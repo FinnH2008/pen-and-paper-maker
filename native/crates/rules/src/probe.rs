@@ -192,7 +192,7 @@ pub(crate) fn save(state: &mut Campaign, mut list: Vec<Probe>) {
     }
 }
 
-fn save_locks(state: &mut Campaign, locks: indexmap::IndexMap<String, Lock>) {
+pub(crate) fn save_locks(state: &mut Campaign, locks: indexmap::IndexMap<String, Lock>) {
     if locks.is_empty() {
         state.extra.remove(LOCKS);
     } else {
@@ -333,6 +333,9 @@ impl Run<'_, '_, '_> {
             return Err("Diese Figur ist nicht gefragt.".into());
         }
         let old = p.results.get(cid).cloned();
+        if again && p.goal.as_ref().is_some_and(|g| g.art == "ausloesen") {
+            return Err("Die Falle ist schon zugeschnappt – da hilft kein zweiter Wurf.".into());
+        }
         match (&old, again) {
             (Some(_), false) => return Err("Du hast schon gewürfelt.".into()),
             (None, true) => return Err("Es gibt noch nichts zu wiederholen.".into()),
@@ -445,6 +448,9 @@ impl Run<'_, '_, '_> {
     /// Schloss auf, Falle entschärft oder ausgelöst, Verborgenes entdeckt.
     fn consequences(&mut self, p: &Probe, cid: &str, deg: Option<Degree>) -> R {
         let (Some(goal), Some(deg)) = (&p.goal, deg) else { return Ok(()) };
+        if goal.art == "ausloesen" {
+            return self.trap_hit(cid, &goal.damage, &goal.cond, deg.save_damage_percent());
+        }
         let scene = goal.scene.clone();
         let key = if goal.art == "tuer" { door_key(&scene, goal.x, goal.y) } else { goal.token.clone() };
         let mut locks = proben::locks(&self.state);
@@ -485,14 +491,11 @@ impl Run<'_, '_, '_> {
             }
         } else if goal.art == "falle" && deg == Degree::KritFehlschlag {
             if let Some(trap) = locks.shift_remove(&key) {
-                let formula = if trap.damage.trim().is_empty() { "2d6".to_string() } else { trap.damage };
-                let amount = self.roll(&formula, 1)?.total as i32;
-                let dealt = self.damage(cid, amount.max(1), "Falle", false)?;
                 if let Some(t) = self.state.scenes.get_mut(&scene).and_then(|s| s.tokens.get_mut(&goal.token)) {
                     t.info = "Ausgelöst.".into();
                 }
                 sound(self, "door");
-                self.sys(format!("Die Falle schnappt zu! {} nimmt {dealt} Schaden.", self.name(cid)), false);
+                self.trap_hit(cid, &trap.damage, &trap.cond, 100)?;
             }
         }
         if deg < Degree::Erfolg {
@@ -571,7 +574,7 @@ impl Run<'_, '_, '_> {
         if !self.actor.is_gm() && lock.tried.contains(&mark) {
             return Err("Das hast du hier schon versucht. Ein anderer Weg oder jemand anderes kann es schaffen.".into());
         }
-        let goal = Goal { art: art.into(), scene: scene.clone(), x, y, token: token.into() };
+        let goal = Goal { art: art.into(), scene: scene.clone(), x, y, token: token.into(), ..Goal::default() };
         if list.iter().any(|p| p.goal.as_ref() == Some(&goal) && p.pending(&cid) && p.what == skill) {
             return Err("Der Würfel wartet schon auf dich.".into());
         }
@@ -629,6 +632,30 @@ impl Run<'_, '_, '_> {
                     return Err("Diese Schadensformel geht nicht.".into());
                 }
                 l.damage = d;
+            }
+            if let Some(off) = a.get("off").and_then(Value::as_bool) {
+                l.off = off;
+            }
+            if let Some(s) = a.get("save").and_then(Value::as_str) {
+                if !s.is_empty() && !valid("rettung", s) {
+                    return Err("Diesen Rettungswurf gibt es nicht.".into());
+                }
+                l.save = s.into();
+            }
+            if let Some(n) = number(a, "saveDc") {
+                l.save_dc = n;
+            }
+            if let Some(c) = a.get("cond").and_then(Value::as_str) {
+                if !c.is_empty() && crate::fight::base_catalog().conditions.get(c).is_none() {
+                    return Err("Diesen Zustand gibt es nicht.".into());
+                }
+                l.cond = c.into();
+            }
+            // Fallen verstecken bzw. zeigen: sichtbare gelten als entdeckt und lösen nicht aus
+            if let Some(hide) = a.get("hide").and_then(Value::as_bool).filter(|_| !token.is_empty()) {
+                if let Some(t) = self.state.scenes.get_mut(scene).and_then(|s| s.tokens.get_mut(token)) {
+                    t.hidden = hide;
+                }
             }
             // neu festgelegt heißt: alle dürfen es wieder versuchen
             l.tried.clear();

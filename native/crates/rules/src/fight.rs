@@ -556,6 +556,10 @@ pub(crate) struct Run<'a, 'e, 's> {
 /// Wie `pnp_core::apply_json`, mit den Kampfaktionen.
 pub fn apply(state: &mut Campaign, action: &Value, actor: &Actor, env: &mut Env, sheets: &Sheets) -> R<Applied> {
     let kind = action.get("type").and_then(Value::as_str).unwrap_or("");
+    if kind == "token.move" {
+        // Heldenfiguren können dabei in eine Falle treten
+        return crate::trap::walk(state, action, actor, env, sheets);
+    }
     if !handles(kind) {
         // Spieler-Änderungen an Figuren werden gegen die Regeln geprüft
         return crate::guard::apply(state, action, actor, env);
@@ -1446,7 +1450,8 @@ impl Run<'_, '_, '_> {
         self.gm()?;
         let scene = text(a, "scene");
         let sc = self.state.scenes.get(scene).ok_or("Diese Szene gibt es nicht.")?;
-        let tokens: Vec<String> = sc.tokens.values().filter(|t| t.layer != "prop" && self.state.chars.contains_key(&t.char)).map(|t| t.id.clone()).collect();
+        // Händler halten sich heraus; wer sie angreifen will, nimmt sie über „In den Kampf“ dazu
+        let tokens: Vec<String> = sc.tokens.values().filter(|t| t.layer != "prop" && self.state.chars.contains_key(&t.char) && pnp_core::shop::get(&self.state, &t.char).is_none()).map(|t| t.id.clone()).collect();
         if tokens.is_empty() {
             return fail("Stell erst Figuren auf die Karte.");
         }

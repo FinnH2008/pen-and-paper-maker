@@ -100,7 +100,7 @@ impl Laden {
         if near.is_empty() {
             return;
         }
-        egui::Area::new(Id::unique("ladenknopf")).order(Order::Middle).pivot(Align2::RIGHT_BOTTOM).fixed_pos(map.right_bottom() + vec2(-10.0, -68.0)).show(ctx, |ui| {
+        egui::Area::new(Id::unique("ladenknopf")).order(Order::Middle).pivot(Align2::LEFT_BOTTOM).fixed_pos(map.left_bottom() + vec2(10.0, -68.0)).show(ctx, |ui| {
             for (id, x) in near {
                 if btn(&x.name).icon("knapsack").small().primary().show(ui, &mut shell.art).clicked() {
                     self.open(id);

@@ -19,8 +19,8 @@ macro_rules! recordings {
 /// Eingebaute Aufnahmen (KI-Stimme, siehe README).
 const RECORDINGS: &[(&str, &[u8])] = recordings!(
     "willkommen" "spiel" "wuerfel" "abend"
-    "s-karte" "s-werkzeuge" "s-reiter" "s-figur" "s-chat" "s-kampf" "s-items" "s-buecher" "s-tisch" "s-ende"
-    "l-ansichten" "l-szene" "l-karte" "l-werkzeuge" "l-vorbereiten" "l-figuren" "l-kampf" "l-chat" "l-kopf" "l-einladung" "l-ende"
+    "s-karte" "s-werkzeuge" "s-reiter" "s-figur" "s-chat" "s-proben" "s-kampf" "s-items" "s-haendler" "s-buecher" "s-tisch" "s-ende"
+    "l-ansichten" "l-szene" "l-karte" "l-werkzeuge" "l-vorbereiten" "l-figuren" "l-haendler" "l-kampf" "l-chat" "l-proben" "l-kopf" "l-einladung" "l-ende"
 );
 
 /// Endungen eigener Aufnahmen, in dieser Reihenfolge gesucht.

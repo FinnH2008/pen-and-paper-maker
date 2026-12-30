@@ -14,7 +14,7 @@ ki = ["dep:pnp-ai"]
 
 [dependencies]
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
-eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "x11", "wayland", "clipboard"] }
 egui = "0.38.1"
 flate2 = "1.2.0"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }

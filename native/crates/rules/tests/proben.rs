@@ -189,3 +189,87 @@ fn faehigkeiten_nur_die_eigenen_und_verbrauchbar() {
     let _ = run(&mut c, &p1, 0.5, json!({ "type": "char.set", "id": "a", "path": ["sheet"], "value": forged.text() }));
     assert!(Bogen::parse(&c.chars["a"].sheet).unwrap().play.talente.buffs.iter().all(|b| b.w != 99));
 }
+
+fn prop(c: &mut Campaign, id: &str, x: f64, hidden: bool) {
+    let t = Token { id: id.into(), name: id.into(), x, y: 3.5, size: 1.0, layer: "prop".into(), hidden, ..Token::default() };
+    c.scenes["s1"].tokens.insert(id.into(), t);
+}
+
+fn lp(c: &Campaign, id: &str) -> f64 {
+    c.chars[id].values["lp"]["cur"].as_f64().unwrap()
+}
+
+fn go(c: &mut Campaign, who: &Actor, x: f64) -> Result<(), String> {
+    run(c, who, 0.5, json!({ "type": "token.move", "scene": "s1", "id": "ta", "x": x, "y": 3.5 }))
+}
+
+#[test]
+fn falle_loest_beim_betreten_aus() {
+    let mut c = table();
+    hero(&mut c, "a", "p1", "schurke", 3, 1.5, 3.5);
+    let p1 = Actor::player("p1");
+    prop(&mut c, "grube", 4.5, true);
+    run(&mut c, &Actor::Gm, 0.5, json!({ "type": "probe.lock", "scene": "s1", "token": "grube", "trap": true, "damage": "5", "cond": "liegend" })).unwrap();
+    // Bewegung endet auf dem Fallenfeld, Schaden und Zustand wirken, die Falle ist danach weg
+    go(&mut c, &p1, 8.5).unwrap();
+    let t = &c.scenes["s1"].tokens["ta"];
+    assert_eq!((t.x, t.y, lp(&c, "a")), (4.5, 3.5, 25.0));
+    assert!(!c.scenes["s1"].tokens["grube"].hidden && pnp_core::proben::locks(&c).is_empty());
+    assert!(fight::conditions(&c.chars["a"]).contains_key("liegend"));
+    go(&mut c, &p1, 8.5).unwrap();
+    assert_eq!((c.scenes["s1"].tokens["ta"].x, lp(&c, "a")), (8.5, 25.0));
+}
+
+#[test]
+fn entdeckte_und_abgeschaltete_fallen_loesen_nicht_aus() {
+    let mut c = table();
+    hero(&mut c, "a", "p1", "schurke", 3, 1.5, 3.5);
+    prop(&mut c, "sichtbar", 3.5, false);
+    prop(&mut c, "aus", 5.5, true);
+    for (id, off) in [("sichtbar", false), ("aus", true)] {
+        run(&mut c, &Actor::Gm, 0.5, json!({ "type": "probe.lock", "scene": "s1", "token": id, "trap": true, "off": off })).unwrap();
+    }
+    go(&mut c, &Actor::player("p1"), 8.5).unwrap();
+    assert_eq!((c.scenes["s1"].tokens["ta"].x, lp(&c, "a")), (8.5, 30.0));
+    assert!(c.log.values().any(|e| e.text.contains("behutsam über „sichtbar“")));
+    assert!(!c.log.values().any(|e| e.text.contains("über „aus“")));
+}
+
+#[test]
+fn rettungswurf_gegen_die_falle() {
+    let mut c = table();
+    hero(&mut c, "a", "p1", "schurke", 3, 1.5, 3.5);
+    let p1 = Actor::player("p1");
+    prop(&mut c, "pfeil", 3.5, true);
+    run(&mut c, &Actor::Gm, 0.5, json!({ "type": "probe.lock", "scene": "s1", "token": "pfeil", "trap": true, "damage": "8", "save": "reflex", "saveDc": 60, "cond": "vergiftet" })).unwrap();
+    assert!(run(&mut c, &Actor::Gm, 0.5, json!({ "type": "probe.lock", "scene": "s1", "token": "pfeil", "cond": "unsinn" })).is_err());
+    go(&mut c, &p1, 6.5).unwrap();
+    assert_eq!(lp(&c, "a"), 30.0);
+    // erst würfeln, dann weiter; abbrechen darf der Spieler nicht, der Zielwert bleibt geheim
+    assert!(go(&mut c, &p1, 6.5).unwrap_err().contains("Rettungswurf"));
+    let id = pnp_core::proben::list(&c)[0].id.clone();
+    assert!(run(&mut c, &p1, 0.5, json!({ "type": "probe.cancel", "id": id })).is_err());
+    let seen = pnp_core::proben::list(&pnp_core::view_for(&c, "p1"));
+    assert!(seen[0].dc.is_none() && seen[0].goal.is_none());
+    // natürliche 11 gegen SG 60: kritischer Fehlschlag, doppelter Schaden
+    run(&mut c, &p1, 0.5, json!({ "type": "probe.roll", "id": id, "char": "a" })).unwrap();
+    assert_eq!(lp(&c, "a"), 14.0);
+    assert!(fight::conditions(&c.chars["a"]).contains_key("vergiftet"));
+    go(&mut c, &p1, 6.5).unwrap();
+}
+
+#[test]
+fn falle_ohne_heldenfigur_und_unerlaubte_wege() {
+    let mut c = table();
+    hero(&mut c, "a", "p1", "schurke", 3, 1.5, 3.5);
+    prop(&mut c, "grube", 4.5, true);
+    run(&mut c, &Actor::Gm, 0.5, json!({ "type": "probe.lock", "scene": "s1", "token": "grube", "trap": true })).unwrap();
+    // wer nicht laufen darf, löst auch nichts aus
+    c.settings.locked = true;
+    assert!(go(&mut c, &Actor::player("p1"), 8.5).is_err());
+    assert!(go(&mut c, &Actor::player("p2"), 8.5).is_err());
+    assert_eq!((lp(&c, "a"), pnp_core::proben::locks(&c).len()), (30.0, 1));
+    c.chars.get_mut("a").unwrap().kind = "npc".into();
+    go(&mut c, &Actor::Gm, 8.5).unwrap();
+    assert_eq!(c.scenes["s1"].tokens["ta"].x, 8.5);
+}

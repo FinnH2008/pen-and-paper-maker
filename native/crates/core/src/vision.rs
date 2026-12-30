@@ -101,6 +101,18 @@ pub fn reveal(scene: &Scene, state: &Campaign) -> Vec<String> {
     rows.into_iter().map(|r| String::from_utf8_lossy(&r).into_owned()).collect()
 }
 
+/// Die Zellen, die man auf gerader Linie von `from` nach `to` der Reihe nach betritt (samt Startzelle).
+pub fn path_cells(from: (f64, f64), to: (f64, f64)) -> Vec<(i64, i64)> {
+    let out = std::cell::RefCell::new(Vec::new());
+    if [from.0, from.1, to.0, to.1].iter().all(|v| v.is_finite()) {
+        line(from.0, from.1, to.0, to.1, &|x, y| {
+            out.borrow_mut().push((x, y));
+            true
+        }, &|_, _| true);
+    }
+    out.into_inner()
+}
+
 /// Kommt man in gerader Linie von `from` nach `to`? Die versperrte Startzelle darf man verlassen.
 pub fn can_walk(scene: &Scene, from: (f64, f64), to: (f64, f64)) -> bool {
     let ((x0, y0), (x1, y1)) = (from, to);

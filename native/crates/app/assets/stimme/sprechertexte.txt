@@ -34,11 +34,17 @@ Unter Figuren wählst du deinen Helden, oder du erschaffst einen neuen auf der a
 == s-chat | spieler | tab-chat | Reden und Würfeln
 Hier sprichst du mit der Runde und hier rollen die Würfel. Ein Klick auf einen Würfel genügt. Mit Vorteil würfelst du zweimal und behältst das Bessere, mit Nachteil das Schlechtere. Alle sehen, was fällt.
 
+== s-proben | spieler | karte | Proben
+Verlangt die Spielleitung eine Probe, so erscheint sie groß vor deinen Augen. Ein Klick genügt, und schon rollt dein Würfel. Was dein Held kann, zähle ich selbst hinzu. Auch an Schlössern und Fallen darfst du dich versuchen, mit einem Klick der rechten Maustaste. Doch gib acht, wohin du trittst.
+
 == s-kampf | spieler | tab-kampf | Wenn Klingen klirren
 Kommt es zum Kampf, so seid ihr der Reihe nach am Zug. In deinem Zug hast du drei Aktionen und dazu eine Reaktion. Wähle einen Angriff oder einen Zauber, dann das Ziel auf der Karte. Oder versuche etwas ganz Verrücktes. Die Zahlen rechnet der Tisch für dich.
 
 == s-items | spieler | tab-items | Dein Gepäck
 Hier liegt, was du bei dir trägst. Doch kein Rucksack ist bodenlos. Gib den Gefährten, was du nicht brauchst, und prüfe, was ein Fund taugt, bevor du ihn nutzt.
+
+== s-haendler | spieler | karte | Beim Händler
+In vielen Dörfern wartet ein Händler. Tritt an ihn heran, klicke ihn mit der rechten Maustaste an und wähle Handeln. Du kaufst und verkaufst für Silber. Einmal darfst du auch um den Preis feilschen. Doch sei gewarnt: Wer es schlecht anstellt, zahlt am Ende mehr.
 
 == s-buecher | spieler | tab-notizen | Gedächtnis und Schriften
 In den Notizen schreibst du auf, was nur dich angeht. Niemand sonst liest sie. Unter Handouts, Logbuch und Regeln findest du Briefe, gemeinsame Aufgaben und Nachschlagewerk.
@@ -68,11 +74,17 @@ In der Vorbereitung schreibst du die Geschichte, legst Karten an und füllst Tru
 == l-figuren | leitung | tab-figuren | Volk und Ungeheuer
 Unter Figuren erschaffst du Helden, Händler und Bewohner. Gib ihnen Stimme und Gedächtnis, und sie sprechen selbst mit deinen Spielern. Monster stellst du im Reiter Kampf auf die Karte.
 
+== l-haendler | leitung | karte | Händler
+Ein neues Dorf bringt meist schon einen Händler mit. Selbst stellst du einen mit einem Rechtsklick auf ein leeres Feld hin. In seinem Laden bestimmst du Waren, Preise und Kasse, und wer hineinschauen darf.
+
 == l-kampf | leitung | tab-kampf | Der Kampf
 Ein Klick beginnt den Kampf, und alle würfeln, wer zuerst handelt. Du führst den nächsten Zug herbei, stellst Gegner hin und darfst jedes Ergebnis korrigieren. Irrtümer nimmst du zurück.
 
 == l-chat | leitung | tab-chat | Das Schicksal lenken
 Hier würfelst du offen oder verdeckt, und sprichst als Spielleitung oder durch eine Figur. Verlange von deinen Spielern eine Probe, wann immer das Schicksal es will. Den Zielwert behältst du für dich.
+
+== l-proben | leitung | proben | Proben und Fallen
+Links unten auf der Karte verlangst du eine Probe. Wähle, wer würfelt, worauf und wie schwer. Den Zielwert darfst du für dich behalten. Mit einem Rechtsklick sicherst du Türen und Truhen oder legst Fallen. Eine verborgene Falle schnappt zu, sobald ein Held darauf tritt.
 
 == l-kopf | leitung | kopf | Klang und Blick
 Oben rechts öffnest du das Soundboard mit Musik und Geräuschen. Das Auge zeigt dir, was deine Spieler sehen. Im Zahnrad bestimmst du die Regeln dieses Tisches und schaltest meine Hinweise ab.

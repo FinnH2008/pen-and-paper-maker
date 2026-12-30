@@ -18,10 +18,12 @@ const fn tip(id: &'static str, icon: &'static str, title: &'static str, player: 
     Tip { id, icon, title, player, leader }
 }
 
-pub const TIPS: [Tip; 13] = [
+pub const TIPS: [Tip; 15] = [
     tip("probe", "rolling-dices", "Eine Probe", "Die Spielleitung verlangt einen Wurf. Würfle, sobald du gefragt wirst; dein Bonus wird von selbst dazugezählt.", "Die Probe läuft. Die Ergebnisse kommen nacheinander herein; einen geheimen Zielwert sehen die Spieler nicht."),
     tip("kampf", "crossed-swords", "Der erste Kampf", "Ihr handelt der Reihe nach. In deinem Zug hast du drei Aktionen: ziehen, angreifen, zaubern. Alles dazu steht im Reiter „Kampf“.", "Die Reihenfolge steht im Reiter „Kampf“. „Nächster Zug“ gibt weiter, „Rückgängig“ nimmt einen Irrtum zurück."),
     tip("kiste", "knapsack", "Eine Kiste", "Hier liegt etwas. Stell dich daneben und öffne die Kiste mit einem Rechtsklick.", "Rechtsklick auf die Kiste: Inhalt füllen, öffnen oder wieder zu einem gewöhnlichen Gegenstand machen."),
+    tip("haendler", "old-wagon", "Ein Händler", "Stell dich neben ihn und wähle per Rechtsklick „Handeln“. Feilschen geht einmal je Laden.", "Rechtsklick auf den Händler öffnet den Laden: Waren, Preise, Kasse und Zutritt bestimmst du."),
+    tip("falle", "hazard-sign", "Eine Falle", "Steig behutsam: Entschärfen kannst du sie per Rechtsklick, wenn du daneben stehst.", "Verborgene Fallen schnappen zu, wenn ein Held darauf tritt. Entdeckte nicht. Per Rechtsklick stellst du das je Falle ein."),
     tip("handout", "scroll-unfurled", "Ein Schriftstück", "Die Spielleitung hat dir etwas gegeben. Du findest es jederzeit unter „Handouts“ wieder.", "Aufgedeckte Handouts bleiben bei den Spielern. Du bestimmst je Person, wer was sieht."),
     tip("welt", "globe", "Die Weltansicht", "Hier siehst du die Orte, die ihr kennt. Zurück geht es mit demselben Knopf.", "Jede Kachel ist ein Ort. Zieh sie zurecht und verbinde sie mit Wegen; Spieler sehen nur, was du freigibst."),
     tip("vorbereiten", "open-book", "Die Werkstatt", "", "Hier bereitest du vor. Die Spieler merken davon nichts, solange du einen Ort nicht „Für alle zeigen“ lässt."),

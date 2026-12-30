@@ -37,6 +37,24 @@ pub struct LockEdit {
     pub pick: i32,
     pub force: i32,
     pub damage: String,
+    /// nur Fallen: scharf beim Betreten, Rettungswurf, Zustand, Gegenstand verbergen
+    pub armed: bool,
+    pub save: String,
+    pub save_dc: i32,
+    pub cond: String,
+    pub hide: bool,
+}
+
+const SAVES: [(&str, &str); 4] = [("", "Keiner"), ("reflex", "Reflex"), ("zaeh", "Zähigkeit"), ("wille", "Wille")];
+const TRAP_CONDS: [(&str, &str); 9] = [("", "Keiner"), ("liegend", "Liegend"), ("gepackt", "Gepackt"), ("gefesselt", "Gefesselt"), ("blutend", "Blutend"), ("brennend", "Brennend"), ("vergiftet", "Vergiftet"), ("benommen", "Benommen"), ("geblendet", "Geblendet")];
+
+fn choice(ui: &mut Ui, id: &str, value: &mut String, options: &[(&str, &str)]) {
+    let shown = options.iter().find(|o| o.0 == value).map_or(value.as_str(), |o| o.1).to_string();
+    egui::ComboBox::from_id_salt(id).selected_text(shown).show_ui(ui, |ui| {
+        for &(key, label) in options {
+            ui.selectable_value(value, key.to_string(), label);
+        }
+    });
 }
 
 struct Form {
@@ -61,6 +79,8 @@ pub struct Proben {
     folded: bool,
     /// was beim Betreten schon entschieden war, poppt nicht mehr auf
     started: bool,
+    /// Proben, an die schon erinnert wurde
+    reminded: HashSet<String>,
 }
 
 pub fn degree_of(o: &Outcome) -> Option<Degree> {
@@ -119,6 +139,15 @@ impl Proben {
         self.form.is_some() || self.lock.is_some()
     }
 
+    /// Der Bogen verdeckt die Aufforderung zum Würfeln: einmal Bescheid sagen.
+    pub fn remind(&mut self, shell: &mut Shell, session: &Session) {
+        for p in proben::list(&session.state) {
+            if p.chars.iter().any(|c| p.pending(c) && mine(session, c)) && self.reminded.insert(p.id.clone()) {
+                shell.toasts.info(format!("Eine Probe wartet: {}. Schließ den Bogen zum Würfeln.", p.reason));
+            }
+        }
+    }
+
     pub fn show(&mut self, ctx: &Context, shell: &mut Shell, session: &Session, map: Rect, rolling: bool, out: &mut Vec<Value>) {
         let list = proben::list(&session.state);
         if !self.started && session.ready {
@@ -132,7 +161,9 @@ impl Proben {
         if map.width() >= 50.0 {
             if session.is_gm() {
                 area(ctx, "probe_verlangen", Align2::LEFT_BOTTOM, map.left_bottom() + vec2(10.0, -68.0), |ui| {
-                    if btn("Probe verlangen").icon("dice-twenty-faces-twenty").small().show(ui, &mut shell.art).clicked() {
+                    let ask = btn("Probe verlangen").icon("dice-twenty-faces-twenty").small().show(ui, &mut shell.art);
+                    super::fuehrung::mark(ui.ctx(), "proben", ask.rect);
+                    if ask.clicked() {
                         self.open(Ask::default());
                     }
                 });
@@ -250,7 +281,8 @@ impl Proben {
                     }
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        let again = degree.is_some_and(|d| d < Degree::Erfolg) && !p.blind;
+                        // ein Wurf gegen eine zugeschnappte Falle lässt sich nicht wiederholen
+                        let again = degree.is_some_and(|d| d < Degree::Erfolg) && !p.blind && !(p.kind == "rettung" && p.tag == "falle");
                         let retry = again.then(|| probe::check(&session.state, &cid, &crate::fight::sheet_of, &p.kind, &p.what, &p.tag)).flatten().and_then(|c| c.mods.into_iter().find(|m| m.art == "neu" && m.left != Some(0)));
                         if let Some(m) = retry {
                             if btn("Wiederholen").small().tip(&m.name).show(ui, &mut shell.art).clicked() {
@@ -502,17 +534,37 @@ impl Proben {
                     ui.label("Aufbrechen (Athletik)");
                     ui.add(egui::DragValue::new(&mut l.force).range(0..=60).prefix("SG "));
                     ui.end_row();
+                } else {
+                    ui.label("Rettungswurf beim Auslösen");
+                    choice(ui, "falle_rettung", &mut l.save, &SAVES);
+                    ui.end_row();
+                    if !l.save.is_empty() {
+                        ui.label("Zielwert des Rettungswurfs");
+                        ui.add(egui::DragValue::new(&mut l.save_dc).range(0..=60).prefix("SG "));
+                        ui.end_row();
+                    }
+                    ui.label("Zustand");
+                    choice(ui, "falle_zustand", &mut l.cond, &TRAP_CONDS);
+                    ui.end_row();
                 }
             });
             if l.trap {
-                design::hint(ui, "Schaden bei einem kritischen Fehlschlag:");
+                design::hint(ui, "Schaden (leer = 2d6, 0 = keiner):");
                 design::field(ui, design::input(&mut l.damage, "2d6"));
+                ui.add_space(6.0);
+                ui.checkbox(&mut l.armed, "Löst aus, wenn ein Held darauf tritt");
+                ui.checkbox(&mut l.hide, "Vor den Spielern verbergen");
+                design::hint(ui, "Sichtbare Fallen gelten als entdeckt: Die Helden steigen darüber.");
             }
             ui.add_space(10.0);
             let mut msg = json!({ "type": "probe.lock", "scene": l.scene, "x": l.x, "y": l.y, "token": l.token });
             ui.horizontal(|ui| {
                 if btn("Festlegen").primary().show(ui, &mut shell.art).clicked() {
                     (msg["pick"], msg["force"], msg["trap"], msg["damage"]) = (l.pick.into(), l.force.into(), l.trap.into(), l.damage.clone().into());
+                    if l.trap {
+                        (msg["off"], msg["save"], msg["saveDc"]) = ((!l.armed).into(), l.save.clone().into(), l.save_dc.into());
+                        (msg["cond"], msg["hide"]) = (l.cond.clone().into(), l.hide.into());
+                    }
                     out.push(msg.clone());
                     done = true;
                 }

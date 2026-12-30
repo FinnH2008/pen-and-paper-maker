@@ -142,13 +142,25 @@ pub fn merchants_for(map_kind: &str, seed: u64) -> Vec<&'static str> {
     out
 }
 
-/// Grundpreis eines Stücks in Silber: der eigene Preis, der aus dem Pool oder nach Seltenheit.
+/// Preis aus dem Regelwerk (Startausrüstung trägt keine eigenen Werte).
+fn listed(name: &str) -> Option<u32> {
+    let cat = crate::fight::base_catalog();
+    let weapon = cat.weapons.values().find(|x| x.name == name).map(|x| x.price);
+    let armor = || cat.armors.values().find(|x| x.name == name).map(|x| x.price);
+    let gear = || cat.gear.values().find(|x| x.name == name).map(|x| x.price);
+    weapon.or_else(armor).or_else(gear).filter(|p| *p > 0)
+}
+
+/// Grundpreis eines Stücks in Silber: der eigene Preis, der aus Pool oder Regelwerk oder nach Seltenheit.
 pub fn base_price(item: &Item) -> u32 {
     if let Some(p) = item.props.as_ref().filter(|p| p.price > 0) {
         return p.price.min(1_000_000);
     }
     if let Some(e) = pool::entries().iter().find(|e| e.name == item.name && e.price > 0) {
         return e.price;
+    }
+    if let Some(price) = listed(&item.name) {
+        return price;
     }
     match item.props.as_ref().map_or("", |p| p.rarity.as_str()) {
         "ungewoehnlich" => 40,
@@ -425,6 +437,9 @@ impl Run<'_, '_, '_> {
             ch.desc = or(desc, k.desc);
             ch.shared = true;
             ch.ai = Some(ai);
+            if let Some(f) = crate::fight::health_field(&self.state) {
+                ch.values.insert(f.id.clone(), serde_json::json!({ "cur": 16, "max": 16 }));
+            }
             let token = Token { name: ch.name.clone(), art: ch.art.clone(), color: ch.color.clone(), char: ch.id.clone(), x, y, ..Token::new() };
             let id = ch.id.clone();
             self.state.chars.insert(id.clone(), ch);

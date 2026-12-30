@@ -157,7 +157,8 @@ pub struct MapView {
     drag: Option<Drag>,
     hover: Option<Vec2>,
     /// gezogene, noch nicht bestätigte Positionen
-    pending: HashMap<String, (f64, f64, Instant)>,
+    /// gezogene Figuren bis zur Antwort: Ziel, Zeit, alter Platz
+    pending: HashMap<String, (f64, f64, Instant, (f64, f64))>,
     preview: Option<(BTreeSet<usize>, Option<char>, bool, Instant)>,
     measure: Option<(Vec2, Vec2)>,
     pings: Vec<Ping>,
@@ -313,7 +314,8 @@ impl MapView {
             self.overview = Some(ctx.load_texture("übersicht", layers::overview(&self.rows, sc.w, sc.h), egui::TextureOptions::NEAREST));
         }
         self.selection.retain(|id| sc.tokens.contains_key(id));
-        self.pending.retain(|id, p| sc.tokens.get(id).is_some_and(|t| (t.x - p.0).abs() + (t.y - p.1).abs() > 0.01) && p.2.elapsed().as_millis() < 1200);
+        // sobald sich die Figur bewegt hat (auch kürzer, etwa in eine Falle), gilt wieder ihr echter Platz
+        self.pending.retain(|id, p| sc.tokens.get(id).is_some_and(|t| (t.x - p.3.0).abs() + (t.y - p.3.1).abs() < 0.01) && p.2.elapsed().as_millis() < 1200);
     }
 
     pub fn visible(&self, v: &View, t: &Token) -> bool {
@@ -702,7 +704,7 @@ impl MapView {
                         continue;
                     }
                     moves.insert(id.clone(), json!([q.0, q.1]));
-                    self.pending.insert(id.clone(), (q.0, q.1, Instant::now()));
+                    self.pending.insert(id.clone(), (q.0, q.1, Instant::now(), (*x, *y)));
                 }
                 if moves.len() == 1 && (items.len() == 1 || !v.gm) {
                     if let Some((id, p)) = moves.iter().next() {
