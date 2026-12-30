@@ -13,6 +13,7 @@ mod laden;
 mod npc;
 mod gespraech;
 mod taten;
+mod vorhaben;
 mod erzaehlt;
 mod schatz;
 mod zeichnen;

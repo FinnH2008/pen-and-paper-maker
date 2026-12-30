@@ -542,7 +542,7 @@ pub fn is_own_monster(state: &Campaign, id: &str) -> bool {
 
 /// Gehört die Aktion hierher (statt nur zu pnp-core)?
 pub fn handles(kind: &str) -> bool {
-    ["fight.", "probe.", "talent.", "shop."].iter().any(|p| kind.starts_with(p)) || matches!(kind, "combat.start" | "combat.next" | "combat.prev" | "combat.add" | "combat.end" | "turn.end" | "init.roll")
+    ["fight.", "probe.", "talent.", "shop.", "wish."].iter().any(|p| kind.starts_with(p)) || matches!(kind, "combat.start" | "combat.next" | "combat.prev" | "combat.add" | "combat.end" | "turn.end" | "init.roll")
 }
 
 pub(crate) struct Run<'a, 'e, 's> {
@@ -587,6 +587,8 @@ fn run_action(state: &mut Campaign, action: &Value, actor: &Actor, env: &mut Env
         run.probe(kind, action)?;
     } else if kind.starts_with("shop.") {
         run.shop(kind, action)?;
+    } else if kind.starts_with("wish.") {
+        run.wish(kind, action)?;
     } else if kind == "talent.use" {
         run.talent(action)?;
     } else {

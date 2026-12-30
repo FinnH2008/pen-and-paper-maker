@@ -16,7 +16,7 @@ pub const TRAPS: &str = "fallen";
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Goal {
-    /// "tuer" | "kiste" | "falle" | "entdecken" | "ausloesen" (Rettungswurf gegen eine Falle)
+    /// "tuer" | "kiste" | "falle" | "entdecken" | "ausloesen" (Rettungswurf gegen eine Falle) | "vorhaben" (`token`)
     pub art: String,
     pub scene: String,
     pub x: i64,
@@ -77,6 +77,9 @@ pub struct Probe {
     /// Wurf des Gegners (einmal je Probe)
     pub vs_total: Option<i32>,
     pub goal: Option<Goal>,
+    /// die Folgen sind nicht zurückzunehmen: kein zweiter Wurf
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub once: bool,
     /// wer sie begonnen hat ("gm" oder Spieler-id)
     pub by: String,
 }

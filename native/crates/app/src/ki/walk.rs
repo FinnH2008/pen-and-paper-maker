@@ -109,8 +109,13 @@ pub fn away(scene: &Scene, mover: &Token, threats: &[Cell], max: usize) -> Vec<C
 
 /// Der nächste Platz, den keiner der Helden sieht
 pub fn hide(state: &Campaign, scene: &Scene, mover: &Token) -> Option<Vec<Cell>> {
+    hide_from(scene, mover, scene.tokens.values().filter(|t| state.chars.get(&t.char).is_some_and(|c| c.kind == "pc")))
+}
+
+/// Der nächste Platz, den keiner aus `watchers` sieht
+pub fn hide_from<'a>(scene: &Scene, mover: &Token, watchers: impl Iterator<Item = &'a Token>) -> Option<Vec<Cell>> {
     let mut seen = HashSet::new();
-    for t in scene.tokens.values().filter(|t| state.chars.get(&t.char).is_some_and(|c| c.kind == "pc")) {
+    for t in watchers {
         seen.extend(visible_cells(scene, t.x, t.y, SIGHT));
     }
     let reach = Reach::new(scene, mover, 14);

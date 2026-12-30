@@ -25,6 +25,7 @@ pub use talent_run::reach;
 pub mod trade;
 mod trap;
 pub mod usable;
+mod wish;
 
 pub use bogen::Bogen;
 pub use approval::{assess, weaken, Assessment, Content, Proposal, Status, Verdict};

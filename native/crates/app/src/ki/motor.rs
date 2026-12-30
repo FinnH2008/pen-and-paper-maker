@@ -1,7 +1,7 @@
 //! Die KI auf zwei eigenen Fäden: einer schreibt (Sprachmodell), einer hört und spricht. Die Oberfläche
 //! wartet nie; Ergebnisse kommen über [`Motor::poll`].
 use super::draft::{ChestD, ChoiceD, MonsterD, NodeD, Thing};
-use super::{Adventure, Fit, Info, Job, NpcSeed, Out, Progress, ReplyJob, Row, SceneDraft, Sound};
+use super::{Adventure, Fit, Info, Job, NpcSeed, Out, Progress, ReplyJob, Row, SceneDraft, Sound, WishJob};
 use pnp_ai::prompts::{self, AdventureRequest, DeedMenu, NpcDraft, NpcMemory, NpcProfile, PublicContext, PublicScene, Said, VoiceChoice};
 use pnp_ai::{Ai, DownloadState, Fits, Message, Request};
 use pnp_core::persona;
@@ -14,6 +14,8 @@ use std::sync::Arc;
 /// Kennungen und Namen der Stimmen
 pub const VOICES: fn() -> Vec<(String, String)> = || pnp_ai::voices().into_iter().map(|v| (v.id, v.name)).collect();
 
+/// Stimme des Erzählers bei freien Vorhaben
+const NARRATOR: &str = "m3-tief@0.95";
 const REPLY_TOKENS: u32 = 220;
 const REPLY_TEMPERATURE: f32 = 0.7;
 /// So heißt der zuletzt geladene Stand im Modellordner; er wird beim nächsten Mal wieder geladen.
@@ -97,7 +99,7 @@ impl Motor {
         }
         let Some(live) = self.live() else { return };
         let tx = match job {
-            Job::Transcribe { .. } | Job::Speak { .. } => &live.speaker,
+            Job::Transcribe { .. } | Job::Speak { .. } | Job::Tell { .. } => &live.speaker,
             _ => &live.writer,
         };
         let _ = tx.send(job);
@@ -276,9 +278,16 @@ impl Hand {
             }
             Job::Npc { wish, context, others, taken } => self.line.send(Out::Npc(self.create(&wish, &context, &others, &choices(&taken)))),
             Job::Chronicle { lines, previous } => self.line.send(Out::Chronicle(self.chronicle(&lines, &previous))),
-            Job::Transcribe { pid, npc, private, samples } => {
+            Job::Transcribe { pid, npc, private, samples, act } => {
                 let text = self.ai.transcribe(&samples, "de");
-                self.line.send(Out::Transcript { pid, npc, private, text });
+                self.line.send(Out::Transcript { pid, npc, private, act, text });
+            }
+            Job::Wish(job) => self.wish(*job),
+            // ohne Sprachausgabe bleibt es beim Text
+            Job::Tell { text } => {
+                if let Ok(audio) = self.speak(&text, NARRATOR) {
+                    self.line.send(Out::Told(audio));
+                }
             }
             Job::Speak { text, voice, fx } => {
                 let audio = self.speak(&text, &voice);
@@ -354,6 +363,22 @@ impl Hand {
                 }
             }
         }
+    }
+
+    fn wish(&self, job: WishJob) {
+        let ask = prompts::WishAsk { checks: job.checks, effects: job.effects, scene: job.scene, hero: job.hero, text: job.text };
+        let messages = prompts::wish_messages(&ask);
+        let mut raw = None;
+        // Kommt nichts Lesbares, noch ein Versuch mit mehr Zufall
+        for temperature in [0.3, 0.7] {
+            let Ok(answer) = self.ai.generate("vorhaben", Request { messages: messages.clone(), max_tokens: 220, temperature }, |_| {}) else { break };
+            raw = prompts::parse_wish(&answer);
+            if raw.is_some() {
+                break;
+            }
+        }
+        let raw = raw.map(|r| super::wish::Raw { check: r.check, difficulty: r.difficulty, success: r.success, failure: r.failure, ok_text: r.ok_text, fail_text: r.fail_text });
+        self.line.send(Out::Wish { id: job.id, raw });
     }
 
     /// Zweiter, kurzer Durchgang: Was die Figur nach diesem Wortwechsel tut. Er baut auf dem gelesenen Gespräch auf.

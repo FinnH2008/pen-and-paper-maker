@@ -169,3 +169,83 @@ fn show(d: &SceneDraft) {
     println!("  Gegner: {:?}\n  Kisten: {:?}", d.beasts.iter().map(draft::beast_text).collect::<Vec<_>>(), d.chests.iter().map(|c| &c.items).collect::<Vec<_>>());
     println!("  Figuren: {:?}, Händler: {}, Fallen: {}, Objekte: {}", d.npcs.iter().map(|n| (&n.name, &n.voice)).collect::<Vec<_>>(), d.market, d.traps.len(), d.objects.len());
 }
+
+/// Freie Vorhaben mit dem empfohlenen Modell: was schlägt es vor? (nur Ausgabe zum Ansehen)
+/// `PNP_KI_MODELLE=/tmp/m cargo test --release -p pnp-app echte_vorhaben -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn echte_vorhaben() {
+    let ai = pnp_ai::Ai::new(PathBuf::from(std::env::var("PNP_KI_MODELLE").expect("PNP_KI_MODELLE"))).unwrap();
+    let model = std::env::var("PNP_KI_MODELL").unwrap_or_else(|_| "gemma4-e4b".into());
+    ai.load_with(&model, Some(8192)).unwrap();
+
+    let (c, hero) = wirtshaus();
+    let said = [
+        "Ich trete die Tür ein",
+        "Ich klettere auf das Dach",
+        "Ich versuche die Wache abzulenken",
+        "Ich knacke heimlich die Truhe",
+        "Ich überrede Jost, mich vorbeizulassen",
+        "Ich wärme mir die Hände am Feuer",
+        "Ich werfe dem Wolf mein Brot hin",
+        "Ich springe auf den Tisch und fange an zu singen",
+        "Ich stoße den Wächter ins Regenfass",
+        "Ich klaue Jost unauffällig den Schlüssel",
+        "Ich lausche an der Tür",
+    ];
+    for (n, text) in said.iter().enumerate() {
+        if std::env::var("PNP_KI_NUR").is_ok_and(|v| !v.split(',').any(|x| x == n.to_string())) {
+            continue;
+        }
+        let w = pnp_core::wish::Wish { id: "w".into(), char: hero.clone(), text: (*text).into(), scene: c.scene.clone(), ..Default::default() };
+        let plan = wish::guess(&c, &w);
+        let card = desk::Card { wish: w.clone(), plan: plan.clone(), thinking: false, ai: false, edited: false, offered: None };
+        let job = desk::job(&c, &card);
+        let ask = pnp_ai::prompts::WishAsk { checks: job.checks, effects: job.effects, scene: job.scene, hero: job.hero, text: job.text };
+        let messages = pnp_ai::prompts::wish_messages(&ask);
+        if n == 0 {
+            println!("--- Anfrage ---\n{}", messages.last().unwrap().content);
+        }
+        let start = Instant::now();
+        let answer = ai.generate("vorhaben", pnp_ai::Request { messages, max_tokens: 220, temperature: 0.3 }, |_| {}).unwrap();
+        println!("\n### {n} {text} ({:.1} s)\n{answer}", start.elapsed().as_secs_f32());
+        let Some(r) = pnp_ai::prompts::parse_wish(&answer) else {
+            println!("=> unlesbar");
+            continue;
+        };
+        let raw = wish::Raw { check: r.check, difficulty: r.difficulty, success: r.success, failure: r.failure, ok_text: r.ok_text, fail_text: r.fail_text };
+        let result = wish::from_model(&c, &w, &plan, &raw);
+        let labels = |list: &[wish::Effect]| list.iter().map(|e| wish::label(&c, &w, &result.aim, e)).collect::<Vec<_>>().join(" · ");
+        let check = result.check.as_ref().map_or("keine".to_string(), |x| format!("{} {}", x.what, x.dc));
+        println!("=> Ziel: {} | Probe: {check}\n   Erfolg: {}\n   Fehlschlag: {}", wish::aim_label(&c, &w, &result.aim), labels(&result.success), labels(&result.failure));
+    }
+}
+
+/// Kleine Szene für die Vorhaben: Held, Wache vor einer verschlossenen Tür, Wolf, Truhe
+fn wirtshaus() -> (pnp_core::Campaign, String) {
+    let mut c = pnp_core::data::demo_campaign();
+    let sid = c.scene.clone();
+    let hero = c.chars.values().find(|x| x.kind == "pc").unwrap().id.clone();
+    for (id, name, kind, desc) in [("jost", "Jost", "npc", "mürrischer Torwächter, liebt Bier"), ("wolf", "Grauwolf", "monster", "ausgehungert")] {
+        let mut ch = pnp_core::Char::new();
+        (ch.id, ch.name, ch.kind, ch.desc, ch.shared) = (id.into(), name.into(), kind.into(), desc.into(), true);
+        ch.ai = (kind == "npc").then(|| pnp_core::Ai { on: true, ..Default::default() });
+        c.chars.insert(id.into(), ch);
+    }
+    let sc = &mut c.scenes[&sid];
+    sc.name = "Hof der Schenke".into();
+    sc.extra.insert("about".into(), "Ein enger Hof bei Nacht: Regenfass, niedriges Schuppendach, eine Kellertür, ein Lagerfeuer.".into());
+    sc.tokens.clear();
+    let mut rows = vec!["f".repeat(sc.w); sc.h];
+    for (y, row) in rows.iter_mut().enumerate().take(6) {
+        row.replace_range(5..6, if y == 2 { "Q" } else { "W" });
+    }
+    sc.rows = rows;
+    sc.fog.mode = "off".into();
+    for (id, cid, layer, name, x, y) in [("th", hero.as_str(), "token", "Held", 3, 3), ("tj", "jost", "token", "Jost", 4, 2), ("tw", "wolf", "token", "Grauwolf", 2, 8), ("tk", "", "prop", "Truhe", 2, 2)] {
+        let t = pnp_core::Token { id: id.into(), char: cid.into(), layer: layer.into(), name: name.into(), x: x as f64 + 0.5, y: y as f64 + 0.5, ..pnp_core::Token::new() };
+        sc.tokens.insert(id.into(), t);
+    }
+    sc.tokens["tk"].loot = Some(pnp_core::state::Loot { state: "locked".into(), ..Default::default() });
+    (c, hero)
+}

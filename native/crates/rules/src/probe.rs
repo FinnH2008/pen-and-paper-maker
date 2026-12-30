@@ -58,6 +58,13 @@ pub fn level_dc(level: u8) -> i32 {
     14 + l + l / 3
 }
 
+/// (Kennung, Name) aller Fertigkeiten, nach Name geordnet.
+pub fn skills() -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = crate::fight::base_catalog().skills.values().map(|s| (s.id.clone(), s.name.clone())).collect();
+    out.sort_by(|a, b| a.1.cmp(&b.1));
+    out
+}
+
 /// Name dessen, worauf gewürfelt wird.
 pub fn check_name(kind: &str, what: &str) -> String {
     match kind {
@@ -278,7 +285,7 @@ impl Run<'_, '_, '_> {
         Ok(())
     }
 
-    fn ask(&mut self, a: &Value) -> R<Probe> {
+    pub(crate) fn ask(&mut self, a: &Value) -> R<Probe> {
         let (kind, what) = (text(a, "kind"), text(a, "what"));
         if !valid(kind, what) {
             return Err("So eine Probe gibt es nicht.".into());
@@ -336,6 +343,9 @@ impl Run<'_, '_, '_> {
         let old = p.results.get(cid).cloned();
         if again && p.goal.as_ref().is_some_and(|g| g.art == "ausloesen") {
             return Err("Die Falle ist schon zugeschnappt – da hilft kein zweiter Wurf.".into());
+        }
+        if again && p.once {
+            return Err("Das ist schon geschehen – da hilft kein zweiter Wurf.".into());
         }
         match (&old, again) {
             (Some(_), false) => return Err("Du hast schon gewürfelt.".into()),

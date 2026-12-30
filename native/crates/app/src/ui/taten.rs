@@ -5,7 +5,7 @@ use crate::design::{self as widgets, btn};
 use crate::ki::deeds::{Act, Motion};
 use crate::session::Session;
 use crate::theme::{self, body, bold};
-use egui::{vec2, Align2, Context, RichText, Ui};
+use egui::{vec2, Align2, Context, Rect, RichText, Ui};
 
 #[derive(Default)]
 pub struct Taten {
@@ -53,21 +53,26 @@ fn form(ui: &mut Ui, act: &mut Act) -> bool {
 }
 
 impl Taten {
-    pub fn show(&mut self, ctx: &Context, shell: &mut Shell, s: &mut Session) {
+    /// `map`: Kartenfläche – die Karte steht mittig darüber, nicht über der Figurenkarte
+    pub fn show(&mut self, ctx: &Context, shell: &mut Shell, s: &mut Session, map: Rect) {
         if !s.is_gm() || shell.ki.deeds().is_empty() {
             return;
         }
         let (mut accept, mut discard, mut all) = (None, None, false);
-        egui::Window::new("Was die Figuren tun")
+        let window = egui::Window::new("Was die Figuren tun")
             .id(egui::Id::unique("taten"))
             .title_bar(false)
             .frame(egui::Frame::NONE)
-            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -96.0))
-            .resizable(false)
+            .resizable(false);
+        // ohne Karte (Atlas) unten in der Fenstermitte
+        let window = if map.width() < 50.0 { window.anchor(Align2::CENTER_BOTTOM, vec2(0.0, -96.0)) } else { window.pivot(Align2::CENTER_BOTTOM).fixed_pos(egui::pos2(map.center().x - 60.0, map.bottom() - 122.0)) };
+        window
             .show(ctx, |ui| {
                 widgets::frame(ui, 14, |ui| {
                     ui.set_width(400.0);
-                    egui::ScrollArea::vertical().id_salt("taten").max_height(280.0).auto_shrink([false, true]).show(ui, |ui| {
+                    // beim Ändern muss das ganze Formular samt Knöpfen sichtbar sein
+                    let height = (ui.ctx().content_rect().height() - 330.0).clamp(240.0, 560.0);
+                    egui::ScrollArea::vertical().id_salt("taten").max_height(height).min_scrolled_height(height).auto_shrink([false, true]).show(ui, |ui| {
                         for deed in shell.ki.deeds().iter_mut() {
                             let name = s.state.chars.get(&deed.npc).map_or("Figur", |c| c.name.as_str()).to_string();
                             ui.label(RichText::new(name).font(bold(14.0)).color(theme::BRASS_HI));

@@ -282,7 +282,7 @@ impl Proben {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         // ein Wurf gegen eine zugeschnappte Falle lässt sich nicht wiederholen
-                        let again = degree.is_some_and(|d| d < Degree::Erfolg) && !p.blind && !(p.kind == "rettung" && p.tag == "falle");
+                        let again = degree.is_some_and(|d| d < Degree::Erfolg) && !p.blind && !p.once && !(p.kind == "rettung" && p.tag == "falle");
                         let retry = again.then(|| probe::check(&session.state, &cid, &crate::fight::sheet_of, &p.kind, &p.what, &p.tag)).flatten().and_then(|c| c.mods.into_iter().find(|m| m.art == "neu" && m.left != Some(0)));
                         if let Some(m) = retry {
                             if btn("Wiederholen").small().tip(&m.name).show(ui, &mut shell.art).clicked() {

@@ -1,6 +1,7 @@
 //! Der Saal beim Host: wer gerade reden darf, wer als Nächstes beantwortet wird und was alle davon sehen.
 //! Immer nur eine Figur antwortet; die nächste erst, wenn die vorige ausgesprochen hat.
 use super::deeds::{self, Deed, Raw};
+use super::desk::{Card, Desk};
 use super::{around, walk, Info, Job, Motor, Out, ReplyJob};
 use crate::session::Session;
 use crate::ui::Toasts;
@@ -15,7 +16,8 @@ use std::time::{Duration, Instant};
 #[derive(Debug)]
 pub enum Incoming {
     Floor { pid: String, npc: String, want: bool },
-    Speech { pid: String, npc: String, private: bool, samples: Vec<f32> },
+    /// `act`: keine Ansprache, sondern ein gesprochenes Vorhaben (Angaben zu `wish.ask`)
+    Speech { pid: String, npc: String, private: bool, samples: Vec<f32>, act: Option<Value> },
     /// Ansprache `n` im Protokoll
     Heard { npc: String, n: i64 },
 }
@@ -80,6 +82,10 @@ pub struct Hall {
     moods: BTreeMap<String, (&'static str, Instant)>,
     /// Stand, bei dem zuletzt nach Zurückgebliebenen gesehen wurde
     seen: u64,
+    /// freie Vorhaben
+    pub(super) desk: Desk,
+    /// die Spielleitung hat die Erzählerstimme abgestellt
+    pub(super) quiet: bool,
 }
 
 struct Walk {
@@ -210,7 +216,24 @@ impl Hall {
                     session.dispatch(json!({ "type": "set", "path": ["chars", npc, "ai", "memory"], "value": text }));
                 }
             }
-            Out::Transcript { pid, npc, private, text } => {
+            Out::Transcript { pid, npc, private, act: Some(act), text } => {
+                let _ = (npc, private);
+                self.hearing.retain(|h| h.0 != pid);
+                match text.map(|t| cut(&t, SAID_MAX)) {
+                    Ok(t) if !t.is_empty() => {
+                        // nur diese Angaben übernehmen: alles andere aus der Nachricht zählt nicht
+                        let action = json!({ "type": "wish.ask", "text": t, "char": act["char"], "scene": act["scene"], "token": act["token"], "x": act["x"], "y": act["y"] });
+                        if pid == "gm" {
+                            session.dispatch(action);
+                        } else {
+                            session.act_for(&pid, action);
+                        }
+                    }
+                    Ok(_) => toasts.info("Nichts verstanden."),
+                    Err(e) => toasts.error(format!("Sprache nicht erkannt: {e}")),
+                }
+            }
+            Out::Transcript { pid, npc, private, text, act: None } => {
                 self.hearing.retain(|h| h.0 != pid);
                 let text = text.map(|t| cut(&t, SAID_MAX));
                 match text {
@@ -232,6 +255,13 @@ impl Hall {
                 }
             }
             Out::Deeds { npc, pid, hero, private, raw } => self.consider(session, &npc, &pid, &hero, private, &raw),
+            Out::Wish { id, raw } => self.desk.propose(&session.state, &id, raw.as_ref()),
+            Out::Told(sound) if sound.rate > 0 => {
+                if !self.quiet {
+                    audio.play_speech(&sound.samples, sound.rate, "");
+                }
+                session.send_narration(sound.rate, &sound.samples);
+            }
             _ => {}
         }
     }
@@ -317,7 +347,15 @@ impl Hall {
                         let _ = session.floor.claim(&npc, &pid, now);
                     }
                 }
-                Incoming::Speech { pid, npc, private, samples } => {
+                Incoming::Speech { pid, npc, private, samples, act: Some(act) } => {
+                    if !info.stt {
+                        toasts.error("Jemand hat gesprochen, aber die Spracherkennung fehlt (Reiter „KI“ → Modell).");
+                    } else if !self.hearing.iter().any(|h| h.0 == pid) {
+                        self.hearing.push((pid.clone(), String::new()));
+                        motor.submit(Job::Transcribe { pid, npc, private, samples, act: Some(act) });
+                    }
+                }
+                Incoming::Speech { pid, npc, private, samples, act: None } => {
                     if !talkable(&session.state, &npc) || (pid != "gm" && !session.state.settings.npc_chat) {
                         continue;
                     }
@@ -325,7 +363,7 @@ impl Hall {
                         toasts.error("Jemand hat gesprochen, aber die Spracherkennung fehlt (Reiter „KI“ → Modell).");
                     } else if session.floor.claim(&npc, &pid, now).is_ok() && !self.hearing.iter().any(|h| h.0 == pid) {
                         self.hearing.push((pid.clone(), npc.clone()));
-                        motor.submit(Job::Transcribe { pid, npc, private, samples });
+                        motor.submit(Job::Transcribe { pid, npc, private, samples, act: None });
                     }
                 }
                 Incoming::Heard { npc, n } => {
@@ -356,6 +394,14 @@ impl Hall {
                 }
             }
         }
+        let stage = self.desk.tick(session, motor, info, brain);
+        for (npc, steps) in stage.walks {
+            self.walks.retain(|w| w.npc != npc);
+            self.walks.push(Walk { npc, steps: steps.into(), next: now });
+        }
+        for (cid, mood) in stage.moods {
+            self.moods.insert(cid, (mood, now + MOOD));
+        }
         self.moving(session, now);
         self.moods.retain(|_, m| m.1 > now);
         session.floor.expire(now, |npc, pid| self.busy(npc, pid));
@@ -368,7 +414,7 @@ impl Hall {
         for t in &self.queue {
             phase(&t.npc, "queued");
         }
-        for (_, npc) in &self.hearing {
+        for (_, npc) in self.hearing.iter().filter(|h| !h.1.is_empty()) {
             phase(npc, "listening");
         }
         if let Some(a) = &self.active {
@@ -404,6 +450,28 @@ impl super::Ki {
         self.hall.pending.retain(|d| d.id != id);
     }
 
+    /// Karten zu freien Vorhaben, die auf die Spielleitung warten
+    pub fn wishes(&mut self) -> &mut [Card] {
+        &mut self.hall.desk.cards
+    }
+
+    pub fn accept_wish(&mut self, id: &str, session: &mut Session) {
+        self.hall.desk.accept(session, id);
+    }
+
+    pub fn discard_wish(&mut self, id: &str, session: &mut Session) {
+        self.hall.desk.discard(session, id);
+    }
+
+    pub fn ask_wish_again(&mut self, id: &str, session: &Session) {
+        self.hall.desk.ask_again(&session.state, &mut self.motor, id);
+    }
+
+    /// Erzählerstimme bei der Spielleitung aus?
+    pub fn quiet(&mut self, quiet: bool) {
+        self.hall.quiet = quiet;
+    }
+
     /// (sprechen als, harmlose Vorschläge automatisch, gründlich nachdenken)
     pub fn talk_setup(&mut self, speak_as: &str, auto: bool, think: bool) {
         self.hall.speak_as = speak_as.into();
@@ -414,6 +482,9 @@ impl super::Ki {
     pub fn wait(&self, session: &Session) -> Option<Duration> {
         if self.hall.walking() {
             return Some(STEP);
+        }
+        if let Some(wait) = self.hall.desk.wait() {
+            return Some(wait);
         }
         if !self.hall.moods.is_empty() && self.hall.active.is_none() {
             return Some(Duration::from_secs(1));

@@ -5,6 +5,7 @@ use super::handel::{Handel, Trade};
 use super::erzaehlt::Erzaehlt;
 use super::gespraech::Gespraech;
 use super::taten::Taten;
+use super::vorhaben::Vorhaben;
 use super::schatz::Schatz;
 use super::geben::{Geben, Wish as ItemWish};
 use crate::map::place::{Placing, Put};
@@ -93,6 +94,7 @@ pub struct Table {
     /// Gespräch mit einer Figur; Story-Karte und Handzettel für Mitspieler
     talk: Gespraech,
     deeds: Taten,
+    deed: Vorhaben,
     tale: Erzaehlt,
     figures: Figuren,
     fight: Kampf,
@@ -177,6 +179,7 @@ impl Table {
             shop: Default::default(),
             talk: Gespraech::default(),
             deeds: Taten::default(),
+            deed: Vorhaben::default(),
             tale: Erzaehlt::default(),
             figures: Figuren::default(),
             fight: Kampf::default(),
@@ -241,12 +244,14 @@ impl Table {
             match note {
                 Note::Error(e) => shell.toasts.error(e),
                 Note::Ended(t) => ended = Some(t),
-                Note::NpcVoice { samples, rate, fx } => shell.audio.play_speech(&samples, rate, &fx),
+                Note::NpcVoice { narrator: true, .. } if shell.prefs.guide.silent => {}
+                Note::NpcVoice { samples, rate, fx, .. } => shell.audio.play_speech(&samples, rate, &fx),
                 Note::Event(kind) => self.event(kind),
             }
         }
         self.news(shell);
         shell.ki.talk_setup(&self.talk.speak_as, shell.prefs.npc_auto, shell.prefs.npc_think);
+        shell.ki.quiet(shell.prefs.guide.silent);
         shell.ki.tick(&mut self.session, &shell.audio, &mut shell.toasts);
         if let Some(wait) = shell.ki.wait(&self.session) {
             ctx.request_repaint_after(wait);
@@ -483,7 +488,7 @@ impl Table {
         if let Some(shop) = self.talk.shop.take() {
             self.shop.open(&shop);
         }
-        self.deeds.show(&ctx, shell, &mut self.session);
+        self.deeds.show(&ctx, shell, &mut self.session, self.area);
         self.tale.show(&ctx, shell, &self.session, &mut out);
         self.handouts.overlay(&ctx, shell, &self.session);
         if let Some(id) = self.story.builder.open.take() {
@@ -1024,6 +1029,7 @@ impl Table {
                     self.view = id;
                 }
                 crate::map::Request::Check(ask) => self.checks.open(ask),
+                crate::map::Request::Act { scene, token, cell } => self.deed.aim_at(&scene, token, cell),
                 crate::map::Request::Lock(lock) => self.checks.edit_lock(lock),
                 crate::map::Request::Trade { from, to } => self.trade.open(Trade { from, to, item: String::new() }),
                 crate::map::Request::Items(wish) => self.wish(&ctx, shell, Some(wish)),
@@ -1076,6 +1082,8 @@ impl Table {
         self.shop.hint(&ctx, shell, &self.session, area);
         let rolling = self.roll.is_some();
         self.checks.show(&ctx, shell, &self.session, area, rolling, out);
+        let spot = super::vorhaben::Spot { map: area, crowded: self.map.selection.len() == 1, playing: self.stage == Stage::Play };
+        self.deed.show(&ctx, shell, &mut self.session, &self.view, spot);
         if self.sheet.is_open() {
             self.checks.remind(shell, &self.session);
         }

@@ -11,11 +11,13 @@ mod lines;
 mod memory;
 mod parse;
 mod scene;
+mod wish;
 pub use adventure::{
     node_messages, outline_messages, parse_node, parse_outline, write_adventure, Adventure, AdventureRequest, CheckDraft,
     ChoiceDraft, HandoutDraft, NodeDraft, Plan, MAX_NODES, MIN_NODES,
 };
 pub use deeds::{deed_messages, parse_deeds, DeedMenu, RawDeed};
+pub use wish::{parse_wish, wish_messages, RawWish, WishAsk};
 pub use create::{create_npc_messages, parse_npc_creation, pick_voice, NpcCreation, VoiceChoice, VOICE_FILTERS};
 pub use memory::{remembering_messages, Line, NpcMemory, NpcProfile, Said, Thread, STRANGER};
 pub use parse::{json_objects, parse_ensemble, parse_story, NpcDraft, StoryDraft};

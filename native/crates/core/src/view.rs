@@ -219,6 +219,7 @@ pub fn view_for(state: &Campaign, pid: &str) -> Campaign {
     let seen: Vec<&str> = out.scenes.values().flat_map(|s| s.tokens.keys().map(String::as_str)).collect();
     let mut extra = crate::proben::view(state, pid, &seen);
     extra.extend(crate::shop::view(state, pid, &seen).map(|v| (crate::shop::KEY.to_string(), v)));
+    extra.extend(crate::wish::view(state, pid).map(|v| (crate::wish::KEY.to_string(), v)));
     Campaign { extra, ..out }
 }
 

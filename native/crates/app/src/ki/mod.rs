@@ -3,6 +3,7 @@
 #![cfg_attr(not(feature = "ki"), allow(dead_code))]
 mod around;
 pub mod deeds;
+mod desk;
 pub mod draft;
 pub mod story_scenes;
 mod floor;
@@ -15,7 +16,9 @@ mod motor;
 #[path = "leer.rs"]
 mod motor;
 mod walk;
+pub mod wish;
 
+pub use desk::Card;
 pub use draft::{Adventure, NpcSeed, SceneDraft};
 pub use floor::Floor;
 pub use hall::{talkable, Incoming, Lage, Spot};
@@ -25,6 +28,7 @@ use crate::session::Session;
 use crate::ui::Toasts;
 use pnp_audio::Audio;
 use pnp_net::Wake;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -81,6 +85,17 @@ pub struct Sound {
     pub rate: u32,
 }
 
+/// Was das Modell über ein Vorhaben wissen darf
+#[derive(Debug, Clone, Default)]
+pub struct WishJob {
+    pub id: String,
+    pub checks: Vec<String>,
+    pub effects: Vec<(String, String)>,
+    pub scene: String,
+    pub hero: String,
+    pub text: String,
+}
+
 /// Alles, was eine Antwort braucht; die Figur sieht nur, was hier steht.
 #[derive(Debug, Clone, Default)]
 pub struct ReplyJob {
@@ -131,7 +146,11 @@ pub enum Job {
     /// `others`: (Name, Beschreibung) der vorhandenen Figuren; `taken`: vergebene (Stimme, Filter)
     Npc { wish: String, context: String, others: Vec<(String, String)>, taken: Vec<(String, String)> },
     Chronicle { lines: Vec<String>, previous: String },
-    Transcribe { pid: String, npc: String, private: bool, samples: Vec<f32> },
+    /// Vorschlag zu einem freien Vorhaben
+    Wish(Box<WishJob>),
+    /// Erzählerstimme: was gerade geschehen ist
+    Tell { text: String },
+    Transcribe { pid: String, npc: String, private: bool, samples: Vec<f32>, act: Option<Value> },
     /// Probehören
     Speak { text: String, voice: String, fx: String },
 }
@@ -152,7 +171,10 @@ pub enum Out {
     Scene(Result<SceneDraft, String>),
     Npc(Result<NpcSeed, String>),
     Chronicle(Result<String, String>),
-    Transcript { pid: String, npc: String, private: bool, text: Result<String, String> },
+    Transcript { pid: String, npc: String, private: bool, act: Option<Value>, text: Result<String, String> },
+    /// Vorschlag des Modells zu einem Vorhaben (ungeprüft)
+    Wish { id: String, raw: Option<wish::Raw> },
+    Told(Sound),
     Preview(Result<(Sound, String), String>),
     Error(String),
 }
@@ -184,6 +206,8 @@ pub struct Work {
 pub struct Recording {
     pub npc: String,
     pub private: bool,
+    /// gesprochenes Vorhaben statt Ansprache an eine Figur
+    pub act: Option<Value>,
 }
 
 pub struct Ki {
@@ -281,7 +305,15 @@ impl Ki {
     pub fn record(&mut self, audio: &Audio, npc: &str, private: bool) {
         if self.recording.is_none() {
             audio.start_recording();
-            self.recording = Some(Recording { npc: npc.into(), private });
+            self.recording = Some(Recording { npc: npc.into(), private, act: None });
+        }
+    }
+
+    /// Wie `record`, aber für „Was tut deine Figur?“
+    pub fn record_action(&mut self, audio: &Audio, act: Value) {
+        if self.recording.is_none() {
+            audio.start_recording();
+            self.recording = Some(Recording { npc: String::new(), private: false, act: Some(act) });
         }
     }
 
@@ -291,6 +323,8 @@ impl Ki {
         let samples = audio.stop_recording();
         if samples.len() < pnp_audio::RECORD_RATE as usize * 3 / 10 {
             toasts.info("Halte den Knopf beim Sprechen gedrückt.");
+        } else if let Some(act) = rec.act {
+            session.say_action(act, &samples);
         } else {
             session.say_aloud(&rec.npc, rec.private, &samples);
         }

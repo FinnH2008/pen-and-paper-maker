@@ -342,9 +342,10 @@ impl MapView {
     fn draw_moods(&self, p: &egui::Painter, rect: Rect, v: &View) {
         for t in self.tokens(v).into_iter().filter(|t| t.layer != "prop") {
             let Some(mood) = self.moods.get(&t.char) else { continue };
+            // nur Zeichen, die die Schrift kennt; das Lächeln wird gemalt
             let (mark, color) = match mood.as_str() {
-                "froh" => ("☺", crate::theme::MOSS),
-                "wuetend" => ("‼", crate::theme::EMBER),
+                "froh" => ("", crate::theme::MOSS),
+                "wuetend" => ("!!", crate::theme::EMBER),
                 "ueberrascht" => ("!?", crate::theme::BRASS_HI),
                 "angst" => ("…!", crate::theme::TEAL),
                 _ => continue,
@@ -354,7 +355,15 @@ impl MapView {
             let size = (self.cam.s * 0.42).clamp(14.0, 30.0);
             let c = self.to_screen(rect, vec2(x as f32, y as f32)) + vec2(r * 0.75, -r - size * 0.35);
             p.circle(c, size * 0.75, egui::Color32::from_black_alpha(215), egui::Stroke::new(2.0, color));
-            p.text(c, egui::Align2::CENTER_CENTER, mark, crate::theme::bold(size * 0.9), color);
+            if mark.is_empty() {
+                for x in [-0.25, 0.25] {
+                    p.circle_filled(c + vec2(x, -0.18) * size, size * 0.09, color);
+                }
+                let mouth: Vec<_> = (0..=8).map(|i| 0.45 + i as f32 / 8.0 * (std::f32::consts::PI - 0.9)).map(|a| c + vec2(a.cos(), a.sin()) * (size * 0.4)).collect();
+                p.add(egui::Shape::line(mouth, egui::Stroke::new((size * 0.11).max(1.5), color)));
+            } else {
+                p.text(c, egui::Align2::CENTER_CENTER, mark, crate::theme::bold(size * 0.9), color);
+            }
         }
     }
 

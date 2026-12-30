@@ -109,6 +109,14 @@ Aufnahmen als Blob (`session.rs`), die Stimme der Figur geht als Blob zurück, d
 `draft.rs` macht aus KI-Entwürfen Aktionen. `ui/gespraech.rs` Gesprächsfenster, `ui/erzaehlt.rs` Story-Karte und
 Handzettel der Mitspieler. Ganzer Weg mit echten Modellen: `ki/echt.rs` (`--ignored`).
 
+## Freie Spieleraktionen
+
+„Was tut deine Figur?“ (`ui/vorhaben.rs`) legt ein Vorhaben an (`wish.*`, `pnp-core::wish`, `rules/src/wish.rs`).
+`ki/desk.rs` hält beim Host je Vorhaben eine Karte: erst `wish::guess` (Stichwörter), dann der Vorschlag des Modells
+(`prompts/wish.rs`). Folgen wählt man nur aus `ki::wish::offer`; `resolve` prüft sie beim Eintreten erneut und baut
+daraus gewöhnliche Aktionen. Nach dem Wurf (Probe mit `once`, kein zweiter Versuch) folgt `wish.done` mit der
+Erzählung. Die KI-Probe mit echtem Modell: `ki/echt.rs`, `echte_vorhaben`.
+
 ## Szenen zu Story-Abschnitten
 
 `ui/story_szenen.rs` (Knöpfe, Vorschau, „Alle Szenen erstellen“, `tick` in jedem Bild) und `ki/story_scenes.rs` (ohne

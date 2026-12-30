@@ -15,7 +15,8 @@ pub enum Note {
     Event(EventKind),
     Error(String),
     /// Als Mitspieler: eine Figur spricht.
-    NpcVoice { samples: Vec<f32>, rate: u32, fx: String },
+    /// `narrator`: die Erzählerstimme (lässt sich abstellen)
+    NpcVoice { samples: Vec<f32>, rate: u32, fx: String, narrator: bool },
     /// Als Mitspieler: die Runde ist vorbei.
     Ended(String),
 }
@@ -198,8 +199,23 @@ impl Session {
     /// Gesprochenes an eine Figur (16 kHz mono) zur Spielleitung schicken.
     pub fn say_aloud(&mut self, npc: &str, private: bool, samples: &[f32]) {
         match &mut self.side {
-            Side::Host(_) => self.ki_in.push(Incoming::Speech { pid: "gm".into(), npc: npc.into(), private, samples: samples.to_vec() }),
+            Side::Host(_) => self.ki_in.push(Incoming::Speech { pid: "gm".into(), npc: npc.into(), private, samples: samples.to_vec(), act: None }),
             Side::Client(c) => c.sent.push(c.client.send_blob(json!({ "kind": "speech", "char": npc, "private": private }), pcm(samples))),
+        }
+    }
+
+    /// Gesprochenes Vorhaben („Ich trete die Tür ein“); `act`: Figur, Karte und Ziel wie bei `wish.ask`.
+    pub fn say_action(&mut self, act: Value, samples: &[f32]) {
+        match &mut self.side {
+            Side::Host(_) => self.ki_in.push(Incoming::Speech { pid: "gm".into(), npc: String::new(), private: false, samples: samples.to_vec(), act: Some(act) }),
+            Side::Client(c) => c.sent.push(c.client.send_blob(json!({ "kind": "speech", "act": act }), pcm(samples))),
+        }
+    }
+
+    /// Host: die Erzählerstimme an alle.
+    pub fn send_narration(&mut self, rate: u32, samples: &[f32]) {
+        if let Side::Host(h) = &mut self.side {
+            h.host.send_blob(To::All, &json!({ "kind": "npcvoice", "rate": rate, "fx": "", "narrator": true }), pcm(samples));
         }
     }
 
@@ -472,7 +488,7 @@ impl Session {
                     let rate = meta["rate"].as_u64().unwrap_or(0).min(96_000) as u32;
                     if meta["kind"] == "npcvoice" && rate >= 8_000 {
                         let fx = meta["fx"].as_str().unwrap_or("").chars().take(40).collect();
-                        self.notes.push(Note::NpcVoice { samples: unpcm(&data), rate, fx });
+                        self.notes.push(Note::NpcVoice { samples: unpcm(&data), rate, fx, narrator: meta["narrator"] == true });
                     }
                 }
                 ClientEvent::Asset { id, data, .. } => {
@@ -616,7 +632,11 @@ fn unpcm(data: &[u8]) -> Vec<f32> {
 
 /// Wortmeldung oder Aufnahme eines Mitspielers – alles daran ist ungeprüft.
 fn incoming(pid: &str, meta: &Value, data: &[u8]) -> Result<Incoming, String> {
-    let npc = meta["char"].as_str().filter(|c| pnp_core::util::valid_id(c)).ok_or("Unbekannte Figur.")?.to_string();
+    let act = meta.get("act").filter(|a| a.is_object() && meta["kind"] == "speech" && a.to_string().len() < 1_000).cloned();
+    let npc = match &act {
+        Some(_) => String::new(),
+        None => meta["char"].as_str().filter(|c| pnp_core::util::valid_id(c)).ok_or("Unbekannte Figur.")?.to_string(),
+    };
     let pid = pid.to_string();
     if meta["kind"] == "floor" {
         return Ok(Incoming::Floor { pid, npc, want: meta["want"] == true });
@@ -625,7 +645,7 @@ fn incoming(pid: &str, meta: &Value, data: &[u8]) -> Result<Incoming, String> {
     if data.len() < 8_000 || data.len() > 31 * 32_000 {
         return Err("Die Aufnahme ist zu kurz oder zu lang.".into());
     }
-    Ok(Incoming::Speech { pid, npc, private: meta["private"] == true, samples: unpcm(data) })
+    Ok(Incoming::Speech { pid, npc, private: meta["private"] == true, samples: unpcm(data), act })
 }
 
 /// Ansprachen an Figuren für den Saal vormerken.
@@ -818,7 +838,7 @@ mod tests {
         let mut heard = false;
         for _ in 0..300 {
             host.poll();
-            heard |= a.poll().iter().any(|n| matches!(n, Note::NpcVoice { samples, rate: 24_000, fx } if samples.len() == 2_400 && fx == "ghost"));
+            heard |= a.poll().iter().any(|n| matches!(n, Note::NpcVoice { samples, rate: 24_000, fx, .. } if samples.len() == 2_400 && fx == "ghost"));
             if heard {
                 break;
             }

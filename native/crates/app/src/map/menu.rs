@@ -44,6 +44,8 @@ pub enum Request {
     /// Laden eines Händlers
     Shop { shop: String },
     Draw,
+    /// „Etwas tun …“: frei beschreiben, was die eigene Figur hier macht
+    Act { scene: String, token: String, cell: Option<(i64, i64)> },
 }
 
 fn item(ui: &mut Ui, on: bool, text: impl Into<String>) -> bool {
@@ -157,6 +159,12 @@ impl Menu<'_> {
     }
 
     // ───────────── Figur ─────────────
+
+    fn act(&self, ui: &mut Ui, token: String, cell: Option<(i64, i64)>, requests: &mut Vec<Request>) {
+        if (self.v.gm || !self.own().is_empty()) && item(ui, false, "Hier etwas tun …") {
+            requests.push(Request::Act { scene: self.v.scene.id.clone(), token, cell });
+        }
+    }
 
     fn hit_points(&self, ui: &mut Ui, c: &Char, out: &mut Vec<Value>) {
         let state = self.v.state;
@@ -954,12 +962,18 @@ impl MapView {
                 let tokens: Vec<&Token> = ids.iter().filter_map(|i| sc.tokens.get(i)).collect();
                 let name = if tokens.len() > 1 { format!("{} ausgewählt", tokens.len()) } else if !t.name.is_empty() { t.name.clone() } else if t.layer == "prop" { "Gegenstand".into() } else { "Figur".into() };
                 header(ui, &name);
+                if tokens.len() == 1 {
+                    let token = if v.owns(t) { String::new() } else { t.id.clone() };
+                    menu.act(ui, token, None, &mut requests);
+                }
                 if t.layer == "prop" {
                     menu.prop(ui, t, &tokens, &mut requests, out);
                 } else {
                     menu.figure(ui, art, t, &tokens, &mut requests, out);
                 }
             } else {
+                let (x, y) = cell_of(w);
+                menu.act(ui, String::new(), Some((x.into(), y.into())), &mut requests);
                 menu.empty(ui, art, &mut requests, out);
                 menu.drawings(ui, self.drawing_at(v, w), &mut requests, out);
             }
