@@ -57,6 +57,18 @@ jobs:
           if ((Get-FileHash "$dir\$name" -Algorithm SHA256).Hash -ne $env:SHERPA_SHA256) { throw "Prüfsumme falsch" }
           Add-Content $env:GITHUB_ENV "SHERPA_ONNX_ARCHIVE_DIR=$dir"
 
+      # Der Visual-Studio-Generator scheitert beim Vulkan-Teil von llama.cpp, deshalb Ninja mit MSVC-Umgebung.
+      - name: MSVC-Umgebung für Ninja
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
+            if ($_ -match '^(INCLUDE|LIB|LIBPATH|Path|WindowsSdkDir|WindowsSDKVersion|WindowsSdkBinPath|VCToolsInstallDir|VCINSTALLDIR|UCRTVersion|UniversalCRTSdkDir)=(.*)$') {
+              Add-Content $env:GITHUB_ENV "$($Matches[1])=$($Matches[2])"
+            }
+          }
+          Add-Content $env:GITHUB_ENV "CMAKE_GENERATOR=Ninja"
+          ninja --version
+
       # Im Ordner native, damit .cargo/config.toml gilt
       - name: App bauen
         working-directory: native
