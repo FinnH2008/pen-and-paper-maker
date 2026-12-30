@@ -40,3 +40,4 @@
 - Die exe immer über den GitHub-Build erzeugen.
 - Immer drei Aufgaben gleichzeitig, damit das Nutzungskontingent reicht.
 - Getestet wird erst, wenn alles für kreatives, gutes Spielen drin ist; Fehler werden danach behoben.
+- Begrenztes Inventar für Spieler (Plätze oder Gewicht, von der Spielleitung wählbar).
