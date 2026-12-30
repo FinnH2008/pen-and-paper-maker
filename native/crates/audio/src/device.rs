@@ -14,7 +14,34 @@ use crate::{lock, Shared};
 
 enum Command {
     Mic(bool),
+    /// gewählte Geräte (leer = Standardgerät)
+    Choose { output: String, input: String },
     Quit,
+}
+
+/// Namen der vorhandenen Ein- oder Ausgabegeräte. Kann kurz dauern: nicht je Bild aufrufen.
+pub fn device_names(input: bool) -> Vec<String> {
+    let host = cpal::default_host();
+    let list = if input { host.input_devices() } else { host.output_devices() };
+    let mut names: Vec<String> = list.into_iter().flatten().filter_map(|d| d.description().ok().map(|i| i.name().to_string())).collect();
+    names.dedup();
+    names
+}
+
+/// Das gewünschte Gerät; fehlt es (abgezogen), das Standardgerät.
+fn pick(name: &str, input: bool) -> Option<cpal::Device> {
+    let host = cpal::default_host();
+    if !name.is_empty() {
+        let list = if input { host.input_devices() } else { host.output_devices() };
+        if let Some(d) = list.into_iter().flatten().find(|d| d.description().is_ok_and(|i| i.name() == name)) {
+            return Some(d);
+        }
+    }
+    if input {
+        host.default_input_device()
+    } else {
+        host.default_output_device()
+    }
 }
 
 pub(crate) struct Devices {
@@ -30,6 +57,7 @@ impl Devices {
             let lost_in = Arc::new(AtomicBool::new(false));
             let (mut out, mut input, mut want_mic): (Option<Stream>, Option<Stream>, bool) = (None, None, false);
             let (mut told_out, mut told_in) = (false, false);
+            let (mut out_name, mut in_name) = (String::new(), String::new());
             loop {
                 if lost_out.swap(false, Ordering::SeqCst) {
                     out = None;
@@ -39,7 +67,7 @@ impl Devices {
                     shared.report("Das Mikrofon wurde getrennt.");
                 }
                 if out.is_none() {
-                    out = open_output(&shared, &lost_out);
+                    out = open_output(&shared, &lost_out, &out_name);
                     if out.is_none() && !told_out {
                         shared.report("Keine Tonausgabe gefunden.");
                     }
@@ -49,7 +77,7 @@ impl Devices {
                     input = None;
                     told_in = false;
                 } else if input.is_none() {
-                    match open_input(&shared, &lost_in) {
+                    match open_input(&shared, &lost_in, &in_name) {
                         Ok(s) => (input, told_in) = (Some(s), false),
                         Err(e) if !told_in => {
                             shared.report(e);
@@ -60,6 +88,14 @@ impl Devices {
                 }
                 match rx.recv_timeout(Duration::from_secs(1)) {
                     Ok(Command::Mic(on)) => want_mic = on,
+                    Ok(Command::Choose { output, input: wanted }) => {
+                        if output != out_name {
+                            (out_name, out, told_out) = (output, None, false);
+                        }
+                        if wanted != in_name {
+                            (in_name, input, told_in) = (wanted, None, false);
+                        }
+                    }
                     Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => break,
                     Err(RecvTimeoutError::Timeout) => {}
                 }
@@ -70,6 +106,10 @@ impl Devices {
 
     pub fn set_mic(&self, on: bool) {
         let _ = lock(&self.commands).send(Command::Mic(on));
+    }
+
+    pub fn choose(&self, output: &str, input: &str) {
+        let _ = lock(&self.commands).send(Command::Choose { output: output.into(), input: input.into() });
     }
 }
 
@@ -105,8 +145,8 @@ fn mic_error(kind: ErrorKind) -> &'static str {
     }
 }
 
-fn open_output(shared: &Arc<Shared>, lost: &Arc<AtomicBool>) -> Option<Stream> {
-    let device = cpal::default_host().default_output_device()?;
+fn open_output(shared: &Arc<Shared>, lost: &Arc<AtomicBool>, name: &str) -> Option<Stream> {
+    let device = pick(name, false)?;
     let supported = device.default_output_config().ok()?;
     let config: StreamConfig = supported.config();
     let stream = match supported.sample_format() {
@@ -189,8 +229,8 @@ impl OutputSource {
     }
 }
 
-fn open_input(shared: &Arc<Shared>, lost: &Arc<AtomicBool>) -> Result<Stream, &'static str> {
-    let device = cpal::default_host().default_input_device().ok_or(mic_error(ErrorKind::DeviceNotAvailable))?;
+fn open_input(shared: &Arc<Shared>, lost: &Arc<AtomicBool>, name: &str) -> Result<Stream, &'static str> {
+    let device = pick(name, true).ok_or(mic_error(ErrorKind::DeviceNotAvailable))?;
     let supported = device.default_input_config().map_err(|e| mic_error(e.kind()))?;
     let config: StreamConfig = supported.config();
     lock(&shared.mic).reset();

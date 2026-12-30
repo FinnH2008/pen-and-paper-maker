@@ -47,7 +47,7 @@ fn scene_view(scene: &Scene, pid: &str, mine: &dyn Fn(&str) -> bool) -> Scene {
             .tokens
             .iter()
             .filter(|(_, t)| mine(&t.char) || sees(t))
-            .map(|(k, t)| (k.clone(), Token { link: None, extra: Extra::new(), loot: t.loot.as_ref().map(loot_view), ..t.clone() }))
+            .map(|(k, t)| (k.clone(), Token { link: None, extra: t.extra.get_key_value("by").map(|(k, v)| (k.clone(), v.clone())).into_iter().collect(), loot: t.loot.as_ref().map(loot_view), ..t.clone() }))
             .collect(),
         draws: scene.draws.iter().filter(|(_, d)| visible_draw(d)).map(|(k, d)| (k.clone(), d.clone())).collect(),
         extra: Extra::new(),
@@ -87,6 +87,8 @@ fn char_view(state: &Campaign, ch: &Char, mine: bool) -> Option<Char> {
         shared: ch.shared,
         values: bars.collect(),
         items: Coll::new(),
+        sheet: String::new(),
+        grants: String::new(),
         gm: String::new(),
         folder: String::new(),
         ai: None,
@@ -168,6 +170,8 @@ pub fn view_for(state: &Campaign, pid: &str) -> Campaign {
             .map(|(k, h)| (k.clone(), Handout { to: None, ..h.clone() }))
             .collect(),
         notes: Coll::new(),
+        library: Coll::new(),
+        proposals: state.proposals.iter().filter(|(_, p)| p.from == pid).map(|(k, p)| (k.clone(), p.clone())).collect(),
         tables: Coll::new(),
         board: Coll::new(), // Soundboard gehört der Spielleitung
         combat: combat_view(state, &mine),

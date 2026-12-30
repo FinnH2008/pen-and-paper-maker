@@ -226,9 +226,15 @@ impl MapView {
                     p.text(first, Align2::CENTER_CENTER, &d.text, bold(size), color);
                 }
                 ("rect", Some(&b)) => {
+                    if super::sketch::filled(d) {
+                        p.rect_filled(Rect::from_two_pos(first, b), 0, color.gamma_multiply(0.4));
+                    }
                     p.rect_stroke(Rect::from_two_pos(first, b), 0, stroke, StrokeKind::Middle);
                 }
                 ("circle", Some(&b)) => {
+                    if super::sketch::filled(d) {
+                        p.circle_filled(first, first.distance(b), color.gamma_multiply(0.4));
+                    }
                     p.circle_stroke(first, first.distance(b), stroke);
                 }
                 _ => {
@@ -309,7 +315,7 @@ impl MapView {
     }
 
     fn draw_weather(&self, ctx: &egui::Context, p: &Painter, rect: Rect, weather: &str) {
-        if weather == "none" || weather.is_empty() {
+        if weather == "none" || weather.is_empty() || !crate::design::kit(ctx).effects() {
             return;
         }
         let t = if crate::design::kit(ctx).reduced() { 3.0 } else { self.started.elapsed().as_secs_f32() };

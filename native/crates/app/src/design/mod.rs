@@ -56,6 +56,8 @@ pub struct Kit {
     pub parchment: TextureHandle,
     pub marble: Material,
     reduced: AtomicBool,
+    /// Funken, Dunst, Wetter, Blitze (Einstellungsmenü)
+    effects: AtomicBool,
     fx: Mutex<fx::Fx>,
     icons: Mutex<HashMap<(u32, i64, u32, u32), TextureHandle>>,
     spins: Mutex<spin::Spins>,
@@ -124,6 +126,7 @@ pub fn install(ctx: &Context, reduced: bool) {
             parchment: load("pergament", parchment.join().expect("Pergament"), true),
             marble: dice.join().expect("Würfel"),
             reduced: AtomicBool::new(reduced),
+            effects: AtomicBool::new(true),
             fx: Mutex::default(),
             icons: Mutex::default(),
             spins: Mutex::default(),
@@ -270,6 +273,12 @@ impl Kit {
     }
     pub fn set_reduced(&self, on: bool) {
         self.reduced.store(on, Ordering::Relaxed);
+    }
+    pub fn effects(&self) -> bool {
+        self.effects.load(Ordering::Relaxed)
+    }
+    pub fn set_effects(&self, on: bool) {
+        self.effects.store(on, Ordering::Relaxed);
     }
 
     /// Lichtschein (additiv).

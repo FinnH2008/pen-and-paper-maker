@@ -1,10 +1,21 @@
 //! App-Rahmen: Startseite oder Spieltisch, dazu kurze Meldungen.
 //! Jeder Reiter der Seitenleiste ist ein eigenes Modul mit `ui(ui, shell, session, view, out)` (eingehängt in `table.rs`).
+mod bild;
 mod chat;
+mod dialoge;
+mod gegenstand;
+mod kiste;
+mod schatz;
+mod zeichnen;
+mod einstellungen;
+mod fenster;
 pub mod figuren;
 mod generator;
 mod kampf;
+mod karten;
 mod ki;
+mod notizen;
+mod spielersicht;
 mod start;
 mod stimmen;
 mod story;
@@ -12,6 +23,8 @@ mod table;
 mod tabletop;
 
 use crate::art::Art;
+use crate::settings::{Geo, Talk};
+use pnp_audio::{Audio, Bus};
 use crate::session::Session;
 use crate::store::{key_bytes, key_hex, Prefs, Store};
 use crate::design::{self, Gate};
@@ -99,6 +112,14 @@ pub struct Shell {
     pub prefs: Prefs,
     pub mode: Mode,
     pub toasts: Toasts,
+    pub audio: Audio,
+    /// Einstellungsmenü offen
+    pub settings_open: bool,
+    /// Sprechtaste in diesem Bild in irgendeinem Fenster gedrückt
+    talk_held: bool,
+    /// VSync-Wunsch beim Start und ob er gerade greift
+    vsync_setting: bool,
+    vsync_active: bool,
     ctx: Context,
 }
 
@@ -106,6 +127,35 @@ impl Shell {
     pub fn wake(&self) -> Wake {
         let ctx = self.ctx.clone();
         Arc::new(move || ctx.request_repaint())
+    }
+
+    /// Je Fenster und Bild: Sprechtaste abhören.
+    pub fn listen(&mut self, ctx: &Context) {
+        let key = self.prefs.sound.talk_key();
+        self.talk_held |= !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_down(key));
+    }
+
+    pub fn apply_gfx(&self, ctx: &Context) {
+        let g = &self.prefs.gfx;
+        ctx.set_zoom_factor(g.zoom());
+        let kit = design::kit(ctx);
+        kit.set_effects(g.effects);
+        kit.set_reduced(self.prefs.calm);
+        ctx.request_repaint();
+    }
+
+    pub fn apply_fullscreen(&self) {
+        self.ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Fullscreen(self.prefs.gfx.fullscreen));
+    }
+
+    pub fn apply_sound(&self) {
+        let s = &self.prefs.sound;
+        let part = |v: u32| v.min(100) as f32 / 100.0;
+        for (bus, v) in [(Bus::Master, s.master), (Bus::Voice, s.voice), (Bus::Effects, s.effects), (Bus::Ambience, s.ambience), (Bus::Music, s.music)] {
+            self.audio.set_volume(bus, part(v));
+        }
+        self.audio.set_devices(&s.output, &s.input);
+        self.audio.set_noise_suppression(s.denoise);
     }
 
     pub fn save_prefs(&mut self) {
@@ -169,6 +219,66 @@ pub fn demo_campaign() -> Campaign {
     c
 }
 
+impl App {
+    /// Einstellungsmenü; auf der Startseite gibt es dafür einen Knopf oben rechts.
+    fn settings(&mut self, ctx: &Context) {
+        if matches!(self.screen, Screen::Start(_)) {
+            egui::Area::new(egui::Id::unique("zahnrad")).anchor(egui::Align2::RIGHT_TOP, egui::vec2(-14.0, 14.0)).show(ctx, |ui| {
+                if design::btn("").icon("cog").tip("Einstellungen").show(ui, &mut self.shell.art).clicked() {
+                    self.shell.settings_open = true;
+                }
+            });
+        }
+        let mut out = Vec::new();
+        let session = match &self.screen {
+            Screen::Table(t) => Some(t.session()),
+            Screen::Start(_) => None,
+        };
+        self.menu.show(ctx, &mut self.shell, session, &mut out);
+        if let Screen::Table(t) = &mut self.screen {
+            t.dispatch(ctx, &mut self.shell, out);
+        }
+    }
+
+    /// Sprechtaste anwenden und Tonfehler melden.
+    fn sound(&mut self, ctx: &Context) {
+        let audio = &self.shell.audio;
+        if audio.voice_joined() {
+            let muted = self.shell.prefs.sound.talk == Talk::Key && !self.shell.talk_held;
+            if audio.muted() != muted {
+                audio.set_muted(muted);
+                ctx.request_repaint();
+            }
+        }
+        while let Some(e) = self.shell.audio.take_error() {
+            self.shell.toasts.error(e);
+        }
+    }
+
+    fn remember_window(&mut self, ctx: &Context) {
+        if let Some(geo) = Geo::read(ctx) {
+            // maximiert: die alte Größe behalten, damit „Wiederherstellen“ passt
+            let geo = match (geo.max, self.shell.prefs.layout.main) {
+                (true, Some(old)) => Geo { max: true, ..old },
+                _ => geo,
+            };
+            if self.shell.prefs.layout.main != Some(geo) {
+                self.shell.prefs.layout.main = Some(geo);
+                self.moved = Some(Instant::now());
+            }
+        }
+        if let Some(at) = self.moved {
+            let wait = std::time::Duration::from_millis(900);
+            if at.elapsed() >= wait {
+                self.moved = None;
+                self.shell.save_prefs();
+            } else {
+                ctx.request_repaint_after(wait - at.elapsed());
+            }
+        }
+    }
+}
+
 enum Screen {
     Start(Box<start::Start>),
     Table(Box<table::Table>),
@@ -181,6 +291,10 @@ pub struct App {
     next: Option<Screen>,
     gate: Gate,
     times: Option<Times>,
+    menu: einstellungen::Menu,
+    /// geänderte Lage des Hauptfensters, noch nicht gespeichert
+    moved: Option<Instant>,
+    pacer: Instant,
 }
 
 /// Je Bild eine Zeile: Abstand zum vorigen, Rechenzeit der Oberfläche, Rechenzeit samt Zeichnen (ms).
@@ -198,14 +312,34 @@ impl App {
             prefs.name = n.clone();
         }
         let mode = if args.local { Mode::Loopback } else { Mode::Internet };
-        let mut shell = Shell { art: Art::default(), store, prefs, mode, toasts: Toasts::default(), ctx: ctx.clone() };
+        let vsync_setting = prefs.gfx.vsync;
+        let vsync_active = vsync_setting && !prefs.layout.any_open();
+        let audio = Audio::new();
+        let mut shell = Shell {
+            art: Art::default(),
+            store,
+            prefs,
+            mode,
+            toasts: Toasts::default(),
+            audio,
+            settings_open: false,
+            talk_held: false,
+            vsync_setting,
+            vsync_active,
+            ctx: ctx.clone(),
+        };
         shell.save_prefs();
         design::install(ctx, shell.prefs.calm);
+        shell.art.assets.set_dir(shell.store.dir.join("assets"));
+        // Strg +/− gehören nicht dazu: die Größe stellt das Einstellungsmenü
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        shell.apply_gfx(ctx);
+        shell.apply_sound();
         let start = start::Start::new(&shell);
         let mut gate = Gate::default();
         gate.open(ctx);
         let times = args.times.as_ref().and_then(|p| std::fs::File::create(p).ok()).map(|file| Times { file, last: Instant::now() });
-        let mut app = App { shell, screen: Screen::Start(Box::new(start)), next: None, gate, times };
+        let mut app = App { shell, screen: Screen::Start(Box::new(start)), next: None, gate, times, menu: Default::default(), moved: None, pacer: Instant::now() };
         if args.demo {
             if let Some(s) = app.shell.host(demo_campaign(), &args.password) {
                 app.screen = Screen::Table(Box::new(table::Table::new(ctx, s)));
@@ -225,6 +359,13 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let begin = Instant::now();
         let ctx = ui.ctx().clone();
+        self.shell.talk_held = false;
+        self.shell.listen(&ctx);
+        if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+            self.shell.prefs.gfx.fullscreen = !self.shell.prefs.gfx.fullscreen;
+            self.shell.apply_fullscreen();
+            self.shell.save_prefs();
+        }
         let next = match &mut self.screen {
             Screen::Start(s) => s.ui(ui, &mut self.shell).map(|session| Screen::Table(Box::new(table::Table::new(&ctx, session)))),
             Screen::Table(t) => t.ui(ui, &mut self.shell).map(|notice| {
@@ -237,6 +378,7 @@ impl eframe::App for App {
             self.next = next;
             self.gate.close(&ctx);
         }
+        self.settings(&ctx);
         let kit = design::kit(&ctx);
         if self.gate.show(&ctx, &kit) {
             if let Some(n) = self.next.take() {
@@ -246,6 +388,8 @@ impl eframe::App for App {
         }
         self.shell.toasts.show(&ctx, &mut self.shell.art);
         kit.paint_fx(&ctx);
+        self.sound(&ctx);
+        self.remember_window(&ctx);
         if let Some(t) = &mut self.times {
             use std::io::Write;
             let gap = begin.duration_since(t.last).as_secs_f32() * 1000.0;
@@ -253,12 +397,21 @@ impl eframe::App for App {
             let full = frame.info().cpu_usage.unwrap_or(0.0) * 1000.0;
             let _ = writeln!(t.file, "{gap:.2} {:.2} {full:.2}", begin.elapsed().as_secs_f32() * 1000.0);
         }
+        // Bildgrenze: die abgelösten Fenster sind in diesem Durchlauf schon gezeichnet
+        if let Some(frame_time) = self.shell.prefs.gfx.frame_time(self.shell.vsync_active) {
+            let since = self.pacer.elapsed();
+            if since < frame_time {
+                std::thread::sleep(frame_time - since);
+            }
+        }
+        self.pacer = Instant::now();
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if let Screen::Table(t) = &mut self.screen {
             t.close(&mut self.shell);
         }
+        self.shell.save_prefs();
     }
 
     fn persist_egui_memory(&self) -> bool {

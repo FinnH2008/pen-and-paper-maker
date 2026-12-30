@@ -1,4 +1,4 @@
-//! Reiter „Figuren“: übernehmen, anlegen und auf die Karte stellen. (Bögen und NSC bearbeiten folgen.)
+//! Reiter „Figuren“: übernehmen, anlegen und auf die Karte stellen; Schriftrolle (Erstellung und Bogen) öffnen.
 use super::Shell;
 use crate::session::Session;
 use crate::theme::{self, body, head};
@@ -35,6 +35,13 @@ pub struct Figuren {
     color: String,
     kind: usize,
     delete: Option<String>,
+    /// der Tisch soll die Schriftrolle aufschlagen
+    pub wish: Option<Wish>,
+}
+
+pub enum Wish {
+    New,
+    Sheet(String),
 }
 
 const KINDS: [(&str, &str); 3] = [("pc", "Held"), ("npc", "Nebenfigur"), ("monster", "Monster")];
@@ -48,7 +55,11 @@ impl Figuren {
                 self.list(ui, shell, s, out);
                 ui.add_space(8.0);
                 if s.is_gm() || s.state.settings.create_chars {
-                    if btn("Neue Figur").icon("meeple").wide().on(self.open).show(ui, &mut shell.art).clicked() {
+                    let label = if s.is_gm() { "Eigene Spielfigur erschaffen" } else { "Figur erschaffen" };
+                    if btn(label).icon("open-book").wide().primary().tip("Schritt für Schritt auf der Schriftrolle").show(ui, &mut shell.art).clicked() {
+                        self.wish = Some(Wish::New);
+                    }
+                    if btn("Schnell anlegen").icon("meeple").wide().on(self.open).show(ui, &mut shell.art).clicked() {
                         self.open = !self.open;
                         self.jump = self.open;
                         if self.color.is_empty() {
@@ -111,6 +122,12 @@ impl Figuren {
                     });
                 });
                 ui.horizontal_wrapped(|ui| {
+                    if (gm || mine) && !c.sheet.is_empty() && btn("Bogen").icon("open-book").small().primary().show(ui, &mut shell.art).clicked() {
+                        self.wish = Some(Wish::Sheet(c.id.clone()));
+                    }
+                    if gm && crate::sheet::open_requests(c) > 0 && btn("Antrag prüfen").small().danger().show(ui, &mut shell.art).clicked() {
+                        self.wish = Some(Wish::Sheet(c.id.clone()));
+                    }
                     if !gm && free && btn("Übernehmen").small().primary().show(ui, &mut shell.art).clicked() {
                         out.push(json!({ "type": "char.claim", "id": c.id }));
                     }

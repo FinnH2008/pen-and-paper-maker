@@ -1,4 +1,4 @@
-//! Reiter „Tisch“: Einladung, Mitspieler, Regeln, die angeschaute Szene und die Darstellung.
+//! Reiter „Tisch“: Einladung, Mitspieler, Regeln und die angeschaute Szene. Grafik und Ton: Einstellungsmenü.
 use super::Shell;
 use crate::session::{Session, Side};
 use crate::theme::{self, body, bold};
@@ -8,11 +8,13 @@ use pnp_core::Scene;
 use serde_json::{json, Value};
 
 /// Regeln am Tisch: Schlüssel wie in der Kampagnendatei (camelCase), Beschriftung.
-const RULES: [(&str, &str); 4] = [
+pub(super) const RULES: [(&str, &str); 6] = [
     ("createChars", "Spieler dürfen Figuren anlegen"),
     ("doors", "Spieler dürfen Türen öffnen"),
     ("locked", "Bewegung der Spieler sperren"),
     ("gmRollsHidden", "Meine Würfe sind standardmäßig verdeckt"),
+    ("draw", "Spieler dürfen zeichnen"),
+    ("npcChat", "Spieler dürfen mit NPCs reden"),
 ];
 
 const TINT_NAMES: [(&str, &str); 7] = [("day", "Tag"), ("dusk", "Dämmerung"), ("night", "Nacht"), ("cave", "Höhle"), ("blood", "Blutrot"), ("toxic", "Giftig"), ("neon", "Neon")];
@@ -22,7 +24,7 @@ const FOG_NAMES: [(&str, &str); 3] = [("off", "Aus"), ("manual", "Von Hand aufde
 
 /// Textfeld, das erst beim Verlassen (oder mit Enter) übernommen wird.
 #[derive(Default)]
-struct Draft(Option<(Id, String)>);
+pub(super) struct Draft(Option<(Id, String)>);
 
 impl Draft {
     fn show(&mut self, ui: &mut Ui, id: Id, current: &str, limit: usize) -> Option<String> {
@@ -58,7 +60,7 @@ fn choose(ui: &mut Ui, id: &str, label: &str, current: &str, items: &[(&'static 
     pick
 }
 
-fn scene_settings(draft: &mut Draft, ui: &mut Ui, sc: &Scene, out: &mut Vec<Value>) {
+pub(super) fn scene_settings(draft: &mut Draft, ui: &mut Ui, sc: &Scene, out: &mut Vec<Value>) {
     let set = |path: &[&str], value: Value| {
         let mut full = vec!["scenes", sc.id.as_str()];
         full.extend(path);
@@ -194,12 +196,6 @@ impl Tabletop {
                         shell.save_prefs();
                         out.push(json!({ "type": "player.set", "color": color }));
                     }
-                }
-                ui.add_space(8.0);
-                widgets::section(ui, "Darstellung");
-                if widgets::toggle(ui, &mut shell.prefs.calm, "Weniger Animationen") {
-                    widgets::kit(ui.ctx()).set_reduced(shell.prefs.calm);
-                    shell.save_prefs();
                 }
             });
         });

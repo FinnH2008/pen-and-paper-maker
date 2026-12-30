@@ -178,6 +178,36 @@ fn fix_item(id: &str, v: &Value) -> Item {
         roll: i.s("roll", 300),
         cat: i.e("cat", &["item", "skill"]),
         n: i.n("n", 0.0),
+        props: i.get("props").is_object().then(|| fix_props(i.get("props"))),
+    }
+}
+
+pub(crate) fn fix_props(v: &Value) -> ItemProps {
+    let p = In::of(v);
+    ItemProps {
+        kind: p.e("kind", &ITEM_KINDS_DEFAULT),
+        rarity: p.e("rarity", &RARITIES),
+        level: p.n_in("level", 1.0, 0.0, 20.0) as u32,
+        price: p.n_in("price", 0.0, 0.0, 1e9) as u32,
+        effects: p.list("effects", 8, |e| {
+            let e = In::of(e);
+            ItemEffect { z: e.s("z", 40), w: e.n_in("w", 0.0, -20.0, 20.0) as i32 }
+        }),
+    }
+}
+
+fn fix_proposal(id: &str, v: &Value) -> Proposal {
+    let p = In::of(v);
+    Proposal {
+        id: id.into(),
+        from: p.s("from", 100),
+        char: p.s("char", 100),
+        item: fix_item(&p.get("item")["id"].as_str().unwrap_or(id).chars().take(100).collect::<String>(), p.get("item")),
+        note: p.s("note", 600),
+        status: p.e("status", &["open", "ok", "changed", "no"]),
+        comment: p.s("comment", 600),
+        original: p.get("original").is_object().then(|| fix_item(id, p.get("original"))),
+        n: p.n("n", 0.0),
     }
 }
 
@@ -195,6 +225,8 @@ pub(crate) fn fix_char(id: &str, v: &Value) -> Char {
         values: obj(c.get("values")).iter().filter_map(|(k, v)| fix_value(v).map(|v| (k.clone(), v))).collect(),
         items: coll(c.get("items"), fix_item),
         shared: c.b("shared", false),
+        sheet: c.s("sheet", crate::SHEET_MAX),
+        grants: c.s("grants", crate::SHEET_MAX),
         folder: c.s("folder", 80),
         ai: c.get("ai").is_object().then(|| {
             let a = In::of(c.get("ai"));
@@ -211,7 +243,7 @@ pub(crate) fn fix_char(id: &str, v: &Value) -> Char {
         }),
         talk: c.b("talk", false),
         partial: c.b("partial", false),
-        extra: c.extra("id name kind art color owners desc gm values items shared folder ai talk partial"),
+        extra: c.extra("id name kind art color owners desc gm values items sheet grants shared folder ai talk partial"),
     }
 }
 
@@ -521,7 +553,9 @@ pub(crate) fn read_state(v: &Value) -> Campaign {
             let b = In::of(v);
             BoardKey { id: id.into(), name: b.s("name", 80), icon: b.a("icon"), sfx: file_id(b.s("sfx", 101)), asset: file_id(b.s("asset", 101)), vol: b.n_in("vol", 1.0, 0.0, 1.0), n: b.n("n", 0.0) }
         }),
-        extra: s.extra("v id name created updated view settings system players chars scenes scene story handouts notes tables combat audio log journal vc voiceFx board"),
+        library: coll(s.get("library"), fix_item).into_iter().take(MAX_LIBRARY).collect(),
+        proposals: coll(s.get("proposals"), fix_proposal),
+        extra: s.extra("v id name created updated view settings system players chars scenes scene story handouts notes tables combat audio log journal vc voiceFx board library proposals"),
     }
 }
 

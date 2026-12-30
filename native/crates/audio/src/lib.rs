@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 pub use ambience::{Sound, AMBIENCES};
 pub use clip::Clip;
+pub use device::device_names;
 pub use dsp::Resampler;
 pub use fx::{VoiceChain, VoiceEffect, VOICE_FX};
 pub use mic::{MAX_RECORD_SECONDS, RECORD_RATE};
@@ -61,6 +62,13 @@ impl Audio {
         let mut audio = Audio::headless();
         audio.devices = Some(Arc::new(device::Devices::start(audio.shared.clone())));
         audio
+    }
+
+    /// Ausgabe und Mikrofon wählen (Name aus [`device_names`], leer = Standardgerät).
+    pub fn set_devices(&self, output: &str, input: &str) {
+        if let Some(d) = &self.devices {
+            d.choose(output, input);
+        }
     }
 
     /// Ohne Soundgerät (Tests): Ton mit [`Audio::render`] abholen, Mikrofon mit [`Audio::feed_mic`] füttern.

@@ -1,7 +1,8 @@
 //! Die laufende Runde: als Spielleitung (Server) oder als Mitspieler. Ohne Oberfläche, damit testbar.
+use crate::assets::Assets;
 use pnp_core::util::{now_ms, uid};
 use pnp_core::{add_log, apply_json, patch, view_for, Actor, Campaign, Env, Event, EventKind, LogEntry, Player};
-use pnp_net::{Client, ClientConfig, ClientEvent, Host, HostConfig, HostEvent, Mode, Pending, Profile, Status, To, Wake};
+use pnp_net::{Asset, Client, ClientConfig, ClientEvent, Host, HostConfig, HostEvent, Mode, Pending, Profile, Status, To, Wake};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -19,6 +20,8 @@ pub struct HostSide {
     host: Host,
     /// zuletzt geschickte Sicht je verbundenem Spieler
     views: HashMap<String, Value>,
+    /// angenommene Bilder je Person: (Anzahl, Bytes)
+    uploads: HashMap<String, (usize, usize)>,
     pub ticket: String,
     pub relay: bool,
     pub password: String,
@@ -32,6 +35,8 @@ pub struct ClientSide {
     pub me: String,
     pub status: Status,
     pending: Vec<Pending<Value>>,
+    /// Aktionen, deren Bilder noch zum Tisch unterwegs sind
+    held: Vec<(Vec<(String, Pending<()>)>, Value)>,
 }
 
 pub enum Side {
@@ -46,6 +51,8 @@ pub struct Session {
     pub ready: bool,
     /// zählt jede Änderung des Zustands
     pub rev: u64,
+    /// eigene Bilder (gemeinsam mit der Oberfläche)
+    pub assets: Assets,
     notes: Vec<Note>,
 }
 
@@ -56,15 +63,15 @@ impl Session {
         }
         state.vc.clear();
         let host = Host::start(HostConfig { password: password.to_string(), secret_key, mode, wake: Some(wake), ..Default::default() }).map_err(|e| e.to_string())?;
-        let mut side = HostSide { host, views: HashMap::new(), ticket: String::new(), relay: false, password: password.to_string(), dirty: None, save_failed: false };
+        let mut side = HostSide { host, views: HashMap::new(), uploads: HashMap::new(), ticket: String::new(), relay: false, password: password.to_string(), dirty: None, save_failed: false };
         side.dirty = Some((Instant::now(), Instant::now()));
-        Ok(Session { side: Side::Host(Box::new(side)), state, ready: true, rev: 1, notes: Vec::new() })
+        Ok(Session { side: Side::Host(Box::new(side)), state, ready: true, rev: 1, assets: Assets::default(), notes: Vec::new() })
     }
 
     pub fn join(ticket: &str, profile: Profile, password: &str, mode: Mode, wake: Wake) -> Result<Session, String> {
         let client = Client::connect(ClientConfig { ticket: ticket.trim().to_string(), profile, password: password.to_string(), mode, wake: Some(wake) }).map_err(|e| e.to_string())?;
-        let side = ClientSide { client, json: Value::Null, me: String::new(), status: Status::Connecting, pending: Vec::new() };
-        Ok(Session { side: Side::Client(Box::new(side)), state: Campaign::default(), ready: false, rev: 0, notes: Vec::new() })
+        let side = ClientSide { client, json: Value::Null, me: String::new(), status: Status::Connecting, pending: Vec::new(), held: Vec::new() };
+        Ok(Session { side: Side::Client(Box::new(side)), state: Campaign::default(), ready: false, rev: 0, assets: Assets::default(), notes: Vec::new() })
     }
 
     pub fn is_gm(&self) -> bool {
@@ -108,8 +115,19 @@ impl Session {
                 Err(e) => self.notes.push(Note::Error(e)),
             },
             Side::Client(c) => {
-                let p = c.client.send(action);
-                c.pending.push(p);
+                // neue Bilder zuerst hochladen, dann die Aktion, die sie benutzt
+                let mut waiting = Vec::new();
+                for id in uploads_in(&action) {
+                    let Some(data) = self.assets.fresh_data(&id) else { continue };
+                    let p = c.client.send_blob(json!({ "kind": "asset", "id": id }), data.to_vec());
+                    waiting.push((id, p));
+                }
+                if waiting.is_empty() {
+                    let p = c.client.send(action);
+                    c.pending.push(p);
+                } else {
+                    c.held.push((waiting, action));
+                }
             }
         }
     }
@@ -184,11 +202,28 @@ impl Session {
                         reply.send(Err(e));
                     }
                 },
-                HostEvent::Asset { reply, .. } => {
-                    reply.send(None);
+                HostEvent::Asset { pid, id, reply } => {
+                    // nur was in der Sicht dieser Person vorkommt
+                    let art = format!("up:{id}");
+                    let shown = h.views.get(&pid).is_some_and(|v| mentions(v, &art));
+                    let data = shown.then(|| self.assets.get(&id)).flatten();
+                    reply.send(data.map(|d| Asset { meta: json!({}), data: d.to_vec().into() }));
                 }
-                HostEvent::Blob { reply, .. } => {
-                    reply.send(Err("Sprachaufnahmen kann diese Version noch nicht annehmen.".into()));
+                HostEvent::Blob { pid, meta, data, reply } => {
+                    reply.send(if meta["kind"] == "asset" {
+                        let used = h.uploads.entry(pid).or_default();
+                        let size = data.len();
+                        if used.0 >= MAX_UPLOADS || used.1 + size > MAX_UPLOAD_BYTES {
+                            Err("Du hast schon sehr viele Bilder hochgeladen.".into())
+                        } else if meta["id"].as_str().is_some_and(|id| self.assets.insert(id, data)) {
+                            *used = (used.0 + 1, used.1 + size);
+                            Ok(())
+                        } else {
+                            Err("Das Bild wurde nicht angenommen.".into())
+                        }
+                    } else {
+                        Err("Sprachaufnahmen kann diese Version noch nicht annehmen.".into())
+                    });
                 }
                 HostEvent::Voice { .. } => {}
             }
@@ -198,6 +233,9 @@ impl Session {
     fn poll_client(&mut self) {
         let Side::Client(c) = &mut self.side else { return };
         let mut changed = false;
+        for id in self.assets.take_wanted() {
+            c.client.request_asset(&id);
+        }
         while let Some(ev) = c.client.try_event() {
             match ev {
                 ClientEvent::Status(s) => {
@@ -230,6 +268,9 @@ impl Session {
                     }
                     _ => {}
                 },
+                ClientEvent::Asset { id, data, .. } => {
+                    self.assets.insert(&id, data);
+                }
                 _ => {}
             }
         }
@@ -242,6 +283,30 @@ impl Session {
                 }
                 Err(e) => self.notes.push(Note::Error(format!("Spielstand unlesbar: {e}"))),
             }
+        }
+        let mut ready = Vec::new();
+        c.held.retain_mut(|(uploads, action)| {
+            let mut failed = false;
+            uploads.retain(|(id, p)| match p.try_take() {
+                None => true,
+                Some(Ok(())) => {
+                    self.assets.sent(id);
+                    false
+                }
+                Some(Err(e)) => {
+                    self.notes.push(Note::Error(e));
+                    failed = true;
+                    false
+                }
+            });
+            if !failed && uploads.is_empty() {
+                ready.push(action.take());
+            }
+            !failed && !uploads.is_empty()
+        });
+        for action in ready {
+            let p = c.client.send(action);
+            c.pending.push(p);
         }
         c.pending.retain(|p| match p.try_take() {
             None => true,
@@ -300,6 +365,38 @@ impl HostSide {
             }
         }
     }
+}
+
+const MAX_UPLOADS: usize = 150;
+const MAX_UPLOAD_BYTES: usize = 40 * 1024 * 1024;
+
+/// Kommt `text` irgendwo in den Daten vor?
+fn mentions(v: &Value, text: &str) -> bool {
+    match v {
+        Value::String(s) => s == text,
+        Value::Array(a) => a.iter().any(|x| mentions(x, text)),
+        Value::Object(o) => o.values().any(|x| mentions(x, text)),
+        _ => false,
+    }
+}
+
+/// Kennungen aller eigenen Bilder, die eine Aktion erwähnt.
+fn uploads_in(v: &Value) -> Vec<String> {
+    fn walk(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::String(s) => {
+                if let Some(id) = s.strip_prefix("up:").filter(|id| !out.iter().any(|x| x == id)) {
+                    out.push(id.to_string());
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+            Value::Object(o) => o.values().for_each(|x| walk(x, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(v, &mut out);
+    out
 }
 
 fn send_events(h: &HostSide, events: Vec<Event>, notes: &mut Vec<Note>) {
@@ -373,6 +470,28 @@ mod tests {
         host.dispatch(json!({ "type": "chat", "text": "offen" }));
         pump(&mut host, &mut client, |_, c| c.state.log.values().any(|e| e.text == "offen"));
         assert!(client.state.log.values().all(|e| !e.hidden));
+        // Bild der Mitspielerin wandert zum Tisch, Bild der Spielleitung zu ihr
+        let dir = std::env::temp_dir().join(pnp_core::util::uid("pnp-netz-", 8));
+        host.assets.set_dir(dir.join("h"));
+        client.assets.set_dir(dir.join("c"));
+        let bild = |v: u8| crate::imaging::png(&image::RgbaImage::from_pixel(32, 32, image::Rgba([v, 9, 9, 255]))).unwrap();
+        let mine = client.assets.add(bild(10)).unwrap();
+        client.dispatch(json!({ "type": "sketch.place", "scene": client.state.scene, "art": mine, "x": 2.0, "y": 2.0 }));
+        pump(&mut host, &mut client, |h, _| h.state.scenes[&h.state.scene].tokens.values().any(|t| t.art == mine));
+        assert!(host.assets.get(&mine[3..]).is_some());
+        let theirs = host.assets.add(bild(200)).unwrap();
+        let secret = host.assets.add(bild(77)).unwrap();
+        host.dispatch(json!({ "type": "set", "path": ["library", "x"], "value": { "name": "Geheim", "art": secret } }));
+        host.dispatch(json!({ "type": "sketch.place", "scene": host.state.scene, "art": theirs, "x": 3.0, "y": 3.0 }));
+        pump(&mut host, &mut client, |_, c| c.assets.get(&theirs[3..]).is_some());
+        // Bilder, die nicht in der eigenen Sicht vorkommen, gibt es nicht
+        for _ in 0..40 {
+            assert!(client.assets.get(&secret[3..]).is_none());
+            host.poll();
+            client.poll();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = std::fs::remove_dir_all(dir);
         host.stop();
         client.stop();
     }

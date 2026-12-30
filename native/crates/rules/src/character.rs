@@ -51,6 +51,8 @@ pub struct Draft {
     pub equipment: Vec<String>,
     pub appearance: String,
     pub story: String,
+    /// frei eingetragene Attribute (6 Werte); leer = aus den Stärken berechnet
+    pub attr_fix: Vec<i32>,
     /// Avatar-Einstellungen; Format gehört der App
     pub avatar: serde_json::Value,
 }
@@ -113,6 +115,9 @@ impl Draft {
 
     /// Attributsboni auf der angegebenen Stufe. Über +4 braucht es zwei Stärken für einen Punkt.
     pub fn attributes(&self, cat: &Catalog, level: u8) -> [i32; 6] {
+        if let Ok(fix) = <[i32; 6]>::try_from(self.attr_fix.as_slice()) {
+            return fix.map(|v| v.clamp(-5, 10));
+        }
         let mut n = [0i32; 6];
         let mut add = |a: Attr, v: i32| n[a as usize] += v;
         let parse = |s: &str| Attr::ALL.into_iter().find(|a| a.key() == s);

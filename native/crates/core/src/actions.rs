@@ -173,6 +173,9 @@ pub enum Action {
     NpcMemory { char: String, memory: String },
     #[serde(rename = "voice.fx")]
     VoiceFx { id: String, effect: String },
+    /// verdict: "ok" | "changed" (dann mit `item`) | "no"
+    #[serde(rename = "prop.decide")]
+    PropDecide { id: String, verdict: String, #[serde(default)] item: Option<Value>, #[serde(default)] comment: String },
     // ── alle (Spieler mit Prüfung) ──
     #[serde(rename = "chat")]
     Chat {
@@ -238,6 +241,21 @@ pub enum Action {
     LootOpen { scene: String, id: String },
     #[serde(rename = "loot.close")]
     LootClose { scene: String, id: String },
+    #[serde(rename = "prop.submit")]
+    PropSubmit { char: String, item: Value, #[serde(default)] note: String },
+    #[serde(rename = "prop.withdraw")]
+    PropWithdraw { id: String },
+    #[serde(rename = "item.give")]
+    ItemGive { from: String, to: String, item: String, #[serde(default)] qty: Option<f64> },
+    #[serde(rename = "item.drop")]
+    ItemDrop { scene: String, char: String, item: String, #[serde(default)] qty: Option<f64> },
+    #[serde(rename = "item.use")]
+    ItemUse { char: String, item: String },
+    /// eigene Zeichnung (`up:`-Bild) als Gegenstand auf die Karte
+    #[serde(rename = "sketch.place")]
+    SketchPlace { scene: String, art: String, x: f64, y: f64, #[serde(default)] size: Option<f64>, #[serde(default)] name: String },
+    #[serde(rename = "sketch.del")]
+    SketchDel { scene: String, id: String },
     /// Gegenstand aus einer offenen Kiste in den Bogen einer Figur; ohne `qty` den ganzen Stapel.
     #[serde(rename = "loot.take")]
     LootTake { scene: String, id: String, item: String, char: String, #[serde(default)] qty: Option<f64> },
@@ -245,9 +263,9 @@ pub enum Action {
 
 const GM_ONLY: &str = "set del merge batch scene.activate story.goto story.choose story.show combat.start combat.next combat.prev combat.end \
 combat.add combat.del combat.set sfx board.play board.stop focus player.kick table.roll terrain.paint fog.paint fog.all tokens.move tokens.del \
-handout.show log.clear npc.reply npc.memory voice.fx";
+handout.show log.clear npc.reply npc.memory voice.fx prop.decide";
 const FOR_ALL: &str = "chat roll token.move char.create char.set char.del char.claim char.release token.place ping door draw.add draw.del vote \
-init.roll turn.end player.set npc.say voice.set voice.leave loot.open loot.close loot.take";
+init.roll turn.end player.set npc.say voice.set voice.leave loot.open loot.close loot.take prop.submit prop.withdraw item.give item.drop item.use sketch.place sketch.del";
 
 impl Action {
     pub fn is_gm_only(&self) -> bool {
@@ -257,6 +275,7 @@ impl Action {
             Chat { .. } | Roll { .. } | TokenMove { .. } | CharCreate { .. } | CharSet { .. } | CharDel { .. } | CharClaim { .. } | CharRelease { .. }
                 | TokenPlace { .. } | Ping { .. } | Door { .. } | DrawAdd { .. } | DrawDel { .. } | Vote { .. } | InitRoll { .. } | TurnEnd
                 | PlayerSet { .. } | NpcSay { .. } | VoiceSet { .. } | VoiceLeave | LootOpen { .. } | LootClose { .. } | LootTake { .. }
+                | PropSubmit { .. } | PropWithdraw { .. } | ItemGive { .. } | ItemDrop { .. } | ItemUse { .. } | SketchPlace { .. } | SketchDel { .. }
         )
     }
 }
@@ -585,7 +604,9 @@ fn item_input(iid: &str, v: Option<&Value>, prev: Option<&Item>) -> R<Value> {
     let mut it = serde_json::to_value(prev.cloned().unwrap_or_default()).map_err(|e| e.to_string())?;
     it["id"] = iid.into();
     let input = object(v)?;
-    for k in ITEM_KEYS {
+    // bestätigte Gegenstände (mit Eigenschaften): nur die Menge
+    let fixed = prev.is_some_and(|p| p.props.is_some());
+    for k in ITEM_KEYS.into_iter().filter(|k| !fixed || *k == "qty") {
         if let Some(x) = input.get(k) {
             it[k] = item_prop(k, Some(x))?;
         }
@@ -609,6 +630,10 @@ fn player_edit(s: &Campaign, ch: &Char, path: &[String], v: Option<&Value>) -> R
         ["art"] => (same(), Some(image(v)?.into())),
         ["color"] => (same(), Some(color(v)?.into())),
         ["desc"] => (same(), Some(text(v, TEXT_MAX)?.into())),
+        ["sheet"] => match v.and_then(Value::as_str) {
+            Some(t) if t.len() <= SHEET_MAX => (same(), Some(t.into())),
+            _ => return fail("Der Charakterbogen ist zu groß."),
+        },
         ["values"] => {
             let mut out = serde_json::Map::new();
             for (fid, val) in object(v)? {
@@ -650,7 +675,12 @@ fn player_edit(s: &Campaign, ch: &Char, path: &[String], v: Option<&Value>) -> R
             }
             (same(), Some(item_input(key, v, prev)?))
         }
-        ["items", key, prop] if ch.items.contains_key(*key) && ITEM_KEYS.contains(prop) => (same(), Some(item_prop(prop, v)?)),
+        ["items", key, prop] if ch.items.contains_key(*key) && ITEM_KEYS.contains(prop) => {
+            if *prop != "qty" && ch.items.get(*key).is_some_and(|i| i.props.is_some()) {
+                return fail("Diesen Gegenstand hat die Spielleitung bestätigt.");
+            }
+            (same(), Some(item_prop(prop, v)?))
+        }
         _ => return fail("Diesen Wert kannst du nicht ändern."),
     })
 }
@@ -874,7 +904,7 @@ fn take_loot(s: &mut Campaign, c: &mut Ctx, scene: &str, id: &str, item: &str, c
     }
     let amount = want.min(found.qty);
     // gleiche Sachen liegen im Bogen auf einem Stapel
-    let same = ch.items.values_mut().find(|i| i.name == found.name && i.art == found.art && i.text == found.text && i.cat == found.cat && i.roll == found.roll);
+    let same = ch.items.values_mut().find(|i| same_item(i, &found));
     match same {
         Some(i) => i.qty = (i.qty + amount).min(BIG),
         None => {
@@ -896,12 +926,20 @@ fn take_loot(s: &mut Campaign, c: &mut Ctx, scene: &str, id: &str, item: &str, c
             l.items.shift_remove(item);
         }
     }
+    // ein leer geräumter Beutel verschwindet
+    if from.extra.get("bag").is_some() && from.loot.as_ref().is_some_and(|l| l.items.is_empty()) {
+        scene_mut(s, scene)?.tokens.shift_remove(id);
+    }
     let count = if amount == 1.0 { String::new() } else { format!("{}× ", fmt_num(amount)) };
     let text = format!("{} nimmt {count}{} aus: {title}.", ch.name, found.name);
     s.chars.insert(char.to_string(), ch);
     add_log(s, LogEntry { kind: "sys".into(), text, ..LogEntry::default() }, c.env.now);
     Ok(())
 }
+
+#[path = "things.rs"]
+mod things;
+use things::same_item;
 
 // ───────────── Ausführen ─────────────
 
@@ -1267,7 +1305,7 @@ fn run(s: &mut Campaign, a: &Action, c: &mut Ctx) -> R {
             } else {
                 // Besitzer, Art, GM-Notizen und KI legt nie der Spieler fest.
                 let mut ch = Char { id: id.clone(), owners: Flags::from([(c.from(), true)]), ..Char::default() };
-                for k in ["name", "art", "color", "desc", "values", "items"] {
+                for k in ["name", "art", "color", "desc", "values", "items", "sheet"] {
                     if let Some(x) = raw.get(k) {
                         let (path, value) = player_edit(s, &ch, &[k.to_string()], Some(x))?;
                         ch = edit_char(&id, &ch, &path, value)?;
@@ -1292,6 +1330,13 @@ fn run(s: &mut Campaign, a: &Action, c: &mut Ctx) -> R {
                 let (path, value) = player_edit(s, ch, path, value.as_ref())?;
                 edit_char(id, ch, &path, value)?
             };
+            // neues Aussehen: Figuren auf den Karten, die noch das alte Bild tragen, ziehen mit
+            if next.art != ch.art {
+                let old = ch.art.clone();
+                for t in s.scenes.values_mut().flat_map(|sc| sc.tokens.values_mut()).filter(|t| t.char == *id && t.art == old) {
+                    t.art = next.art.clone();
+                }
+            }
             s.chars.insert(id.clone(), next);
         }
         A::CharDel { id, path } => {
@@ -1381,6 +1426,14 @@ fn run(s: &mut Campaign, a: &Action, c: &mut Ctx) -> R {
             }
         }
         A::LootTake { scene, id, item, char, qty } => take_loot(s, c, scene, id, item, char, *qty)?,
+        A::PropSubmit { char, item, note } => things::submit(s, c, char, item, note)?,
+        A::PropWithdraw { id } => things::withdraw(s, c, id)?,
+        A::PropDecide { id, verdict, item, comment } => things::decide(s, c, id, verdict, item.as_ref(), comment)?,
+        A::ItemGive { from, to, item, qty } => things::give(s, c, from, to, item, *qty)?,
+        A::ItemDrop { scene, char, item, qty } => things::drop_item(s, c, scene, char, item, *qty)?,
+        A::ItemUse { char, item } => things::use_item(s, c, char, item)?,
+        A::SketchPlace { scene, art, x, y, size, name } => things::sketch_place(s, c, scene, art, (*x, *y), *size, name)?,
+        A::SketchDel { scene, id } => things::sketch_del(s, c, scene, id)?,
         A::DrawAdd { scene, draw } => {
             let sc = c.scene_for(s, scene)?;
             if !c.gm() && !s.settings.draw {

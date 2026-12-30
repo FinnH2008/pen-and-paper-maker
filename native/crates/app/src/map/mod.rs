@@ -2,7 +2,9 @@
 mod draw;
 pub mod layers;
 mod menu;
+pub mod sketch;
 pub use draw::health;
+pub use menu::Request;
 
 use crate::art::Art;
 use crate::terrain::{rows_of, Rows, Worker};
@@ -22,17 +24,19 @@ pub enum Tool {
     Fog,
     Measure,
     Ping,
+    Draw,
 }
 
 impl Tool {
     /// (Werkzeug, Name, Symbol, Taste, nur Spielleitung)
-    pub const ALL: [(Tool, &'static str, &'static str, Key, bool); 6] = [
+    pub const ALL: [(Tool, &'static str, &'static str, Key, bool); 7] = [
         (Tool::Select, "Auswählen und ziehen (V)", "arrow-cursor", Key::V, false),
         (Tool::Pan, "Karte schieben (H)", "hand", Key::H, false),
         (Tool::Paint, "Gelände malen (B)", "paint-brush", Key::B, true),
         (Tool::Fog, "Nebel (F)", "fog", Key::F, true),
         (Tool::Measure, "Messen (M)", "measure-tape", Key::M, false),
         (Tool::Ping, "Auf eine Stelle zeigen (P)", "radar-sweep", Key::P, false),
+        (Tool::Draw, "Auf der Karte zeichnen (Z)", "pencil", Key::Z, false),
     ];
 }
 
@@ -60,6 +64,7 @@ pub struct Options {
     pub fog_shape: Shape,
     pub fog_size: u32,
     pub measure: MeasureShape,
+    pub pen: sketch::PenOptions,
 }
 
 impl Default for Options {
@@ -73,6 +78,7 @@ impl Default for Options {
             fog_shape: Shape::Brush,
             fog_size: 3,
             measure: MeasureShape::Line,
+            pen: sketch::PenOptions::default(),
         }
     }
 }
@@ -93,6 +99,8 @@ enum DragKind {
     Stroke { cells: BTreeSet<usize>, prev: Vec2 },
     Click,
     Measure,
+    Sketch { pts: Vec<Vec2> },
+    Erase { gone: BTreeSet<String> },
 }
 
 struct Drag {
@@ -151,6 +159,8 @@ pub struct MapView {
     pings: Vec<Ping>,
     /// Stelle und Figur des Rechtsklicks
     context: (Vec2, Option<String>),
+    /// Wünsche aus dem Rechtsklick-Menü, die der Tisch erfüllt
+    pub requests: Vec<Request>,
     last_rect: Rect,
     started: Instant,
 }
@@ -198,9 +208,15 @@ impl MapView {
             measure: None,
             pings: Vec::new(),
             context: (Vec2::ZERO, None),
+            requests: Vec::new(),
             last_rect: Rect::ZERO,
             started: Instant::now(),
         }
+    }
+
+    /// Mitte des sichtbaren Ausschnitts in Feldern.
+    pub fn view_center(&self) -> (f64, f64) {
+        (f64::from(self.cam.center.x), f64::from(self.cam.center.y))
     }
 
     pub fn fit(&mut self) {
@@ -406,6 +422,7 @@ impl MapView {
         }
         self.input(ui, &resp, v, out);
         self.draw(ui, rect, art, v);
+        self.draw_sketch(&ui.painter_at(rect), rect);
         self.context_menu(&resp, art, v, out);
         resp
     }
@@ -453,7 +470,7 @@ impl MapView {
         }
         if let (Some(mut drag), Some(p)) = (self.drag.take(), pos) {
             let w = self.to_world(rect, p);
-            if !drag.moved && (p.distance(drag.start) > 4.0 || matches!(drag.kind, DragKind::Stroke { .. } | DragKind::Measure)) {
+            if !drag.moved && (p.distance(drag.start) > 4.0 || matches!(drag.kind, DragKind::Stroke { .. } | DragKind::Measure | DragKind::Sketch { .. } | DragKind::Erase { .. })) {
                 drag.moved = true;
                 if let DragKind::Empty { token, .. } = drag.kind {
                     drag.kind = if v.gm && !token && drag.button == PointerButton::Primary { DragKind::Box } else { DragKind::Pan };
@@ -486,6 +503,8 @@ impl MapView {
                         }
                         *prev = w;
                     }
+                    DragKind::Sketch { pts } => Self::sketch_move(self.opts.pen.pen, pts, w),
+                    DragKind::Erase { gone } => self.erase(v, w, gone, out),
                     DragKind::Measure => {
                         let b = measure_point(w, alt);
                         if let Some(m) = &mut self.measure {
@@ -596,6 +615,8 @@ impl MapView {
                     kind = DragKind::Measure;
                 }
                 Tool::Ping => kind = DragKind::Click,
+                Tool::Draw if v.gm || v.state.settings.draw => kind = self.sketch_press(v, w, out),
+                Tool::Draw => {}
             }
         }
         self.drag = Some(Drag { kind, button, start: p, from: w, to: w, moved: false });
@@ -647,6 +668,7 @@ impl MapView {
                 self.selection = picked;
             }
             DragKind::Stroke { cells, .. } => self.commit(sc, cells, out),
+            DragKind::Sketch { pts } => self.sketch_release(v, pts, out),
             DragKind::Area => {
                 let mut cells = BTreeSet::new();
                 let (a, b) = (cell_of(drag.from.min(w)), cell_of(drag.from.max(w)));

@@ -2,7 +2,7 @@
 use super::math::{ease_back, ease_in_out, ease_out, hash};
 use super::{light, now, sprite, tile, Kit};
 use crate::theme;
-use egui::{epaint::Vertex, pos2, vec2, Color32, Context, Id, LayerId, Mesh, Order, Painter, Pos2, Rect, Shape, Stroke, Vec2};
+use egui::{epaint::Vertex, pos2, vec2, Color32, Context, Id, LayerId, Mesh, Order, Painter, Pos2, Rect, Shape, Stroke, Vec2, ViewportId};
 use std::f32::consts::TAU;
 
 struct Part {
@@ -14,12 +14,15 @@ struct Part {
     color: Color32,
     /// Funken fallen und leuchten, Staub steht und verdeckt
     spark: bool,
+    /// Fenster, in dem sie entstanden, und wann
+    home: ViewportId,
+    born: f64,
 }
 
 #[derive(Default)]
 pub struct Fx {
     parts: Vec<Part>,
-    flash: Option<(Color32, f32)>,
+    flash: Option<(Color32, f32, ViewportId)>,
     seed: i32,
 }
 
@@ -34,7 +37,7 @@ impl Kit {
     }
 
     fn spawn(&self, ctx: &Context, at: Pos2, n: usize, speed: f32, color: Color32, spark: bool) {
-        if self.reduced() {
+        if self.reduced() || !self.effects() {
             return;
         }
         let mut fx = self.fx.lock().unwrap();
@@ -53,6 +56,8 @@ impl Kit {
                 size: if spark { 1.6 + r(4) * 2.6 } else { 8.0 + r(4) * 12.0 },
                 color,
                 spark,
+                home: ctx.viewport_id(),
+                born: now(ctx),
             });
         }
         ctx.request_repaint();
@@ -60,13 +65,13 @@ impl Kit {
 
     /// Kurzer Lichtblitz über alles.
     pub fn flash(&self, ctx: &Context, color: Color32, strength: f32) {
-        if !self.reduced() {
-            self.fx.lock().unwrap().flash = Some((color, strength));
+        if !self.reduced() && self.effects() {
+            self.fx.lock().unwrap().flash = Some((color, strength, ctx.viewport_id()));
             ctx.request_repaint();
         }
     }
 
-    /// Funken und Blitze zeichnen: einmal je Bild ganz am Ende aufrufen.
+    /// Funken und Blitze zeichnen: in jedem Fenster einmal je Bild, ganz am Ende.
     pub fn paint_fx(&self, ctx: &Context) {
         let mut fx = self.fx.lock().unwrap();
         if fx.parts.is_empty() && fx.flash.is_none() {
@@ -74,8 +79,11 @@ impl Kit {
         }
         let dt = ctx.input(|i| i.stable_dt).min(0.05);
         let p = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::unique("funken")));
-        for q in &mut fx.parts {
-            q.age += dt;
+        let (here, t) = (ctx.viewport_id(), now(ctx));
+        // abgelaufene auch dann vergessen, wenn ihr Fenster inzwischen zu ist
+        fx.parts.retain(|q| t - q.born < f64::from(q.life));
+        for q in fx.parts.iter_mut().filter(|q| q.home == here) {
+            q.age = (t - q.born) as f32;
             if q.spark {
                 q.vel.y += 520.0 * dt;
                 q.vel *= 1.0 - 1.4 * dt;
@@ -92,8 +100,7 @@ impl Kit {
                 sprite(&p, &self.glow, q.pos, Vec2::splat(q.size * (3.0 - k)), 0.0, q.color.gamma_multiply(k * 0.22));
             }
         }
-        fx.parts.retain(|q| q.age < q.life);
-        if let Some((c, s)) = &mut fx.flash {
+        if let Some((c, s, _)) = fx.flash.as_mut().filter(|f| f.2 == here) {
             p.rect_filled(ctx.content_rect(), 0, light(*c, *s * *s));
             *s -= dt * 1.9;
             if *s <= 0.0 {
@@ -105,6 +112,9 @@ impl Kit {
 
     /// Ziehende Schwaden, unten dichter.
     pub fn fog(&self, p: &Painter, r: Rect, t: f64, color: Color32, strength: f32) {
+        if !self.effects() {
+            return;
+        }
         let t = t as f32;
         for (i, (size, vx, vy)) in [(760.0, 13.0, -3.0), (480.0, -19.0, -5.0)].into_iter().enumerate() {
             let origin = r.min + vec2(vx * t + i as f32 * 90.0, vy * t);
@@ -128,6 +138,9 @@ impl Kit {
 
     /// Aufsteigende Glut im Bereich.
     pub fn embers(&self, p: &Painter, r: Rect, t: f64, n: i32) {
+        if !self.effects() {
+            return;
+        }
         for i in 0..n {
             let h = |k: u32| hash(i, 5, k);
             let speed = 0.035 + 0.06 * h(1);
@@ -147,6 +160,9 @@ impl Kit {
 
     /// Drehende Lichtstrahlen hinter etwas Besonderem.
     pub fn rays(&self, p: &Painter, c: Pos2, radius: f32, t: f64, color: Color32, strength: f32) {
+        if !self.effects() {
+            return;
+        }
         let mut m = Mesh::default();
         for i in 0..18 {
             let a = i as f32 / 18.0 * TAU + t as f32 * if i % 2 == 0 { 0.25 } else { 0.16 };

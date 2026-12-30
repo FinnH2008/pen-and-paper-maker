@@ -12,8 +12,11 @@ pub const VERSION: u32 = 1;
 pub const MAX_MAP: usize = 80;
 pub const LOG_MAX: usize = 1500;
 pub const TEXT_MAX: usize = 4000;
+/// Höchstgröße des gespeicherten Charakterbogens (bleibt unter der Netzgrenze für Aktionen).
+pub const SHEET_MAX: usize = 60_000;
 /// höchstens so viele Einträge in einer Kiste
 pub const MAX_LOOT: usize = 100;
+pub const MAX_LIBRARY: usize = 500;
 pub const TINTS: [&str; 7] = ["day", "dusk", "night", "cave", "blood", "toxic", "neon"];
 pub const WEATHER: [&str; 8] = ["none", "rain", "storm", "snow", "fog", "embers", "leaves", "stars"];
 pub const FIELD_TYPES: [&str; 9] = ["num", "bar", "text", "long", "check", "pips", "select", "calc", "dice"];
@@ -74,6 +77,10 @@ record_with!(Campaign {
     vc: Coll<Vc> = Coll::new(),
     voice_fx: Coll<String> = Coll::new(),
     board: Coll<BoardKey> = Coll::new(),
+    /// Vorratskammer der Spielleitung: selbst angelegte Gegenstände (nie in Spielersichten).
+    #[serde(skip_serializing_if = "IndexMap::is_empty")] library: Coll<Item> = Coll::new(),
+    /// Vorschläge der Spieler; jeder sieht nur seine eigenen.
+    #[serde(skip_serializing_if = "IndexMap::is_empty")] proposals: Coll<Proposal> = Coll::new(),
     #[serde(flatten)] extra: Extra = Extra::new(),
 });
 
@@ -144,6 +151,10 @@ record_with!(Char {
     #[serde(skip_serializing_if = "String::is_empty")] gm: String = String::new(),
     values: IndexMap<String, Value> = IndexMap::new(),
     items: Coll<Item> = Coll::new(),
+    /// Charakterbogen der App (JSON); gehört dem Besitzer
+    #[serde(skip_serializing_if = "String::is_empty")] sheet: String = String::new(),
+    /// Entscheidungen der Spielleitung über eigene Zauber/Talente (JSON); setzt nur sie
+    #[serde(skip_serializing_if = "String::is_empty")] grants: String = String::new(),
     shared: bool = false,
     #[serde(skip_serializing_if = "String::is_empty")] folder: String = String::new(),
     #[serde(skip_serializing_if = "Option::is_none")] ai: Option<Ai> = None,
@@ -166,7 +177,45 @@ record_with!(Item {
     /// "item" | "skill"
     cat: String = "item".into(),
     n: f64 = 0.0,
+    /// Eigenschaften selbst angelegter Gegenstände
+    #[serde(skip_serializing_if = "Option::is_none")] props: Option<ItemProps> = None,
 });
+
+record!(ItemProps {
+    /// "waffe" | "ruestung" | "trank" | "wunder" | "gegenstand"
+    kind: String,
+    /// "gewoehnlich" | "ungewoehnlich" | "selten" | "einzigartig"
+    rarity: String,
+    level: u32,
+    /// in Silber
+    price: u32,
+    effects: Vec<ItemEffect>,
+});
+
+record!(ItemEffect {
+    /// Ziel wie in pnp-rules ("rk", "angriff", …)
+    z: String,
+    w: i32,
+});
+
+record!(Proposal {
+    id: String,
+    /// Spieler-id
+    from: String,
+    char: String,
+    item: Item,
+    note: String,
+    /// "open" | "ok" | "changed" | "no"
+    status: String,
+    comment: String,
+    /// Fassung des Spielers, falls die Spielleitung geändert hat
+    #[serde(skip_serializing_if = "Option::is_none")] original: Option<Item>,
+    n: f64,
+});
+
+/// Arten eigener Gegenstände; die erste gilt, wenn nichts Gültiges angegeben ist.
+pub const ITEM_KINDS_DEFAULT: [&str; 5] = ["gegenstand", "waffe", "ruestung", "trank", "wunder"];
+pub const RARITIES: [&str; 4] = ["gewoehnlich", "ungewoehnlich", "selten", "einzigartig"];
 
 record_with!(Scene {
     id: String = String::new(),
