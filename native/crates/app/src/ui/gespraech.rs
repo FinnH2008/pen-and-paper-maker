@@ -73,7 +73,7 @@ impl Gespraech {
                             }
                         });
                     });
-                    if let Some(say) = s.lage.says.get(&cid).filter(|say| !say.stage) {
+                    if let Some(say) = s.lage.says.get(&cid).filter(|say| !say.stage && !s.lage.draft.contains_key(&cid)) {
                         self.called.clone_from(&say.text);
                     }
                     self.history(ui, s, &cid, &name);
@@ -100,9 +100,11 @@ impl Gespraech {
         let mut lines: Vec<_> = s.state.log.values().filter(|e| e.kind == "chat" && (e.to_npc == cid || e.as_char == cid)).collect();
         lines.sort_by_key(|e| e.n);
         egui::ScrollArea::vertical().id_salt("verlauf").max_height(230.0).min_scrolled_height(120.0).stick_to_bottom(true).auto_shrink([false, true]).show(ui, |ui| {
+            // die Antwort, während sie entsteht
+            let coming = s.lage.draft.get(cid);
             // Antworten stehen schon im Verlauf; Zurufe nur hier
-            let called = !self.called.is_empty() && !lines.iter().any(|e| e.text.starts_with(self.called.trim_end_matches('…')));
-            if lines.is_empty() && !called {
+            let called = coming.is_none() && !self.called.is_empty() && !lines.iter().any(|e| e.text.starts_with(self.called.trim_end_matches('…')) || e.text.ends_with(self.called.trim_start_matches('…')));
+            if lines.is_empty() && !called && coming.is_none() {
                 widgets::hint(ui, format!("Sprich {name} an."));
             }
             for e in lines.iter().skip(lines.len().saturating_sub(40)) {
@@ -110,6 +112,10 @@ impl Gespraech {
                 let whisper = if e.to.is_some() { " (leise)" } else { "" };
                 ui.label(RichText::new(format!("{}{whisper}", e.name)).font(bold(13.0)).color(if own { theme::BRASS_HI } else { theme::TEAL }));
                 ui.add(egui::Label::new(RichText::new(&e.text).font(body(15.0)).color(theme::INK)).wrap());
+            }
+            if let Some(coming) = coming {
+                ui.label(RichText::new(format!("{name} …")).font(bold(13.0)).color(theme::BRASS_HI));
+                ui.add(egui::Label::new(RichText::new(&coming.text).font(body(15.0)).color(theme::INK)).wrap());
             }
             if called {
                 ui.label(RichText::new(format!("{name} ruft")).font(bold(13.0)).color(theme::BRASS_HI));

@@ -89,9 +89,9 @@ fn die_ki_waehlt_nur_aus_dem_angebot() {
         difficulty: "sehr schwer".into(),
         success: words(&["tür_auf", "schaden_groß", "alles Gold", "nimm_krone", "ziel_schaden_groß"]),
         failure: words(&["tür_auf", "liegend", "ziel_fliegt_weg"]),
-        ok_text: "Die Tür kracht aus den Angeln.".into(),
-        fail_text: "-".into(),
     };
+    // ein von der Spielleitung geschriebener Satz bleibt stehen
+    let base = Plan { ok_text: "Die Tür kracht aus den Angeln.".into(), ..base };
     let plan = from_model(&c, &w, &base, &raw);
     assert_eq!(plan.success, [Effect::OpenDoor { x: 5, y: 2 }]);
     // Misslingen öffnet keine Tür
@@ -149,6 +149,13 @@ fn tuer_auf_und_alle_folgen_greifen() {
     }
     assert_eq!(door_state(&c.scenes[&sid], (5, 2)), Some("locked"));
     assert!(story(&c, &w, &plan, false, &out).contains("Schaden"));
+
+    // erzählt wird nur, was eintritt: Was es nicht gibt, wird weder genommen noch erwähnt
+    let (c, _) = table();
+    let take = Plan { aim: Aim::Token("tj".into()), success: vec![Effect::TakeItem { from: "jost".into(), item: "schluessel".into() }], ..Plan::default() };
+    let out = resolve(&c, &w, &take, true);
+    assert!(out.actions.is_empty() && out.skipped == 1);
+    assert_eq!(story(&c, &w, &take, true, &out), "Dabei ändert sich nichts.");
 }
 
 #[test]

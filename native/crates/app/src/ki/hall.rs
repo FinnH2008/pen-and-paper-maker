@@ -1,5 +1,6 @@
 //! Der Saal beim Host: wer gerade reden darf, wer als Nächstes beantwortet wird und was alle davon sehen.
-//! Immer nur eine Figur antwortet; die nächste erst, wenn die vorige ausgesprochen hat.
+//! Immer nur eine Antwort entsteht; ihre Sätze werden gehört, sobald sie fertig sind, und die nächste entsteht
+//! schon, während die vorige noch vorgelesen wird.
 use super::deeds::{self, Deed, Raw};
 use super::desk::{Card, Desk};
 use super::life::{Cmd, Life, Table, PULSE};
@@ -51,6 +52,16 @@ pub struct Lage {
     pub looks: BTreeMap<String, (f32, f32)>,
     /// Person → Figur → wie sehr sie ihr traut (0 … 3); jede Person bekommt nur das Eigene
     pub trust: BTreeMap<String, BTreeMap<String, u8>>,
+    /// Figur → was von ihrer Antwort schon da ist, während der Rest noch entsteht
+    pub draft: BTreeMap<String, Draft>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Draft {
+    /// nur für diese Person (leise gesprochen); leer: für alle
+    pub to: String,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -76,6 +87,7 @@ impl Lage {
             says: keep(&self.says, seen),
             looks: keep(&self.looks, seen),
             trust: self.trust.get(pid).map(|t| (pid.to_string(), t.clone())).into_iter().collect(),
+            draft: self.draft.iter().filter(|d| d.1.to.is_empty() || d.1.to == pid).map(|d| (d.0.clone(), d.1.clone())).collect(),
         }
     }
 }
@@ -90,17 +102,28 @@ struct Talk {
     text: String,
 }
 
+/// Die Antwort, die gerade entsteht
 struct Active {
     talk: Talk,
     since: Instant,
-    /// Die Antwort wird bis dahin vorgelesen.
-    until: Option<Instant>,
+    /// die schon fertigen Sätze
+    heard: String,
+}
+
+/// Die fertige Antwort wird noch vorgelesen; die nächste darf schon entstehen.
+struct Speaking {
+    npc: String,
+    pid: String,
+    until: Instant,
 }
 
 #[derive(Default)]
 pub struct Hall {
     queue: VecDeque<Talk>,
     active: Option<Active>,
+    speaking: Option<Speaking>,
+    /// bis dahin ist die Lautsprecher-Schlange voll
+    audio_end: Option<Instant>,
     last: u64,
     /// Aufnahmen, die gerade erkannt werden: (Person, Figur)
     hearing: Vec<(String, String)>,
@@ -143,6 +166,8 @@ struct Walk {
 const STROLL: Duration = Duration::from_millis(320);
 /// So lang darf eine Sprechblase werden.
 const BUBBLE_MAX: usize = 140;
+/// Kennungen der Sprechblasen entstehender Antworten
+const DRAFTS: u64 = 1 << 41;
 
 /// So viel darf eine Person auf einmal sagen (Zeichen).
 const SAID_MAX: usize = 1200;
@@ -150,6 +175,15 @@ const QUEUE_MAX: usize = 24;
 const PENDING_MAX: usize = 8;
 const STEP: Duration = Duration::from_millis(170);
 const MOOD: Duration = Duration::from_secs(8);
+
+/// Das Ende eines langen Textes: die Sprechblase zeigt, was gerade dazukommt.
+fn tail(text: &str, max: usize) -> String {
+    let len = text.chars().count();
+    match len > max {
+        true => format!("…{}", text.chars().skip(len + 1 - max).collect::<String>()),
+        false => text.into(),
+    }
+}
 
 /// Darf man mit dieser Figur reden?
 pub fn talkable(state: &Campaign, cid: &str) -> bool {
@@ -230,7 +264,8 @@ fn job(state: &Campaign, talk: &Talk, think: bool) -> Option<ReplyJob> {
 impl Hall {
     fn busy(&self, npc: &str, pid: &str) -> bool {
         let mine = |t: &Talk| t.npc == npc && t.pid == pid;
-        self.queue.iter().any(mine) || self.active.as_ref().is_some_and(|a| mine(&a.talk)) || self.hearing.iter().any(|h| h.0 == pid && h.1 == npc)
+        let spoken = self.speaking.as_ref().is_some_and(|s| s.npc == npc && s.pid == pid);
+        self.queue.iter().any(mine) || spoken || self.active.as_ref().is_some_and(|a| mine(&a.talk)) || self.hearing.iter().any(|h| h.0 == pid && h.1 == npc)
     }
 
     /// Eine Ansprache aus dem Protokoll anstellen. Von derselben Person wartet höchstens eine.
@@ -251,12 +286,28 @@ impl Hall {
 
     pub(super) fn result(&mut self, out: Out, session: &mut Session, audio: &Audio, toasts: &mut Toasts) {
         match out {
-            Out::Reply { id, result, audio: sound } => {
-                if !self.active.as_ref().is_some_and(|a| a.talk.id == id && a.until.is_none()) {
+            Out::Part { id, text, sound } => {
+                let Some(active) = self.active.as_mut().filter(|a| a.talk.id == id) else { return };
+                if !talkable(&session.state, &active.talk.npc) {
                     return;
                 }
-                let Some(active) = &mut self.active else { return };
-                let talk = &active.talk;
+                if !active.heard.is_empty() {
+                    active.heard.push(' ');
+                }
+                active.heard.push_str(&text);
+                if let Some(s) = sound.filter(|s| s.rate > 0) {
+                    let npc = &active.talk.npc;
+                    let fx = session.state.chars.get(npc).and_then(|c| c.ai.as_ref()).map(|a| a.voice_fx.clone()).unwrap_or_default();
+                    let now = Instant::now();
+                    let from = self.audio_end.map_or(now, |end| end.max(now));
+                    self.audio_end = Some(from + Duration::from_secs_f32((s.samples.len() as f32 / s.rate as f32).min(90.0)));
+                    audio.play_speech(&s.samples, s.rate, &fx);
+                    session.send_npc_voice(active.talk.private.then_some(active.talk.pid.as_str()), s.rate, &fx, &s.samples);
+                }
+            }
+            Out::Reply { id, result } => {
+                let Some(active) = self.active.take_if(|a| a.talk.id == id) else { return };
+                let talk = active.talk;
                 match result {
                     Ok((text, memory)) if talkable(&session.state, &talk.npc) => {
                         let to = if talk.private { json!({ talk.pid.as_str(): true }) } else { Value::Null };
@@ -266,20 +317,12 @@ impl Hall {
                             self.life.speak(&talk.npc, &pnp_core::util::cut(&text, BUBBLE_MAX), now);
                         }
                         session.dispatch(json!({ "type": "set", "path": ["chars", talk.npc, "ai", "memory"], "value": memory }));
-                        let fx = session.state.chars.get(&talk.npc).and_then(|c| c.ai.as_ref()).map(|a| a.voice_fx.clone()).unwrap_or_default();
-                        let mut secs = 1.5;
-                        if let Some(s) = sound.filter(|s| s.rate > 0) {
-                            secs = s.samples.len() as f32 / s.rate as f32 + 0.5;
-                            audio.play_speech(&s.samples, s.rate, &fx);
-                            session.send_npc_voice(talk.private.then_some(talk.pid.as_str()), s.rate, &fx, &s.samples);
-                        }
-                        active.until = Some(Instant::now() + Duration::from_secs_f32(secs.min(90.0)));
+                        let now = Instant::now();
+                        let until = self.audio_end.filter(|end| *end > now).map_or(now + Duration::from_millis(1500), |end| end + Duration::from_millis(500));
+                        self.speaking = Some(Speaking { npc: talk.npc, pid: talk.pid, until });
                     }
-                    Ok(_) => self.active = None,
-                    Err(e) => {
-                        toasts.error(e);
-                        self.active = None;
-                    }
+                    Ok(_) => {}
+                    Err(e) => toasts.error(e),
                 }
             }
             Out::Memory { npc, before, text } => {
@@ -443,6 +486,7 @@ impl Hall {
         let mut out: BTreeMap<String, String> = self.queue.iter().map(|t| (t.npc.clone(), t.pid.clone())).collect();
         out.extend(self.hearing.iter().filter(|h| !h.1.is_empty()).map(|h| (h.1.clone(), h.0.clone())));
         out.extend(session.floor.iter().map(|(npc, holder, _)| (npc.to_string(), holder.to_string())));
+        out.extend(self.speaking.as_ref().map(|s| (s.npc.clone(), s.pid.clone())));
         out.extend(self.active.as_ref().map(|a| (a.talk.npc.clone(), a.talk.pid.clone())));
         out.extend(self.pult.talkers().map(|npc| (npc.to_string(), "gm".into())));
         out
@@ -482,12 +526,12 @@ impl Hall {
         if let Some(call) = self.life.last_call(&job.npc, clock) {
             job.surroundings.push_str(&format!("\nDu hast eben gerufen: „{call}“"));
         }
-        job.surroundings.push_str(&format!("\nWomit du gerade beschäftigt bist: {}.", life_data::doing(ch, life_data::time_of_day(state))));
+        job.surroundings.push_str(&format!("\nNebenbei (nur erwähnen, wenn jemand danach fragt): {}.", life_data::doing(ch, life_data::time_of_day(state))));
     }
 
     /// Niemand wartet auf eine Antwort.
     pub(super) fn idle(&self) -> bool {
-        self.active.is_none() && self.queue.is_empty() && self.hearing.is_empty() && self.pult.idle()
+        self.active.is_none() && self.speaking.is_none() && self.queue.is_empty() && self.hearing.is_empty() && self.pult.idle()
     }
 
     pub(super) fn walking(&self) -> bool {
@@ -495,9 +539,12 @@ impl Hall {
     }
 
     /// Die laufende Antwort abbrechen (Spielleitung).
-    fn skip(&mut self, audio: &Audio) {
+    fn skip(&mut self, audio: &Audio, motor: &mut Motor) {
         audio.stop_speech();
-        self.active = None;
+        if let Some(a) = self.active.take() {
+            motor.skip(a.talk.id);
+        }
+        (self.speaking, self.audio_end) = (None, None);
     }
 
     /// Gibt zurück, wann spätestens wieder nachgesehen werden soll.
@@ -542,21 +589,23 @@ impl Hall {
         if !brain {
             self.queue.clear();
         }
-        let over = self.active.as_ref().is_some_and(|a| match a.until {
-            Some(until) => now >= until,
-            None => now.duration_since(a.since) > Duration::from_secs(240),
-        });
-        if over {
-            if let Some(a) = self.active.take() {
-                session.floor.touch(&a.talk.npc, now);
-            }
+        if let Some(a) = self.active.take_if(|a| now.duration_since(a.since) > Duration::from_secs(240)) {
+            motor.skip(a.talk.id);
+            session.floor.touch(&a.talk.npc, now);
+        }
+        if let Some(s) = self.speaking.take_if(|s| now >= s.until) {
+            session.floor.touch(&s.npc, now);
         }
         if self.active.is_none() && !self.pult.speaking() && info.loaded.is_some() {
             while let Some(talk) = self.queue.pop_front() {
                 if let Some(mut job) = job(&session.state, &talk, self.think).filter(|_| talkable(&session.state, &talk.npc)) {
                     self.remind(&session.state, &mut job);
+                    // liegt schon eine Aufgabe bei der Spielleitung, wird nicht gleich die nächste erfunden
+                    if self.pending.iter().any(|d| d.npc == talk.npc && d.pid == talk.pid && matches!(d.act, deeds::Act::Quest { .. })) {
+                        job.menu.new_quest = false;
+                    }
                     motor.submit(Job::Reply(Box::new(job)));
-                    self.active = Some(Active { talk, since: now, until: None });
+                    self.active = Some(Active { talk, since: now, heard: String::new() });
                     break;
                 }
             }
@@ -570,7 +619,7 @@ impl Hall {
             self.moods.insert(cid, (mood, now + MOOD));
         }
         let walking = self.pult.talkers().next().is_some_and(|a| self.walks.iter().any(|w| w.npc == a && !w.idle));
-        let ears = pult::Ears { tts: info.tts, replying: self.active.is_some(), walking };
+        let ears = pult::Ears { tts: info.tts, replying: self.active.is_some() || self.speaking.is_some(), walking };
         let talk = self.pult.tick(session, now, ears);
         if let Some(job) = talk.job {
             motor.submit(job);
@@ -587,13 +636,23 @@ impl Hall {
             says.insert(npc.into(), Say { text: text.into(), stage: false, n });
         }
         looks.extend(self.pult.looks(&session.state));
+        // die entstehende Antwort: im Gesprächsfenster und, wenn laut gesprochen, über der Figur
+        let mut draft = BTreeMap::new();
+        if let Some(a) = self.active.as_ref().filter(|a| !a.heard.is_empty()) {
+            let talk = &a.talk;
+            let to = if talk.private { talk.pid.clone() } else { String::new() };
+            if !talk.private {
+                says.insert(talk.npc.clone(), Say { text: tail(&a.heard, BUBBLE_MAX), stage: false, n: DRAFTS + talk.id });
+            }
+            draft.insert(talk.npc.clone(), Draft { to, text: a.heard.clone() });
+        }
         let mut trust: BTreeMap<String, BTreeMap<String, u8>> = BTreeMap::new();
         for ch in session.state.chars.values().filter(|c| c.kind == "npc") {
             for (person, t) in life_data::trusted(ch) {
                 trust.entry(person).or_default().insert(ch.id.clone(), t.level() as u8);
             }
         }
-        let mut lage = Lage { ready: info.loaded.is_some(), ears: info.stt, npcs: BTreeMap::new(), moods, says, looks, trust };
+        let mut lage = Lage { ready: info.loaded.is_some(), ears: info.stt, npcs: BTreeMap::new(), moods, says, looks, trust, draft };
         for (npc, holder, waiting) in session.floor.iter() {
             lage.npcs.insert(npc.into(), Spot { holder: holder.into(), waiting: waiting.map(String::from).collect(), phase: String::new() });
         }
@@ -604,8 +663,11 @@ impl Hall {
         for (_, npc) in self.hearing.iter().filter(|h| !h.1.is_empty()) {
             phase(npc, "listening");
         }
+        if let Some(s) = &self.speaking {
+            phase(&s.npc, "speaking");
+        }
         if let Some(a) = &self.active {
-            phase(&a.talk.npc, if a.until.is_some() { "speaking" } else { "thinking" });
+            phase(&a.talk.npc, if a.heard.is_empty() { "thinking" } else { "speaking" });
         }
         session.tell_lage(lage);
     }
@@ -613,7 +675,7 @@ impl Hall {
 
 impl super::Ki {
     pub fn skip(&mut self, audio: &Audio) {
-        self.hall.skip(audio);
+        self.hall.skip(audio, &mut self.motor);
     }
 
     /// Vorschläge der Figuren, die auf die Spielleitung warten
@@ -687,8 +749,8 @@ impl super::Ki {
         if !self.hall.moods.is_empty() && self.hall.active.is_none() {
             return Some(Duration::from_secs(1));
         }
-        if let Some(until) = self.hall.active.as_ref().and_then(|a| a.until) {
-            return Some(until.saturating_duration_since(Instant::now()));
+        if let Some(speaking) = &self.hall.speaking {
+            return Some(speaking.until.saturating_duration_since(Instant::now()));
         }
         (session.floor.iter().next().is_some() || self.hall.active.is_some()).then_some(Duration::from_secs(1))
     }

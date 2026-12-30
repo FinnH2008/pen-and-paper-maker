@@ -42,6 +42,7 @@ pub struct Plan {
     pub check: Option<Check>,
     pub success: Vec<Effect>,
     pub failure: Vec<Effect>,
+    /// was die Spielleitung selbst dazu erzählen will; leer: aus den eingetretenen Folgen
     pub ok_text: String,
     pub fail_text: String,
 }
@@ -580,23 +581,11 @@ pub struct Raw {
     pub difficulty: String,
     pub success: Vec<String>,
     pub failure: Vec<String>,
-    pub ok_text: String,
-    pub fail_text: String,
 }
 
 fn norm(s: &str) -> String {
     let s = s.to_lowercase().replace('ä', "ae").replace('ö', "oe").replace('ü', "ue").replace('ß', "ss");
     s.chars().filter(|c| c.is_alphanumeric()).collect()
-}
-
-fn sentence(s: &str) -> String {
-    let s: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let s = s.trim_matches(['"', '„', '“', '*', '-', ' ']);
-    if s.chars().count() < 6 {
-        return String::new();
-    }
-    cut(s, 260)
 }
 
 /// Aus der Antwort wird ein geprüfter Vorschlag; wo sie nichts Brauchbares sagt, bleibt `base`.
@@ -634,7 +623,6 @@ pub fn from_model(state: &Campaign, w: &Wish, base: &Plan, raw: &Raw) -> Plan {
         plan.failure.clear();
     }
     open_first(state, w, &mut plan.success);
-    (plan.ok_text, plan.fail_text) = (sentence(&raw.ok_text), sentence(&raw.fail_text));
     lock_dc(state, w, &mut plan);
     plan
 }
@@ -699,8 +687,8 @@ pub struct Outcome {
 }
 
 /// Probeweise ausführen, damit spätere Wege die geöffnete Tür und neue Plätze kennen.
-fn imagine(sim: &mut Campaign, action: &Value) {
-    let _ = pnp_rules::fight::apply(sim, action, &Actor::Gm, &mut Env::new(), &|_, _| None);
+fn imagine(sim: &mut Campaign, action: &Value) -> bool {
+    pnp_rules::fight::apply(sim, action, &Actor::Gm, &mut Env::new(), &|_, _| None).is_ok()
 }
 
 /// Die Aktionen zu den Folgen, gegen den jetzigen Stand geprüft.
@@ -721,9 +709,13 @@ pub fn resolve(state: &Campaign, w: &Wish, plan: &Plan, success: bool) -> Outcom
             out.skipped += 1;
             continue;
         }
-        let act = |out: &mut Outcome, sim: &mut Campaign, a: Value| {
-            imagine(sim, &a);
-            out.actions.push(a);
+        // nur was wirklich geht, wird getan und erzählt
+        let act = |out: &mut Outcome, sim: &mut Campaign, a: Value| -> bool {
+            let ok = imagine(sim, &a);
+            if ok {
+                out.actions.push(a);
+            }
+            ok
         };
         // Weg einer Figur, ausgehend vom gedachten Stand
         let walk_to = |out: &mut Outcome, sim: &mut Campaign, cid: &str, path: &dyn Fn(&Campaign, &Scene, &Token) -> Vec<Cell>| -> bool {
@@ -748,17 +740,20 @@ pub fn resolve(state: &Campaign, w: &Wish, plan: &Plan, success: bool) -> Outcom
         let heroes = |sim: &Campaign, sc: &Scene| -> Vec<Cell> { sc.tokens.values().filter(|t| sim.chars.get(&t.char).is_some_and(|c| c.kind == "pc")).map(cell_of).collect() };
         match effect {
             Effect::OpenDoor { x, y } => {
-                act(&mut out, &mut sim, json!({ "type": "terrain.paint", "scene": sid, "ch": "O", "cells": [x, y] }));
+                if !act(&mut out, &mut sim, json!({ "type": "terrain.paint", "scene": sid, "ch": "O", "cells": [x, y] })) {
+                    out.skipped += 1;
+                    continue;
+                }
                 let key = door_key(&sid, *x, *y);
                 if proben::locks(state).contains_key(&key) {
                     act(&mut out, &mut sim, json!({ "type": "del", "path": [proben::LOCKS, key] }));
                 }
-                act(&mut out, &mut sim, json!({ "type": "sfx", "id": "door" }));
+                out.actions.push(json!({ "type": "sfx", "id": "door" }));
                 out.also.push("Die Tür ist offen.".into());
             }
             Effect::Through { x, y } => {
                 let door = (*x, *y);
-                walk_to(&mut out, &mut sim, &me, &|_, sc, t| {
+                let through = walk_to(&mut out, &mut sim, &me, &|_, sc, t| {
                     if door_state(sc, door) != Some("open") {
                         return Vec::new();
                     }
@@ -766,31 +761,47 @@ pub fn resolve(state: &Campaign, w: &Wish, plan: &Plan, success: bool) -> Outcom
                     let beyond = (door.0 + (door.0 - from.0).signum(), door.1 + (door.1 - from.1).signum());
                     walk::towards(sc, t, beyond, true).or_else(|| walk::towards(sc, t, door, true)).unwrap_or_default()
                 });
+                if through {
+                    out.also.push(format!("{name} geht durch die Tür."));
+                }
             }
             Effect::OpenChest { token } => {
-                act(&mut out, &mut sim, set(&["scenes", &sid, "tokens", token, "loot", "state"], "open".into()));
+                if !act(&mut out, &mut sim, set(&["scenes", &sid, "tokens", token, "loot", "state"], "open".into())) {
+                    out.skipped += 1;
+                    continue;
+                }
                 if proben::locks(state).contains_key(token) {
                     act(&mut out, &mut sim, json!({ "type": "del", "path": [proben::LOCKS, token] }));
                 }
-                act(&mut out, &mut sim, json!({ "type": "sfx", "id": "chest" }));
-                out.also.push("Offen!".into());
+                out.actions.push(json!({ "type": "sfx", "id": "chest" }));
+                let thing = state.scenes.get(&sid).and_then(|s| s.tokens.get(token)).map_or_else(String::new, |t| token_name(state, t));
+                out.also.push(format!("Jetzt offen: {thing}."));
             }
             Effect::Approach { token, x, y } => {
-                let goal = state.scenes.get(&sid).and_then(|s| s.tokens.get(token)).map_or((*x, *y), cell_of);
+                let goal = state.scenes.get(&sid).and_then(|s| s.tokens.get(token));
+                let cell = goal.map_or((*x, *y), cell_of);
                 let onto = token.is_empty();
-                walk_to(&mut out, &mut sim, &me, &|_, sc, t| walk::towards(sc, t, goal, onto).unwrap_or_default());
+                if walk_to(&mut out, &mut sim, &me, &|_, sc, t| walk::towards(sc, t, cell, onto).unwrap_or_default()) {
+                    out.also.push(goal.map_or_else(|| format!("{name} kommt dorthin."), |g| format!("{name} steht jetzt bei: {}.", token_name(state, g))));
+                }
             }
             Effect::Hide => {
-                walk_to(&mut out, &mut sim, &me, &|sim, sc, t| {
+                let hidden = walk_to(&mut out, &mut sim, &me, &|sim, sc, t| {
                     let watchers = sc.tokens.values().filter(|o| sim.chars.get(&o.char).is_some_and(is_foe));
                     walk::hide_from(sc, t, watchers).unwrap_or_default()
                 });
+                if hidden {
+                    out.also.push(format!("{name} verschwindet außer Sicht."));
+                }
             }
             Effect::Retreat => {
-                walk_to(&mut out, &mut sim, &me, &|sim, sc, t| {
+                let back = walk_to(&mut out, &mut sim, &me, &|sim, sc, t| {
                     let foes: Vec<Cell> = sc.tokens.values().filter(|o| sim.chars.get(&o.char).is_some_and(is_foe)).map(cell_of).collect();
                     walk::away(sc, t, &foes, 4)
                 });
+                if back {
+                    out.also.push(format!("{name} weicht zurück."));
+                }
             }
             Effect::Alarm => {
                 let Some((sc, t)) = actor(state, w) else { continue };
@@ -803,20 +814,27 @@ pub fn resolve(state: &Campaign, w: &Wish, plan: &Plan, success: bool) -> Outcom
                         path.into_iter().take(6).collect()
                     });
                 }
-                out.also.push("Der Lärm bleibt nicht unbemerkt.".into());
+                if !alerted.is_empty() {
+                    out.also.push("Der Lärm bleibt nicht unbemerkt.".into());
+                }
             }
             Effect::Distract { npc } => {
                 out.moods.push((npc.clone(), "ueberrascht"));
-                walk_to(&mut out, &mut sim, npc, &|sim, sc, t| walk::away(sc, t, &heroes(sim, sc), 4));
-                out.also.push(format!("{} ist abgelenkt.", name_of(state, npc)));
+                let gone = walk_to(&mut out, &mut sim, npc, &|sim, sc, t| walk::away(sc, t, &heroes(sim, sc), 4));
+                let who = name_of(state, npc);
+                out.also.push(if gone { format!("{who} ist abgelenkt und geht beiseite.") } else { format!("{who} ist abgelenkt.") });
             }
             Effect::Flee { npc } => {
                 out.moods.push((npc.clone(), "angst"));
-                walk_to(&mut out, &mut sim, npc, &|sim, sc, t| walk::away(sc, t, &heroes(sim, sc), 10));
-                out.also.push(format!("{} ergreift die Flucht.", name_of(state, npc)));
+                let gone = walk_to(&mut out, &mut sim, npc, &|sim, sc, t| walk::away(sc, t, &heroes(sim, sc), 10));
+                let who = name_of(state, npc);
+                out.also.push(if gone { format!("{who} ergreift die Flucht.") } else { format!("{who} bekommt es mit der Angst, kann aber nicht fort.") });
             }
             Effect::Attitude { npc, to } => {
-                act(&mut out, &mut sim, set(&["chars", npc, "ai", "attitude"], to.as_str().into()));
+                if !act(&mut out, &mut sim, set(&["chars", npc, "ai", "attitude"], to.as_str().into())) {
+                    out.skipped += 1;
+                    continue;
+                }
                 match to.as_str() {
                     "freundlich" => out.moods.push((npc.clone(), "froh")),
                     "feindlich" => out.moods.push((npc.clone(), "wuetend")),
@@ -827,7 +845,10 @@ pub fn resolve(state: &Campaign, w: &Wish, plan: &Plan, success: bool) -> Outcom
             Effect::Damage { who, level } | Effect::Heal { who, level } => {
                 let harm = matches!(effect, Effect::Damage { .. });
                 let amount = pnp_core::dice::roll(level.formula(), &mut |_| 0.0, &mut random).map_or(1, |r| r.total as i64);
-                act(&mut out, &mut sim, json!({ "type": "fight.hp", "who": who, "delta": if harm { -amount } else { amount } }));
+                if !act(&mut out, &mut sim, json!({ "type": "fight.hp", "who": who, "delta": if harm { -amount } else { amount } })) {
+                    out.skipped += 1;
+                    continue;
+                }
                 // Zahlen von Gegnern bleiben geheim
                 let target = name_of(state, who);
                 out.facts.push(match (harm, pc(who)) {
@@ -838,43 +859,64 @@ pub fn resolve(state: &Campaign, w: &Wish, plan: &Plan, success: bool) -> Outcom
                 });
             }
             Effect::Cond { who, cond } => {
-                act(&mut out, &mut sim, json!({ "type": "fight.cond", "who": who, "cond": cond, "stage": 1 }));
+                if !act(&mut out, &mut sim, json!({ "type": "fight.cond", "who": who, "cond": cond, "stage": 1 })) {
+                    out.skipped += 1;
+                    continue;
+                }
                 let what = CONDS.iter().find(|c| c.0 == cond).map_or("ist betroffen", |c| c.1);
                 out.facts.push(format!("{} {what}.", name_of(state, who)));
             }
             Effect::TakeItem { from, item } => {
-                act(&mut out, &mut sim, json!({ "type": "item.give", "from": from, "to": me, "item": item, "qty": 1 }));
-                out.facts.push(format!("{name} hat jetzt: {}.", item_name(from, item)));
+                if act(&mut out, &mut sim, json!({ "type": "item.give", "from": from, "to": me, "item": item, "qty": 1 })) {
+                    out.facts.push(format!("{name} hat jetzt: {}.", item_name(from, item)));
+                } else {
+                    out.skipped += 1;
+                }
             }
             Effect::TakeSilver { from, n } => {
-                act(&mut out, &mut sim, json!({ "type": "deal.npc", "npc": from, "char": me, "silver": n, "give": true }));
-                out.facts.push(format!("{name} hat {n} Silber mehr."));
+                if act(&mut out, &mut sim, json!({ "type": "deal.npc", "npc": from, "char": me, "silver": n, "give": true })) {
+                    out.facts.push(format!("{name} hat {n} Silber mehr."));
+                } else {
+                    out.skipped += 1;
+                }
             }
             Effect::LoseItem { item } => {
-                act(&mut out, &mut sim, json!({ "type": "item.drop", "scene": sid, "char": me, "item": item, "qty": 1 }));
-                out.facts.push(format!("{name} verliert: {}.", item_name(&me, item)));
+                if act(&mut out, &mut sim, json!({ "type": "item.drop", "scene": sid, "char": me, "item": item, "qty": 1 })) {
+                    out.facts.push(format!("{name} verliert: {}.", item_name(&me, item)));
+                } else {
+                    out.skipped += 1;
+                }
             }
             Effect::GiveItem { to, item } => {
-                act(&mut out, &mut sim, json!({ "type": "item.give", "from": me, "to": to, "item": item, "qty": 1 }));
-                out.facts.push(format!("{} hat jetzt: {}.", name_of(state, to), item_name(&me, item)));
+                if act(&mut out, &mut sim, json!({ "type": "item.give", "from": me, "to": to, "item": item, "qty": 1 })) {
+                    out.facts.push(format!("{} hat jetzt: {}.", name_of(state, to), item_name(&me, item)));
+                } else {
+                    out.skipped += 1;
+                }
             }
             Effect::Reveal => {
                 let found = hidden_near(state, w, &plan.aim);
-                for (id, _) in &found {
-                    act(&mut out, &mut sim, set(&["scenes", &sid, "tokens", id, "hidden"], false.into()));
+                let mut names = Vec::new();
+                for (id, thing) in &found {
+                    if act(&mut out, &mut sim, set(&["scenes", &sid, "tokens", id, "hidden"], false.into())) {
+                        names.push(thing.as_str());
+                    }
                 }
-                let names: Vec<&str> = found.iter().map(|f| f.1.as_str()).collect();
-                out.facts.push(format!("Entdeckt: {}.", names.join(", ")));
+                if !names.is_empty() {
+                    out.facts.push(format!("Entdeckt: {}.", names.join(", ")));
+                }
             }
             Effect::ClearFog => {
                 let Some(cells) = state.scenes.get(&sid).zip(spot(state, w, &plan.aim)).map(|(sc, at)| fogged(sc, at)) else { continue };
-                act(&mut out, &mut sim, json!({ "type": "fog.paint", "scene": sid, "on": true, "cells": cells }));
-                out.also.push("Du erkennst mehr von der Umgebung.".into());
+                if act(&mut out, &mut sim, json!({ "type": "fog.paint", "scene": sid, "on": true, "cells": cells })) {
+                    out.also.push("Du erkennst mehr von der Umgebung.".into());
+                }
             }
             Effect::Handout { id } => {
-                act(&mut out, &mut sim, json!({ "type": "handout.show", "id": id, "to": "all" }));
-                let title = state.handouts.get(id).map_or("", |h| h.title.as_str());
-                out.facts.push(format!("Neues Handout: {title}."));
+                if act(&mut out, &mut sim, json!({ "type": "handout.show", "id": id, "to": "all" })) {
+                    let title = state.handouts.get(id).map_or("", |h| h.title.as_str());
+                    out.facts.push(format!("Neues Handout: {title}."));
+                }
             }
             Effect::Fight => {
                 let Some((sc, t)) = actor(state, w) else { continue };
@@ -895,18 +937,22 @@ pub fn resolve(state: &Campaign, w: &Wish, plan: &Plan, success: bool) -> Outcom
     out
 }
 
-/// Was alle lesen und hören: der Text der Spielleitung bzw. KI, sonst ein schlichter Satz, dazu die Tatsachen.
+/// Was alle lesen und hören: nur, was wirklich eingetreten ist – oder der Text der Spielleitung samt den Tatsachen.
+/// Das Modell erzählt hier nichts, es könnte Beute oder Wirkungen erfinden, die es nicht gibt.
 pub fn story(state: &Campaign, w: &Wish, plan: &Plan, success: bool, out: &Outcome) -> String {
     let name = name_of(state, &w.char);
     let written = if success { &plan.ok_text } else { &plan.fail_text };
     let mut parts = Vec::new();
     if written.is_empty() {
-        parts.push(match (plan.check.is_some(), success) {
-            (false, _) => format!("{name} tut es."),
-            (true, true) => format!("{name} schafft es."),
-            (true, false) => format!("{name} schafft es nicht."),
-        });
+        // Über das Vorhaben selbst wird nichts behauptet: „schafft es“ hieße beim Klauen, dass es etwas zu holen gab
+        if plan.check.is_some() {
+            let how = if success { "gelingt" } else { "misslingt" };
+            parts.push(format!("Die Probe von {name} {how}."));
+        }
         parts.extend(out.also.iter().cloned());
+        if out.also.is_empty() && out.facts.is_empty() {
+            parts.push("Dabei ändert sich nichts.".into());
+        }
     } else {
         parts.push(written.clone());
     }

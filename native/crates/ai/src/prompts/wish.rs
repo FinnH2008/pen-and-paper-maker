@@ -1,6 +1,7 @@
 //! Freie Spieleraktion: Welche Probe, wie schwer, was folgt? Das Modell wählt nur aus den angebotenen
-//! Namen; was davon gilt, prüft der Gastgeber. Anfang und Beispiele sind immer gleich, so muss ein
-//! kleines Modell nur die neue Lage lesen.
+//! Namen; was davon gilt, prüft der Gastgeber. Erzählt wird erst aus dem, was wirklich eintritt – deshalb
+//! schreibt das Modell hier keine Sätze. Anfang und Beispiele sind immer gleich, so muss ein kleines Modell
+//! nur die neue Lage lesen.
 
 use super::lines::{entries, norm, tidy};
 use super::{clip, msg, Message, Role};
@@ -25,8 +26,6 @@ pub struct RawWish {
     /// leer: Zeile fehlt; `["-"]`: ausdrücklich nichts
     pub success: Vec<String>,
     pub failure: Vec<String>,
-    pub ok_text: String,
-    pub fail_text: String,
 }
 
 /// (Lage mit Folgen, richtige Antwort)
@@ -34,23 +33,17 @@ const EXAMPLES: [(&str, &str); 3] = [
     (
         "FOLGEN:\ntruhe_auf = die Truhe geht auf\nalarm = der Lärm lockt andere an\nschaden_klein = Tilda verletzt sich leicht\nverliere_dietrich = Tilda verliert den Dietrich\n\
          LAGE:\nOrt: Weinkeller\nZiel: Truhe (verschlossen)\nFIGUR: Tilda\nTUT: Ich versuche leise das Schloss zu knacken.",
-        "PROBE: Fingerfertigkeit\nSCHWIERIGKEIT: mittel\nERFOLG: truhe_auf\nFEHLSCHLAG: verliere_dietrich\n\
-         GELINGT: Es klickt leise, und der Deckel hebt sich einen Spalt. Tilda hält den Atem an.\n\
-         MISSLINGT: Mit einem trockenen Knacken bricht der Dietrich im Schloss ab.",
+        "PROBE: Fingerfertigkeit\nSCHWIERIGKEIT: mittel\nERFOLG: truhe_auf\nFEHLSCHLAG: verliere_dietrich",
     ),
     (
         "FOLGEN:\nziel_abgelenkt = Korbin ist abgelenkt und geht beiseite\nziel_misstrauisch = Korbin wird misstrauisch\nziel_feindlich = Korbin wird feindlich\nalarm = der Lärm lockt andere an\n\
          LAGE:\nOrt: Stadttor bei Nacht\nZiel: Korbin (ein müder Torwächter)\nFIGUR: Bruno\nTUT: Ich werfe einen Stein hinter den Karren, damit der Wächter nachsehen geht.",
-        "PROBE: Heimlichkeit\nSCHWIERIGKEIT: leicht\nERFOLG: ziel_abgelenkt\nFEHLSCHLAG: ziel_misstrauisch\n\
-         GELINGT: Der Stein poltert gegen ein Fass. Korbin brummt und schlurft hinüber, um nachzusehen.\n\
-         MISSLINGT: Korbin sieht den Stein fliegen und dreht sich langsam zu Bruno um.",
+        "PROBE: Heimlichkeit\nSCHWIERIGKEIT: leicht\nERFOLG: ziel_abgelenkt\nFEHLSCHLAG: ziel_misstrauisch",
     ),
     (
         "FOLGEN:\nverstecken = Ylva verschwindet außer Sicht\nliegend = Ylva liegt am Boden\n\
          LAGE:\nOrt: Gaststube\nZiel: nichts Bestimmtes\nFIGUR: Ylva\nTUT: Ich setze mich ans Feuer und wärme meine Hände.",
-        "PROBE: keine\nSCHWIERIGKEIT: -\nERFOLG: -\nFEHLSCHLAG: -\n\
-         GELINGT: Ylva rückt an die Flammen. Die Wärme kriecht langsam in ihre steifen Finger.\n\
-         MISSLINGT: -",
+        "PROBE: keine\nSCHWIERIGKEIT: -\nERFOLG: -\nFEHLSCHLAG: -",
     ),
 ];
 
@@ -85,19 +78,17 @@ pub fn wish_messages(ask: &WishAsk) -> Vec<Message> {
         .collect();
     let system = format!(
         "Du hilfst der Spielleitung in einem Pen-&-Paper-Rollenspiel. Eine Person sagt, was ihre Figur tut. Du schlägst vor, \
-         welche Würfelprobe das braucht und was bei Erfolg oder Fehlschlag geschieht. Antworte immer mit genau diesen sechs Zeilen:\n\
+         welche Würfelprobe das braucht und was bei Erfolg oder Fehlschlag geschieht. Antworte immer mit genau diesen vier Zeilen:\n\
          PROBE: eine aus der Liste oder keine\n\
          SCHWIERIGKEIT: sehr leicht, leicht, mittel, schwer oder sehr schwer\n\
          ERFOLG: ein bis zwei Namen aus FOLGEN, oder -\n\
-         FEHLSCHLAG: ein bis zwei Namen aus FOLGEN, oder -\n\
-         GELINGT: ein kurzer Satz, was man dann sieht und hört\n\
-         MISSLINGT: ein kurzer Satz\n\n\
+         FEHLSCHLAG: ein bis zwei Namen aus FOLGEN, oder -\n\n\
          Regeln:\n\
          - Die Probe muss zur Tätigkeit passen.\n\
          - Kann nichts schiefgehen (sich setzen, essen, sich wärmen, plaudern), dann PROBE: keine.\n\
          - Nur Folgen, die wirklich aus der Handlung entstehen. Schaden nur, wenn man sich dabei verletzen kann.\n\
          - Verrücktes oder kaum Mögliches ist sehr schwer.\n\
-         - Die Sätze passen zu den gewählten Folgen, stehen in der Gegenwart und nennen die Figur beim Namen. Erfinde keine Beute und keine Personen.\n\n\
+         - Passt keine Folge zur Handlung, schreib -.\n\n\
          Proben: {}",
         checks.join("; ")
     );
@@ -124,12 +115,6 @@ const KEYS: &[(&str, &str)] = &[
     ("erfolg", "success"),
     ("fehlschlag", "failure"),
     ("misserfolg", "failure"),
-    ("gelingt", "ok"),
-    ("wenngelingt", "ok"),
-    ("wennesgelingt", "ok"),
-    ("misslingt", "fail"),
-    ("wennmisslingt", "fail"),
-    ("wennesmisslingt", "fail"),
 ];
 
 /// Namen einer Folgenzeile
@@ -145,18 +130,16 @@ fn names(value: &str) -> Vec<String> {
 /// `None`: nichts Brauchbares dabei
 pub fn parse_wish(text: &str) -> Option<RawWish> {
     let mut out = RawWish::default();
-    for (key, value) in entries(text, KEYS, &["ok", "fail"]) {
+    for (key, value) in entries(text, KEYS, &[]) {
         match key {
             "check" if out.check.is_empty() => out.check = clip(value.split(['|', '(', ',']).next().unwrap_or("").trim(), 40),
             "difficulty" if out.difficulty.is_empty() => out.difficulty = clip(&tidy(&value), 20),
             "success" if out.success.is_empty() => out.success = names(&value),
             "failure" if out.failure.is_empty() => out.failure = names(&value),
-            "ok" if out.ok_text.is_empty() => out.ok_text = clip(&tidy(&value), 300),
-            "fail" if out.fail_text.is_empty() => out.fail_text = clip(&tidy(&value), 300),
             _ => {}
         }
     }
-    let useful = !out.check.is_empty() || !out.success.is_empty() || !out.ok_text.is_empty();
+    let useful = !out.check.is_empty() || !out.success.is_empty();
     useful.then_some(out)
 }
 
@@ -166,11 +149,10 @@ mod tests {
 
     #[test]
     fn liest_die_antwort_auch_unsauber() {
-        let w = parse_wish("Klar!\n**PROBE:** Athletik (Kraft)\nSchwierigkeit: schwer\n- ERFOLG: tür_auf und alarm (laut)\nFEHLSCHLAG: -\nGELINGT: Die Tür\nkracht auf.\nHINWEIS: egal").unwrap();
+        let w = parse_wish("Klar!\n**PROBE:** Athletik (Kraft)\nSchwierigkeit: schwer\n- ERFOLG: tür_auf und alarm (laut)\nFEHLSCHLAG: -\nGELINGT: Die Tür kracht auf.\nHINWEIS: egal").unwrap();
         assert_eq!((w.check.as_str(), w.difficulty.as_str()), ("Athletik", "schwer"));
         assert_eq!(w.success, ["tür_auf", "alarm"]);
         assert_eq!(w.failure, ["-"]);
-        assert_eq!(w.ok_text, "Die Tür kracht auf.");
         assert!(parse_wish("Ich weiß nicht.").is_none() && parse_wish(&"x".repeat(50_000)).is_none());
     }
 

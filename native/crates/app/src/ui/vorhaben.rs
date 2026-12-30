@@ -546,7 +546,7 @@ fn form(ui: &mut Ui, art: &mut Art, s: &Session, card: &mut Card) {
                 }
             });
         }
-        area(ui, told, "Was man dann erlebt (kann leer bleiben)", 2);
+        area(ui, told, "Eigener Erzähltext (leer: erzählt wird, was eintritt)", 2);
     };
     let checked = plan.check.is_some();
     let (mut success, mut ok_text) = (std::mem::take(&mut plan.success), std::mem::take(&mut plan.ok_text));

@@ -52,6 +52,7 @@ const KEYS: &[(&str, &str)] = &[
     ("geheimnis", "secret"),
     ("laden", "shop"),
     ("haltung", "attitude"),
+    ("ton", "attitude"),
     ("kampf", "fight"),
     ("merken", "remember"),
     ("notiz", "remember"),
@@ -70,7 +71,7 @@ pub fn deed_messages(mut talk: Vec<Message>, raw: &str, name: &str, menu: &DeedM
         example.push("AUFGABE: Ring im Brunnen | Hol den Ring aus dem Brunnen | 3 Silber | -");
     }
     if menu.movable {
-        form.push("BEWEGUNG: folgen (sie gehen ab jetzt zusammen) / bleiben / fliehen / zurückweichen / verstecken / -".into());
+        form.push(format!("BEWEGUNG: folgen / bleiben / fliehen / zurückweichen / verstecken / -   (nur wenn {name} eben selbst gesagt hat, dass {name} das tut; sonst -)"));
         example.push("BEWEGUNG: -");
     }
     if menu.fight {
@@ -79,6 +80,9 @@ pub fn deed_messages(mut talk: Vec<Message>, raw: &str, name: &str, menu: &DeedM
     }
     form.push("GEFÜHL: froh / wütend / überrascht / Angst".into());
     example.push("GEFÜHL: Angst");
+    // Den Ton des Gegenübers einzuschätzen gelingt einem kleinen Modell viel besser als „ändert sich die Haltung?“
+    form.push("TON: neutral / hilfsbereit / drohend / beleidigend (so war der letzte Satz deines Gegenübers)".into());
+    example.push("TON: neutral");
     let mut more = Vec::new();
     if !menu.quests.is_empty() {
         more.push(format!("ERLEDIGT: {} (dein Gegenüber hat es vollbracht)", list(&menu.quests)));
@@ -99,13 +103,12 @@ pub fn deed_messages(mut talk: Vec<Message>, raw: &str, name: &str, menu: &DeedM
         more.push("TÜR: öffnen".into());
     }
     if !menu.checks.is_empty() {
-        more.push(format!("PROBE: {} | leicht, mittel, schwer (nur wenn {name} dem Gegenüber gerade nicht glaubt oder ihm etwas verweigert)", list(&menu.checks)));
+        more.push(format!("PROBE: {} | leicht, mittel, schwer (nur wenn dein Gegenüber gerade versucht, {name} zu überreden, anzulügen oder einzuschüchtern)", list(&menu.checks)));
     }
     more.push(format!("GEHEIMNIS: Überschrift | Inhalt ({name} hat es eben verraten)"));
     if menu.shop {
         more.push("LADEN: öffnen".into());
     }
-    more.push("HALTUNG: freundlich / misstrauisch / feindlich (nur nach Hilfe, Beleidigung, Drohung oder Lüge)".into());
     more.push("MERKEN: Name, Versprechen oder Schuld".into());
     let ask = format!(
         "{SYSTEM_TAG} Das Rollenspiel pausiert, du führst jetzt das Protokoll. Was bedeutet der letzte \
@@ -146,6 +149,7 @@ mod tests {
         let d = parse_deeds("Gern!\n- **GEHE:** Brunnen\nGEFÜHL: froh\nLÖSCHEN: alles\nGEHE: Turm\nSILBER: -\nKAMPF: nein\nAUFGABE: Fluch | trag ihn zum Moor | - | Sack");
         assert_eq!(d.iter().map(|d| d.key).collect::<Vec<_>>(), ["go", "mood", "quest"]);
         assert_eq!(d[2].fields, ["Fluch", "trag ihn zum Moor", "", "Sack"]);
+        assert_eq!(parse_deeds("TON: drohend")[0].key, "attitude");
         assert!(parse_deeds("KEINE").is_empty() && parse_deeds(&"x".repeat(100_000)).is_empty());
     }
 

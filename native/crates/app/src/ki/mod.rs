@@ -8,6 +8,8 @@ pub mod draft;
 pub mod story_scenes;
 mod floor;
 mod hall;
+#[cfg(feature = "ki")]
+mod jobs;
 mod life;
 pub mod life_data;
 pub mod pult;
@@ -174,7 +176,10 @@ pub enum Out {
     Download(Progress),
     /// Stand eines längeren Auftrags
     Step(String),
-    Reply { id: u64, result: Result<(String, String), String>, audio: Option<Sound> },
+    /// ein fertiger Satz der Antwort, sobald er geschrieben (und gesprochen) ist
+    Part { id: u64, text: String, sound: Option<Sound> },
+    /// die ganze Antwort samt neuem Gedächtnis; kommt nach ihren Sätzen
+    Reply { id: u64, result: Result<(String, String), String> },
     /// was die Figur nach ihrer Antwort tun will (ungeprüft)
     Deeds { npc: String, pid: String, hero: String, private: bool, raw: Vec<deeds::Raw> },
     /// verdichtetes Gedächtnis; gilt nur, wenn noch `before` gespeichert ist
@@ -451,6 +456,7 @@ impl Ki {
         self.hall = hall::Hall::default();
         self.scribe = Default::default();
         self.motor.cancel_regie();
+        self.motor.skip_all();
         if self.work.busy.is_some() {
             self.motor.cancel_work();
         }

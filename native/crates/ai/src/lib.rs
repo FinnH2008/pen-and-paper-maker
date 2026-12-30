@@ -24,6 +24,7 @@ use serde::Serialize;
 use speech::Speech;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::watch;
 
@@ -311,6 +312,17 @@ impl Ai {
         self.inner.engine.generate(id, request, on_token)
     }
 
+    /// Wie [`Ai::generate`], abgebrochen wird über den mitgegebenen Schalter.
+    pub fn generate_with(
+        &self,
+        id: &str,
+        request: Request,
+        cancel: Arc<AtomicBool>,
+        on_token: impl FnMut(&str) + Send + 'static,
+    ) -> Result<String, String> {
+        self.inner.engine.generate_with(id, request, cancel, on_token)
+    }
+
     pub fn stop(&self, id: &str) {
         self.inner.engine.stop(id);
     }
@@ -355,7 +367,7 @@ mod tests {
         let ai = ai("empty");
         assert!(ai.download("../x", |_| {}).is_err());
         assert!(ai.load("gemma4-e2b").is_err() && ai.load(catalog::SUPERTONIC).is_err());
-        assert!(ai.generate("a", Request { messages: vec![], max_tokens: 1, temperature: 0.0 }, |_| {}).is_err());
+        assert!(ai.generate("a", Request { messages: vec![], max_tokens: 1, temperature: 0.0, followup: false }, |_| {}).is_err());
         assert!(ai.transcribe(&[0.0; 16_000], "de").is_err() && ai.speak("Hallo", "f1", 1.0).is_err());
         assert_eq!(ai.delete("gemma4-e2b"), Ok(()));
         assert!(ai.models().iter().all(|m| !m.downloaded));

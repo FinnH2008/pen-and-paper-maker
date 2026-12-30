@@ -10,7 +10,7 @@ fn msg(role: Role, content: &str) -> Message {
     Message { role, content: content.into() }
 }
 fn request(messages: Vec<Message>, max_tokens: u32, temperature: f32) -> Request {
-    Request { messages, max_tokens, temperature }
+    Request { messages, max_tokens, temperature, followup: false }
 }
 
 #[test]
@@ -50,6 +50,29 @@ fn talks() {
     let mut more = ask.clone();
     more.extend([msg(Role::Assistant, &first), msg(Role::User, "Und wo finde ich ihn?")]);
     run(more, 120, 1.0);
+
+    // Ein anderes Gespräch dazwischen: Der gemeinsame Anfang (hier länger als das Fenster mancher Modelle) kommt
+    // aus dem Speicher zurück, mit derselben Antwort wie frisch gerechnet
+    let lore = "Du führst eine Taverne am Fluss. Draußen regnet es, drinnen riecht es nach Eintopf. ".repeat(40);
+    let inn = |q: &str| vec![msg(Role::System, &format!("{lore}Antworte kurz auf Deutsch.")), msg(Role::User, q)];
+    let smithy = vec![msg(Role::System, &lore.replace("Taverne", "Schmiede")), msg(Role::User, "Was schmiedest du?")];
+    let timed = |m: Vec<Message>| {
+        let start = Instant::now();
+        (run(m, 20, 0.0), start.elapsed())
+    };
+    let (_, slow) = timed(inn("Was kochst du?"));
+    timed(smithy);
+    let (warm, fast) = timed(inn("Wie ist das Wetter?"));
+    println!("neu {slow:?}, mit Zwischenstand {fast:?}");
+    assert!(fast < slow / 2);
+    engine.unload().unwrap();
+    engine.load(model_file(path.as_ref(), 2048)).unwrap();
+    assert_eq!(timed(inn("Wie ist das Wetter?")).0, warm);
+    let a = inn("Was kochst du?");
+
+    // Ein schon gestellter Abbruch-Schalter geht nicht verloren
+    let halt = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    assert_eq!(engine.generate_with("c", request(a, 50, 0.0), halt, |_| {}).unwrap(), "");
 
     // Viel zu langer Verlauf wird gekürzt statt zu scheitern
     let mut long = vec![system];

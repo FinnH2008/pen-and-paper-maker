@@ -13,6 +13,7 @@ mod memory;
 mod parse;
 mod regie;
 mod scene;
+mod stream;
 mod wish;
 pub use adventure::{
     node_messages, outline_messages, parse_node, parse_outline, write_adventure, Adventure, AdventureRequest, CheckDraft,
@@ -25,8 +26,9 @@ pub use regie::{
     KINDS,
 };
 pub use life::{life_messages, parse_life, LifeAsk, RawLife};
+pub use stream::ReplyStream;
 pub use create::{create_npc_messages, parse_npc_creation, pick_voice, NpcCreation, VoiceChoice, VOICE_FILTERS};
-pub use memory::{remembering_messages, Line, NpcMemory, NpcProfile, Said, Thread, STRANGER};
+pub use memory::{remembering_messages, Line, NpcMemory, NpcProfile, Said, Thread, STRANGER, situation};
 pub use parse::{json_objects, parse_ensemble, parse_story, NpcDraft, StoryDraft};
 pub use scene::{
     parse_scene_beings, parse_scene_place, scene_being_messages, scene_place_messages, write_scene, ChestSpec, ItemSpec,
@@ -412,6 +414,14 @@ fn spoken_part(s: &str) -> String {
         return s[found.end()..].to_string();
     }
     s.lines().filter(|l| !THOUGHT.is_match(l)).collect::<Vec<_>>().join("\n")
+}
+
+/// Gibt sich die Antwort als Computer zu erkennen? Kleine Modelle lassen sich sonst leicht aus der Rolle reden.
+pub fn breaks_character(text: &str) -> bool {
+    static META: LazyLock<Regex> = LazyLock::new(|| {
+        regex(r"(?i)\b(gemma|deepmind|google|openai|chatgpt|sprachmodell\w*|(ki|ai)[- ](assistent|modell)\w*|eine ki|künstliche[nr]? intelligenz|chatbot|meine anweisungen)\b")
+    });
+    META.is_match(text)
 }
 
 /// Räumt eine Antwort auf: Namensvorsatz, Regieanweisungen, Anführungszeichen, fremde Zeilen, halbe Sätze.

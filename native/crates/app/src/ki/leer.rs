@@ -18,6 +18,8 @@ impl Motor {
     pub fn download(&mut self, _id: &str) {}
     pub fn cancel_download(&mut self, _id: &str) {}
     pub fn cancel_work(&mut self) {}
+    pub fn skip(&mut self, _id: u64) {}
+    pub fn skip_all(&mut self) {}
     pub fn cancel_regie(&mut self) {}
     pub fn poll(&mut self) -> Vec<Out> {
         Vec::new()

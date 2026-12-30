@@ -248,6 +248,10 @@ fn read(state: &Campaign, npc: &str, partner: &str, raw: &Raw) -> Option<Act> {
                 let name = norm(&t.0);
                 name == want || (want.len() >= 4 && name.starts_with(&want)) || (name.len() >= 4 && want.starts_with(&name))
             })?;
+            // „Geht zum Gegenüber“, mit dem sie ohnehin gerade redet, ist nur Lärm (Mitgehen heißt „folgen“)
+            if hero(state, partner).is_some_and(|h| norm(&h.name) == norm(&target.0)) {
+                return None;
+            }
             Act::Go(target.0)
         }
         "move" => Act::Move(match lower.split_whitespace().next()? {
@@ -271,7 +275,16 @@ fn read(state: &Campaign, npc: &str, partner: &str, raw: &Raw) -> Option<Act> {
         }
         "secret" => Act::Secret { title: line(f(0), 80), text: line(f(1), 600) },
         "shop" => Act::Shop,
-        "attitude" => Act::Attitude(["freundlich", "neutral", "misstrauisch", "feindlich"].into_iter().find(|a| lower.starts_with(a))?.into()),
+        "attitude" => {
+            // Die KI schätzt den Ton des Gegenübers ein; daraus folgt die Haltung („neutral“ ändert nichts)
+            const TONES: [(&str, &str); 6] = [("hilfsbereit", "freundlich"), ("drohend", "misstrauisch"), ("beleidigend", "misstrauisch"), ("freundlich", "freundlich"), ("misstrauisch", "misstrauisch"), ("feindlich", "feindlich")];
+            let to = TONES.iter().find(|t| lower.starts_with(t.0))?.1;
+            // „ist jetzt misstrauisch“, obwohl sie es schon ist, hilft niemandem
+            if ch.ai.as_ref().is_some_and(|a| a.attitude == to) {
+                return None;
+            }
+            Act::Attitude(to.into())
+        }
         "fight" if lower.starts_with("ja") => Act::Fight,
         "remember" => Act::Remember(line(f(0), 200)),
         _ => return None,

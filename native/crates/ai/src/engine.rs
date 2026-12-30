@@ -2,6 +2,7 @@
 
 use crate::chat::{fit_messages, normalize, ChatFormat, Message, Piece, Utf8Stream};
 use llama_cpp_2::context::params::LlamaContextParams;
+use llama_cpp_2::context::session::{LlamaStateSeqFlags, SeqState};
 use llama_cpp_2::context::LlamaContext;
 use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::llama_batch::LlamaBatch;
@@ -106,6 +107,8 @@ pub struct Request {
     pub messages: Vec<Message>,
     pub max_tokens: u32,
     pub temperature: f32,
+    /// Nachfrage zum eben geführten Gespräch: kein eigener Zwischenstand, der andere verdrängen würde
+    pub followup: bool,
 }
 
 type Reply<T> = Sender<Result<T, String>>;
@@ -144,14 +147,13 @@ impl Engine {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn begin(&self, id: &str) -> Result<(Active<'_>, Arc<AtomicBool>), String> {
+    fn begin(&self, id: &str, cancel: &Arc<AtomicBool>) -> Result<Active<'_>, String> {
         let mut state = self.lock();
         if state.active.is_some() {
             return Err(BUSY.into());
         }
-        let cancel = Arc::new(AtomicBool::new(false));
         state.active = Some((id.into(), cancel.clone()));
-        Ok((Active(self), cancel))
+        Ok(Active(self))
     }
 
     fn call<T>(&self, make: impl FnOnce(Reply<T>) -> Command) -> Result<T, String> {
@@ -183,7 +185,8 @@ impl Engine {
         if !cpu_supported() {
             return Err("Dieser Prozessor ist zu alt für die eingebaute KI (AVX2 fehlt).".into());
         }
-        let (_active, cancel) = self.begin("")?;
+        let cancel = Arc::default();
+        let _active = self.begin("", &cancel)?;
         if let Some((id, info)) = &self.lock().loaded {
             // Andere Kontextgröße: neu laden
             if *id == file.id && info.ctx == file.ctx {
@@ -214,7 +217,19 @@ impl Engine {
         request: Request,
         on_text: impl FnMut(&str) + Send + 'static,
     ) -> Result<String, String> {
-        let (_active, cancel) = self.begin(id)?;
+        self.generate_with(id, request, Arc::default(), on_text)
+    }
+
+    /// Wie [`Engine::generate`], der Abbruch-Schalter gehört dem Aufrufer. Steht er schon, wird nichts gerechnet –
+    /// so geht kein Abbruch verloren, der kurz vor dem Start kam.
+    pub fn generate_with(
+        &self,
+        id: &str,
+        request: Request,
+        cancel: Arc<AtomicBool>,
+        on_text: impl FnMut(&str) + Send + 'static,
+    ) -> Result<String, String> {
+        let _active = self.begin(id, &cancel)?;
         if self.lock().loaded.is_none() {
             return Err("Es ist kein KI-Modell geladen.".into());
         }
@@ -278,6 +293,8 @@ struct Loaded {
     model: LlamaModel,
     format: ChatFormat,
     ctx_params: LlamaContextParams,
+    /// Der Cache hält alle Positionen (auch bei Sliding-Window-Modellen)
+    full: bool,
     gpu_layers: u32,
 }
 
@@ -287,7 +304,13 @@ fn threads() -> i32 {
     i32::try_from(cores.saturating_sub(1).clamp(2, 16)).unwrap_or(2)
 }
 
-fn context_params(ctx: u32, gpu: bool, full_cache: bool) -> LlamaContextParams {
+/// Der volle Cache erlaubt es, den gemeinsamen Anfang zweier Anfragen wiederzuverwenden. Ohne GPU zählt jede
+/// gesparte Neuberechnung (bis 16k, darüber wird er zu groß); auf der GPU nur, wenn Platz ist.
+fn keeps_all(ctx: u32, gpu: bool, full_cache: bool) -> bool {
+    full_cache && gpu || !gpu && ctx <= 16_384
+}
+
+fn context_params(ctx: u32, gpu: bool, full: bool) -> LlamaContextParams {
     // Auf der CPU in kleinen Portionen, damit ein Abbruch schnell greift
     let batch = if gpu { 512 } else { 128 };
     LlamaContextParams::default()
@@ -296,14 +319,13 @@ fn context_params(ctx: u32, gpu: bool, full_cache: bool) -> LlamaContextParams {
         .with_n_ubatch(batch)
         .with_n_threads(threads())
         .with_n_threads_batch(threads())
-        // Der volle Cache erlaubt es, den gemeinsamen Anfang zweier Anfragen wiederzuverwenden. Ohne GPU zählt
-        // jede gesparte Neuberechnung (bis 16k, darüber wird er zu groß); auf der GPU nur, wenn Platz ist.
-        .with_swa_full(full_cache || (!gpu && ctx <= 16_384))
+        .with_swa_full(full)
 }
 
 fn load_model(backend: &LlamaBackend, file: &ModelFile, cancel: &Arc<AtomicBool>) -> Result<Loaded, String> {
     let attempt = |gpu: Option<&[usize]>| -> Option<Loaded> {
-        let mut ctx_params = context_params(file.ctx, gpu.is_some(), file.full_cache && gpu.is_some());
+        let full = keeps_all(file.ctx, gpu.is_some(), file.full_cache);
+        let mut ctx_params = context_params(file.ctx, gpu.is_some(), full);
         let stop = cancel.clone();
         let mut params = Box::pin(
             LlamaModelParams::default()
@@ -325,7 +347,7 @@ fn load_model(backend: &LlamaBackend, file: &ModelFile, cancel: &Arc<AtomicBool>
         let layers = model.n_layer() + 1;
         let gpu_layers = u32::try_from(wanted).map_or(layers, |n| n.min(layers));
         let format = ChatFormat::detect(&model.meta_val_str("tokenizer.chat_template").ok()?)?;
-        Some(Loaded { model, format, ctx_params, gpu_layers })
+        Some(Loaded { model, format, ctx_params, full, gpu_layers })
     };
 
     let gpus: Vec<usize> = gpu_devices().iter().filter(|d| d.dedicated).map(|d| d.index).collect();
@@ -363,7 +385,7 @@ fn serve(
         }
     };
     let info = LoadInfo { gpu_layers: loaded.gpu_layers, ctx: ctx.n_ctx() };
-    let mut session = Session::new(loaded, ctx);
+    let mut session = Session::new(loaded, ctx, loaded.full);
     set_loaded(Some((id.to_string(), info)));
     let _ = reply.send(Ok(info));
 
@@ -386,16 +408,32 @@ struct Session<'a> {
     cached: Vec<LlamaToken>,
     /// Beginn und Ende eines Denk-Blocks, falls das Modell so etwas kennt
     thinking: Option<(LlamaToken, LlamaToken)>,
+    /// Der Cache hält alle Positionen, lässt sich also hinten kürzen
+    full: bool,
+    /// Kürzer als so lässt sich der Cache nicht mehr machen (nach dem Zurückholen eines Stands)
+    floor: usize,
+    /// Zwischenstände früherer Anfragen, der zuletzt benutzte hinten
+    parked: Vec<(Vec<LlamaToken>, SeqState)>,
+}
+
+/// So viele Tokens muss es sparen, damit sich ein Zwischenstand lohnt
+const WORTH: usize = 128;
+/// Höchstens so viele Stände und so viel Arbeitsspeicher dafür
+const PARKED: usize = 12;
+const PARKED_BYTES: usize = 640 << 20;
+
+fn common(a: &[LlamaToken], b: &[LlamaToken]) -> usize {
+    a.iter().zip(b).take_while(|(a, b)| a == b).count()
 }
 
 impl<'a> Session<'a> {
-    fn new(loaded: &'a Loaded, ctx: LlamaContext<'a>) -> Self {
+    fn new(loaded: &'a Loaded, ctx: LlamaContext<'a>, full: bool) -> Self {
         let single = |text: &str| match loaded.model.vocab().tokenize(text.as_bytes(), false, true)[..] {
             [token] => Some(token),
             _ => None,
         };
         let thinking = single("<|channel>").zip(single("<channel|>"));
-        Session { model: &loaded.model, format: loaded.format, ctx, cached: Vec::new(), thinking }
+        Session { model: &loaded.model, format: loaded.format, ctx, cached: Vec::new(), thinking, full, floor: 0, parked: Vec::new() }
     }
 
     fn tokenize(&self, messages: &[Message]) -> Vec<LlamaToken> {
@@ -428,7 +466,14 @@ impl<'a> Session<'a> {
         let prompt = self.tokenize(&messages);
 
         let mut batch = LlamaBatch::new(self.ctx.n_batch() as usize, 1);
-        if !self.read_prompt(&prompt, &mut batch, cancel)? {
+        // Hier lohnt ein Zwischenstand: nach dem Blatt (System) und vor der neuesten Nachricht
+        let last = if request.followup { 0 } else { messages.len() - 1 };
+        let marks: Vec<usize> = [1, last]
+            .into_iter()
+            .filter(|&k| k > 0 && k < messages.len())
+            .map(|k| common(&self.tokenize(&messages[..k]), &prompt))
+            .collect();
+        if !self.read_prompt(&prompt, &marks, &mut batch, cancel)? {
             return Ok(String::new());
         }
 
@@ -471,30 +516,85 @@ impl<'a> Session<'a> {
     fn read_prompt(
         &mut self,
         prompt: &[LlamaToken],
+        marks: &[usize],
         batch: &mut LlamaBatch,
         cancel: &AtomicBool,
     ) -> Result<bool, String> {
-        let same = self.cached.iter().zip(prompt).take_while(|(a, b)| a == b).count();
+        self.restore(prompt);
         // Mindestens ein Token muss neu gerechnet werden, sonst gäbe es keine Vorhersage
-        let mut keep = same.min(prompt.len() - 1);
-        // Bei Sliding-Window-Modellen sind alte Positionen evtl. schon vergessen – dann ganz von vorn.
-        let complete = self.ctx.kv_cache_seq_pos_min(0) == 0;
+        let mut keep = common(&self.cached, prompt).min(prompt.len() - 1);
         let trimmed = keep > 0
-            && complete
+            && self.can_keep(keep)
             && self.ctx.clear_kv_cache_seq(Some(0), u32::try_from(keep).ok(), None).unwrap_or(false);
         if !trimmed {
-            self.ctx.clear_kv_cache();
+            self.forget();
             keep = 0;
         }
         self.cached.truncate(keep);
-        for chunk in prompt[keep..].chunks(self.ctx.n_batch() as usize) {
+        let mut at = keep;
+        while at < prompt.len() {
             if cancel.load(Ordering::Relaxed) {
                 return Ok(false);
             }
+            // nicht über eine Marke hinweg: dort wird gespeichert
+            let next = marks.iter().copied().filter(|&m| m > at).min().unwrap_or(prompt.len());
+            let next = next.min(at + self.ctx.n_batch() as usize).min(prompt.len());
             batch.clear();
-            self.decode(chunk, batch)?;
+            self.decode(&prompt[at..next], batch)?;
+            at = next;
+            if marks.contains(&at) && at < prompt.len() {
+                self.park();
+            }
         }
         Ok(true)
+    }
+
+    fn forget(&mut self) {
+        self.ctx.clear_kv_cache();
+        self.cached.clear();
+        self.floor = 0;
+    }
+
+    /// Lassen sich die ersten `keep` Tokens des Caches weiterverwenden? Bei Sliding-Window-Modellen sind ältere
+    /// Positionen evtl. schon vergessen: Dann nur anhängen oder von vorn.
+    fn can_keep(&mut self, keep: usize) -> bool {
+        keep == self.cached.len() || if self.full { keep >= self.floor } else { self.ctx.kv_cache_seq_pos_min(0) == 0 }
+    }
+
+    /// Es gibt nur einen Cache. Zwischenstände im Arbeitsspeicher sparen das Neulesen, wenn eine andere Anfrage
+    /// ihn inzwischen gebraucht hat: Kopieren dauert Millisekunden, Neurechnen auf dem Prozessor viele Sekunden.
+    fn restore(&mut self, prompt: &[LlamaToken]) {
+        let same = common(&self.cached, prompt).min(prompt.len() - 1);
+        let here = if same > 0 && self.can_keep(same) { same } else { 0 };
+        // was gerade gebraucht wird, rückt nach hinten und wird zuletzt verdrängt
+        self.parked.sort_by_key(|p| prompt.starts_with(&p.0));
+        // bei einem Sliding Window trägt ein Stand nur das letzte Fenster: brauchbar ist er nur ganz
+        let fits = |p: &(Vec<LlamaToken>, SeqState)| p.0.len() < prompt.len() && prompt.starts_with(&p.0);
+        let best = self.parked.iter().enumerate().filter(|p| fits(p.1)).max_by_key(|p| p.1 .0.len());
+        let Some(i) = best.filter(|b| b.1 .0.len() >= here + WORTH).map(|b| b.0) else { return };
+        let entry = self.parked.remove(i);
+        self.forget();
+        if self.ctx.state_seq_set(&entry.1, 0).is_ok() {
+            self.cached = entry.0.clone();
+            self.floor = self.cached.len();
+            self.parked.push(entry);
+        } else {
+            self.forget();
+        }
+    }
+
+    fn park(&mut self) {
+        let tokens = &self.cached;
+        if tokens.len() < WORTH || self.parked.iter().any(|p| p.0 == *tokens) {
+            return;
+        }
+        let Ok(state) = self.ctx.state_seq_get(0, LlamaStateSeqFlags::empty()) else { return };
+        // fast gleich lange Vorgänger desselben Gesprächs braucht niemand mehr
+        self.parked.retain(|p| !(tokens.starts_with(&p.0) && tokens.len() - p.0.len() < WORTH));
+        self.parked.push((tokens.clone(), state));
+        while self.parked.len() > PARKED || self.parked.iter().map(|p| p.1.byte_len()).sum::<usize>() > PARKED_BYTES {
+            self.parked.remove(0);
+        }
     }
 
     fn decode(&mut self, tokens: &[LlamaToken], batch: &mut LlamaBatch) -> Result<(), String> {
@@ -503,8 +603,7 @@ impl<'a> Session<'a> {
             batch.add(*token, pos, &[0], i + 1 == tokens.len()).map_err(|e| e.to_string())?;
         }
         if let Err(e) = self.ctx.decode(batch) {
-            self.ctx.clear_kv_cache();
-            self.cached.clear();
+            self.forget();
             return Err(format!("Die KI konnte nicht rechnen: {e}"));
         }
         self.cached.extend_from_slice(tokens);

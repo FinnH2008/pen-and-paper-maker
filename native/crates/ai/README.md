@@ -9,7 +9,8 @@ ai.specs();  ai.models();  ai.speech_models();          // Hardware, Katalog mit
 ai.download(id, |e| /* DownloadEvent */ {})?;           // kehrt sofort zurück; e.state: Running/Done/Cancelled/Failed
 ai.cancel_download(id);  ai.delete(id)?;
 ai.load("gemma4-e4b")?;  ai.load_with("gemma4-e4b", Some(65_536))?;  ai.unload()?;  ai.status();
-let text = ai.generate("a1", Request { messages, max_tokens: 220, temperature: 0.8 }, |piece| {})?;
+let request = Request { messages, max_tokens: 220, temperature: 0.8, followup: false };
+let text = ai.generate("a1", request, |piece| {})?;     // generate_with(…, cancel, …): Abbruch-Schalter des Aufrufers
 ai.stop("a1");                                          // generate gibt den bisherigen Text zurück
 ai.transcribe(&samples_16khz_mono, "de")?;
 let audio = ai.speak("Hallo!", "f1", 1.0)?;             // Audio { sample_rate, samples: f32 }; Stimmen: pnp_ai::voices()
@@ -17,7 +18,8 @@ let audio = ai.speak("Hallo!", "f1", 1.0)?;             // Audio { sample_rate, 
 
 `pnp_ai::prompts`: `npc_messages`, `open_talks`, `conversation`, `speaker_name`, `clean_reply`, `spoken_text`,
 `memory_messages`, `log_lines`, `chunk_lines`, `summary_messages`, `combine_messages`, `gm_context`,
-`writing_messages`, `story_messages`/`parse_story`, `ensemble_messages`/`parse_ensemble`, `input_budget`.
+`writing_messages`, `story_messages`/`parse_story`, `ensemble_messages`/`parse_ensemble`, `input_budget`,
+`ReplyStream` (fertige Sätze, während die Antwort entsteht), `breaks_character`.
 Eingaben sind eigene Strukturen (`Npc`, `PublicContext`, `Hero`, `LogEntry`, `GmContext`).
 In `PublicContext` darf nur stehen, was ein Fremder am Tisch sieht.
 
@@ -26,7 +28,7 @@ In `PublicContext` darf nur stehen, was ein Fremder am Tisch sieht.
 Reine Funktionen plus zwei Treiber, die das Modell über eine Closure rufen (also ohne Modell testbar):
 
 ```rust
-let ask = |messages, max_tokens| ai.generate("story", Request { messages, max_tokens, temperature: 0.8 }, |_| {});
+let ask = |messages, max_tokens| ai.generate("story", Request { messages, max_tokens, temperature: 0.8, followup: false }, |_| {});
 let progress = |step, of, what: &str| true; // false bricht ab; dazu ai.stop("story")
 let req = AdventureRequest { topic, nodes: 6, context, skills }; // skills: (Name, Würfelformel) aus dem Regelwerk
 let story: Adventure = pnp_ai::prompts::write_adventure(&req, ask, progress)?; // 1 + n Aufrufe
@@ -39,6 +41,14 @@ Umsetzen mit pnp-core (macht die App):
 - `SceneSpec.kind/theme/w/h` → `mapgen::generate_map`; `tint`/`weather` → Szene; `objects`/`chests`/`monsters`/`npcs` → Token
   auf begehbare Felder (vorzugsweise in `GeneratedMap.rooms`). `art` ist leer, wenn es kein Bild gibt.
 
+## Zwischenstände
+
+Auf dem Prozessor ist das Lesen der Anfrage das Teure (E4B auf 4 Kernen: rund 20 Tokens je Sekunde). Die Engine
+behält deshalb den gemeinsamen Anfang im Cache und legt zusätzlich Stände an zwei Stellen beiseite: nach der
+System-Nachricht und vor der neuesten Nachricht. Kommt dazwischen etwas anderes dran, wird der passende Stand
+zurückgeholt. Deshalb gehört Unveränderliches nach vorn und alles, was sich ständig ändert, in die letzte
+Nachricht. `followup` markiert Nachfragen zum selben Gespräch, die keinen eigenen Stand brauchen.
+
 ## Kontext, Figuren, Warteschlange
 
 `ai.load(id)` wählt den Kontext passend zum Rechner (E4B auf 12 GB: 32k mit vollem Cache), `ai.load_with(id, Some(ctx))`
@@ -47,7 +57,8 @@ Empfohlen wird höchstens E4B.
 
 - Gedächtnis: `NpcMemory` je Figur (`from_text`/`to_text`; per `set` in `Ai.memory` speichern, `npc.memory` kürzt
   auf 4000 Zeichen). Antwort: `remembering_messages(profile, public, &memory, said, ctx, max_tokens)` → `generate` →
-  `memory.remember(name, said)`. Danach im Leerlauf: `if let Some(key) = memory.due(ctx)` →
+  `memory.remember(name, said)` (`said.place = situation(profile, public)`, damit die Lage nur bei Änderungen neu
+  in der Anfrage steht). Danach im Leerlauf: `if let Some(key) = memory.due(ctx)` →
   `condense_messages` → `generate` → `apply_condensed`. Geflüster bleibt beim Gedächtnis dieser Person.
 - Figur erfinden: `create_npc_messages(wish, context, others)` → `parse_npc_creation(text, &vergebene_stimmen)`;
   für Figuren aus Story/Szene `pick_voice`. `VoiceChoice`: `voice` und `speed` für `ai.speak`, `fx` für pnp-audio.

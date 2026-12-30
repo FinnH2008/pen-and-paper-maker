@@ -46,7 +46,8 @@ pub fn life_messages(ask: &LifeAsk) -> Vec<Message> {
                   KAMPF: was sie ruft, wenn vor ihr gekämpft wird\n\
                   VERLETZT: was sie zu einem Verletzten sagt\n\n\
                   Regeln: in der Sprechweise der Figur, jeder Satz höchstens zwölf Wörter, richtiges Deutsch. \
-                  Keine Geheimnisse, keine Regieanweisungen, keine Anführungszeichen, keine anderen Namen.";
+                  Keine Geheimnisse, keine Regieanweisungen, keine Anführungszeichen, keine anderen Namen. \
+                  Was sie tut, passt zu ihr selbst; an einem fremden Ort übernimmt sie nicht die Arbeit anderer.";
     let question = format!("FIGUR: {}\nAUSSEHEN: {}\nART: {}\nORT: {}", clip(&ask.name, 60), clip(&ask.desc, 300), clip(&ask.persona, 500), clip(&ask.place, 120));
     vec![msg(Role::System, system), msg(Role::User, EXAMPLE.0), msg(Role::Assistant, EXAMPLE.1), msg(Role::User, question.replace("\n\n", "\n"))]
 }
