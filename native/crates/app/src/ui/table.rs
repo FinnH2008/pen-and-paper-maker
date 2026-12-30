@@ -5,6 +5,10 @@ use super::handel::{Handel, Trade};
 use super::erzaehlt::Erzaehlt;
 use super::gespraech::Gespraech;
 use super::schatz::Schatz;
+use super::geben::{Geben, Wish as ItemWish};
+use crate::map::place::{Placing, Put};
+use egui::ViewportId;
+use pnp_core::state::Place;
 use super::zeichnen::Zeichnen;
 use super::fenster::{self, Fenster, Panel, Stage};
 use super::figuren::Figuren;
@@ -78,6 +82,10 @@ pub struct Table {
     /// Items, eigene Zeichnungen und die Fenster aus dem Rechtsklick-Menü
     treasure: Schatz,
     sketch: Zeichnen,
+    /// Fenster „Geben …“ samt dem Fenster, in dem es aufgerufen wurde
+    giving: Option<(Geben, ViewportId)>,
+    /// bis zu dieser Protokollnummer sind Meldungen gezeigt
+    seen_log: Option<i64>,
     dialogs: Dialoge,
     trade: Handel,
     shop: super::laden::Laden,
@@ -160,6 +168,8 @@ impl Table {
             chat: Chat::new(),
             treasure: Schatz::default(),
             sketch: Zeichnen::default(),
+            giving: None,
+            seen_log: None,
             dialogs: Dialoge::default(),
             trade: Handel::default(),
             shop: Default::default(),
@@ -232,6 +242,7 @@ impl Table {
                 Note::Event(kind) => self.event(kind),
             }
         }
+        self.news(shell);
         shell.ki.tick(&mut self.session, &shell.audio, &mut shell.toasts);
         if let Some(wait) = shell.ki.wait(&self.session) {
             ctx.request_repaint_after(wait);
@@ -250,6 +261,106 @@ impl Table {
             ctx.request_repaint_after(wait);
         }
         ended
+    }
+
+    /// Neue Meldungen über Gegenstände: sagen, wer was hat, mit „Zeigen“.
+    fn news(&mut self, shell: &mut Shell) {
+        if !self.session.ready {
+            return;
+        }
+        let log = &self.session.state.log;
+        let last = log.values().map(|e| e.n).max().unwrap_or(0);
+        if let Some(seen) = self.seen_log.filter(|&seen| last > seen) {
+            let mut new: Vec<&LogEntry> = log.values().filter(|e| e.n > seen && e.show.is_some()).collect();
+            new.sort_by_key(|e| e.n);
+            for e in new {
+                if let Some(show) = &e.show {
+                    shell.toasts.place(e.text.clone(), show.clone());
+                }
+            }
+        }
+        self.seen_log = Some(last);
+    }
+
+    /// Wünsche der Seiten: „Geben …“ und „Hinlegen“.
+    fn wish(&mut self, ctx: &egui::Context, shell: &mut Shell, wish: Option<ItemWish>) {
+        match wish {
+            Some(ItemWish::Give(what)) => self.giving = Some((Geben::new(what), ctx.viewport_id())),
+            Some(ItemWish::Place(p)) => self.begin_place(ctx, shell, p),
+            None => {}
+        }
+    }
+
+    /// Das Fenster „Geben …“ dort zeigen, wo es aufgerufen wurde.
+    fn give_window(&mut self, ctx: &egui::Context, shell: &mut Shell, out: &mut Vec<Value>) {
+        let Some((window, at)) = &mut self.giving else { return };
+        let here = ctx.viewport_id();
+        // das Fenster von damals ist zu: dann eben im Hauptfenster
+        let gone = here == ViewportId::ROOT && *at != ViewportId::ROOT && !Panel::ALL.iter().any(|p| fenster::viewport(*p) == *at && fenster::is_open(shell, *p));
+        if *at != here && !gone {
+            return;
+        }
+        let (keep, wish) = window.show(ctx, shell, &self.session, &self.view, out);
+        if !keep {
+            self.giving = None;
+        }
+        self.wish(ctx, shell, wish);
+    }
+
+    /// Die Karte nach vorne holen, auch wenn sie in einem eigenen Fenster steckt.
+    fn raise_map(&mut self, ctx: &egui::Context, shell: &Shell) {
+        if self.stage == Stage::World {
+            self.stage = Stage::Play;
+        }
+        let target = if fenster::is_open(shell, Panel::Map) { fenster::viewport(Panel::Map) } else { ViewportId::ROOT };
+        if target != ctx.viewport_id() {
+            ctx.send_viewport_cmd_to(target, egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd_to(target, egui::ViewportCommand::Focus);
+        }
+        ctx.request_repaint();
+    }
+
+    fn begin_place(&mut self, ctx: &egui::Context, shell: &mut Shell, p: Placing) {
+        let gm = self.session.is_gm();
+        if !gm || self.view.is_empty() {
+            (self.follow, self.view) = (true, self.session.state.scene.clone());
+        }
+        if let Put::Drop { char, .. } = &p.what {
+            let token = self.session.state.scenes.get(&self.view).and_then(|sc| sc.tokens.values().find(|t| t.char == *char));
+            match token {
+                Some(t) if !self.map.shows(t.x, t.y) => self.map.focus(t.x, t.y),
+                Some(_) => {}
+                None if !gm => return shell.toasts.error("Deine Figur steht nicht auf der Karte."),
+                None => {}
+            }
+        }
+        self.raise_map(ctx, shell);
+        self.map.aim = None;
+        self.map.selection.clear();
+        self.map.opts.tool = Tool::Select;
+        self.map.placing = Some(p);
+    }
+
+    /// „Zeigen“: zur Stelle auf der Karte, sonst in den Bogen der Figur.
+    fn reveal(&mut self, ctx: &egui::Context, shell: &mut Shell, place: Place) {
+        let state = &self.session.state;
+        let on_map = state.scenes.get(&place.scene).map(|sc| (sc.id.clone(), sc.tokens.get(&place.token).map_or((place.x, place.y), |t| (t.x, t.y))));
+        let by_char = || {
+            let sc = state.scenes.get(&self.view)?;
+            let t = sc.tokens.values().find(|t| !place.char.is_empty() && t.char == place.char)?;
+            Some((sc.id.clone(), (t.x, t.y)))
+        };
+        match on_map.or_else(by_char) {
+            Some((scene, (x, y))) => {
+                self.follow = scene == state.scene;
+                self.view = scene;
+                self.map.focus(x, y);
+                self.map.ping(x, y, "#f0c45a", "Hier");
+                self.raise_map(ctx, shell);
+            }
+            None if !place.char.is_empty() && self.sheet.read(ctx, &self.session, &place.char) => {}
+            None => shell.toasts.info("Das liegt auf keiner Karte, die du sehen kannst."),
+        }
     }
 
     fn event(&mut self, kind: EventKind) {
@@ -355,6 +466,14 @@ impl Table {
             Some(super::figuren::Wish::Talk(cid)) => self.talk.open(&cid),
             None => {}
         }
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.map.placing = None;
+        }
+        self.give_window(&ctx, shell, &mut out);
+        let show = shell.toasts.wanted.take();
+        if let Some(place) = show {
+            self.reveal(&ctx, shell, place);
+        }
         self.talk.show(&ctx, shell, &mut self.session, &mut out);
         self.tale.show(&ctx, shell, &self.session, &mut out);
         self.handouts.overlay(&ctx, shell, &self.session);
@@ -367,6 +486,8 @@ impl Table {
             }
         }
         self.sheet.show(&ctx, shell, &self.session, &mut out);
+        let wish = self.sheet.wish(&ctx);
+        self.wish(&ctx, shell, wish);
         if let Some(mut g) = self.generator.take() {
             let mut view = self.view.clone();
             let open = g.show(&ctx, shell, &self.session, &mut view, &mut out);
@@ -707,12 +828,18 @@ impl Table {
                 }
                 None => {}
             },
-            Panel::Items => self.treasure.ui(ui, shell, &self.session, &self.view, &mut self.trade, out),
+            Panel::Items => {
+                self.treasure.ui(ui, shell, &self.session, &self.view, &mut self.trade, out);
+                let wish = self.treasure.wish.take();
+                self.wish(ui.ctx(), shell, wish);
+            }
             Panel::Draw => {
-                self.sketch.ui(ui, shell, &self.session, &self.view, self.map.view_center(), out);
+                self.sketch.ui(ui, shell, &self.session, &self.view, out);
                 if std::mem::take(&mut self.sketch.on_map) {
                     self.map.opts.tool = Tool::Draw;
                 }
+                let wish = self.sketch.wish.take();
+                self.wish(ui.ctx(), shell, wish);
             }
             Panel::Sight => self.sight.ui(ui, shell, &self.session),
             Panel::Sound => self.soundboard.ui(ui, shell, &mut self.sound, &self.session, &self.view, out),
@@ -759,6 +886,10 @@ impl Table {
             windows.show(ctx, shell, panel, |ui, shell| {
                 if panel == Panel::Map {
                     self.board(ui, shell, out);
+                    self.give_window(ui.ctx(), shell, out);
+                    if ui.input(|i| i.key_pressed(Key::Escape)) {
+                        self.map.placing = None;
+                    }
                     if self.generator.is_none() && !self.leave {
                         self.keys(ui.ctx(), out);
                     }
@@ -778,6 +909,10 @@ impl Table {
                 ui.spacing_mut().item_spacing.y = 5.0;
                 ui.vertical_centered(|ui| ui.label(egui::RichText::new(panel.title()).font(head(21.0)).color(theme::BRASS_HI)));
                 self.panel(&mut ui, shell, panel, out);
+                self.give_window(ui.ctx(), shell, out);
+                if ui.input(|i| i.key_pressed(Key::Escape)) {
+                    self.map.placing = None;
+                }
                 if panel == Panel::Sound {
                     self.hotkeys(ui.ctx(), out);
                 }
@@ -845,7 +980,7 @@ impl Table {
 
     /// Zifferntasten 1–9 der Spielleitung.
     fn hotkeys(&mut self, ctx: &egui::Context, out: &mut Vec<Value>) {
-        if !self.session.is_gm() || ctx.egui_wants_keyboard_input() || self.dialogs.busy() || self.trade.busy() || self.shop.busy() || self.sheet.is_open() {
+        if !self.session.is_gm() || ctx.egui_wants_keyboard_input() || self.dialogs.busy() || self.trade.busy() || self.shop.busy() || self.sheet.is_open() || self.giving.is_some() {
             return;
         }
         const DIGITS: [Key; 9] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
@@ -885,6 +1020,7 @@ impl Table {
                 crate::map::Request::Check(ask) => self.checks.open(ask),
                 crate::map::Request::Lock(lock) => self.checks.edit_lock(lock),
                 crate::map::Request::Trade { from, to } => self.trade.open(Trade { from, to, item: String::new() }),
+                crate::map::Request::Items(wish) => self.wish(&ctx, shell, Some(wish)),
                 other => self.dialogs.open(other),
             }
         }
@@ -908,6 +1044,22 @@ impl Table {
         let area = self.area;
         if area.width() < 50.0 {
             return;
+        }
+        if let Some(p) = &self.map.placing {
+            let text = format!("„{}“ hinlegen: auf die Karte klicken · Esc oder Rechtsklick bricht ab", p.name);
+            let mut cancel = false;
+            Self::overlay(&ctx, "hinlegen", Align2::CENTER_TOP, egui::pos2(area.center().x, area.top() + 10.0), |ui| {
+                widgets::frame(ui, 14, |ui| {
+                    ui.set_max_width((area.width() - 130.0).max(220.0));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(egui::RichText::new(&text).font(body(15.0)));
+                        cancel = btn("Abbrechen").small().show(ui, &mut shell.art).clicked();
+                    });
+                });
+            });
+            if cancel {
+                self.map.placing = None;
+            }
         }
         self.toolbar(&ctx, shell, area);
         self.tool_options(&ctx, shell, area, out);
@@ -1082,7 +1234,7 @@ impl Table {
         let online: Vec<&str> = state.players.values().filter(|p| p.online && p.id != "gm").map(|p| p.id.as_str()).collect();
         let top = egui::pos2(area.center().x, area.top() + 10.0);
         // beim Zielen gehört der Platz oben dem Hinweis auf der Karte
-        let aiming = self.map.aim.is_some();
+        let aiming = self.map.aim.is_some() || self.map.placing.is_some();
         let mut below = if aiming { 46.0 } else { 0.0 };
         if !aiming && !online.is_empty() && !matches!(self.map.opts.tool, Tool::Paint | Tool::Fog | Tool::Draw) {
             below = 46.0;
@@ -1230,7 +1382,7 @@ impl Table {
     }
 
     fn keys(&mut self, ctx: &egui::Context, out: &mut Vec<Value>) {
-        if ctx.egui_wants_keyboard_input() || self.dialogs.busy() || self.trade.busy() || self.shop.busy() || self.sheet.is_open() {
+        if ctx.egui_wants_keyboard_input() || self.dialogs.busy() || self.trade.busy() || self.shop.busy() || self.sheet.is_open() || self.giving.is_some() {
             return;
         }
         let gm = self.session.is_gm();

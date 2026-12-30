@@ -1,6 +1,8 @@
 //! Rechtsklick-Menü der Karte, je nach Ziel: Figur, Gegenstand, Kiste, Tür, leeres Feld.
 //! Jeder Eintrag erscheint nur, wenn er jetzt auch wirkt.
 use crate::ui::proben::{Ask, LockEdit};
+use crate::ui::geben::{What, Wish};
+use super::place::{Placing, Put};
 use pnp_core::proben::Goal;
 use super::{cell_of, sketch::Pen, MapView, Tool, View};
 use crate::art::Art;
@@ -21,6 +23,8 @@ pub enum Request {
     /// Probe verlangen (Vorgaben) bzw. Schloss oder Falle festlegen
     Check(Ask),
     Lock(LockEdit),
+    /// „Geben …“ und „Hinlegen“
+    Items(Wish),
     /// Weitergeben oder tauschen
     Trade { from: String, to: String },
     Rename { scene: String, id: String, name: String },
@@ -83,6 +87,14 @@ fn note(ui: &mut Ui, text: &str) {
 
 fn batch(actions: Vec<Value>) -> Value {
     json!({ "type": "batch", "actions": actions })
+}
+
+fn use_label(i: &Item) -> String {
+    match i.verb() {
+        "essen" => format!("Essen: {}", label_of(i)),
+        "trinken" => format!("Trinken: {}", label_of(i)),
+        _ => label_of(i),
+    }
 }
 
 fn label_of(i: &Item) -> String {
@@ -217,21 +229,30 @@ impl Menu<'_> {
     fn belongings(&self, ui: &mut Ui, t: &Token, c: &Char, requests: &mut Vec<Request>, out: &mut Vec<Value>) {
         let mine = self.v.gm || self.v.owns(t);
         if mine {
-            let usable: Vec<&Item> = c.items.values().filter(|i| i.qty >= 1.0 && (!i.roll.is_empty() || i.props.as_ref().is_some_and(|p| p.kind == "trank") || pnp_rules::consume::consumable(i).is_some())).collect();
+            let usable: Vec<&Item> = c.items.values().filter(|i| i.qty >= 1.0 && (!i.roll.is_empty() || pnp_rules::consume::consumable(i).is_some())).collect();
             if !usable.is_empty() {
                 sub(ui, "Benutzen", |ui| {
                     for i in usable {
-                        if item(ui, false, label_of(i)) {
+                        if item(ui, false, use_label(i)) {
                             out.push(json!({ "type": "item.use", "char": c.id, "item": i.id }));
                         }
                     }
                 });
             }
-            if !c.items.is_empty() {
-                sub(ui, "Ablegen", |ui| {
-                    for i in c.items.values() {
+            let things: Vec<&Item> = c.items.values().filter(|i| i.cat != "skill").collect();
+            if !things.is_empty() {
+                sub(ui, "Geben …", |ui| {
+                    for i in &things {
                         if item(ui, false, label_of(i)) {
-                            out.push(json!({ "type": "item.drop", "scene": self.v.scene.id, "char": c.id, "item": i.id }));
+                            requests.push(Request::Items(Wish::Give(What::Own { from: c.id.clone(), item: i.id.clone() })));
+                        }
+                    }
+                });
+                sub(ui, "Hinlegen", |ui| {
+                    for i in &things {
+                        if item(ui, false, label_of(i)) {
+                            let what = Put::Drop { char: c.id.clone(), item: i.id.clone(), qty: 1.0 };
+                            requests.push(Request::Items(Wish::Place(Placing { what, name: i.name.clone(), art: i.art.clone() })));
                         }
                     }
                 });
@@ -281,7 +302,7 @@ impl Menu<'_> {
         }
         if self.v.gm {
             sub(ui, "Aus dem Pool schenken", |ui| {
-                self.pool(ui, |i| out.push(json!({ "type": "char.set", "id": c.id, "path": ["items", uid("i", 10)], "value": item_value(i) })));
+                self.pool(ui, |i| out.push(json!({ "type": "item.grant", "to": c.id, "item": item_value(i) })));
             });
         }
     }
@@ -558,14 +579,40 @@ impl Menu<'_> {
                 }
             }
         }
+        if single && super::is_bag(t) {
+            let hand = super::bag_hand(self.v, t);
+            if self.v.gm {
+                if let Some(loot) = t.loot.as_ref().filter(|l| !l.items.is_empty()) {
+                    let mut chars: Vec<&Char> = self.v.state.chars.values().collect();
+                    chars.sort_by_key(|c| (c.kind != "pc", c.name.to_lowercase()));
+                    sub(ui, "Aufheben für …", |ui| {
+                        for c in chars {
+                            if item(ui, false, &c.name) {
+                                out.extend(loot.items.keys().map(|i| json!({ "type": "loot.take", "scene": sc.id, "id": t.id, "item": i, "char": c.id })));
+                            }
+                        }
+                    });
+                }
+            }
+            if (self.v.gm || hand.is_some()) && item(ui, false, "Verschieben …") {
+                let name = t.loot.as_ref().filter(|l| l.items.len() == 1).and_then(|l| l.items.values().next()).map_or_else(|| t.name.clone(), |i| i.name.clone());
+                requests.push(Request::Items(Wish::Place(Placing { what: Put::Move { id: t.id.clone() }, name, art: t.art.clone() })));
+            }
+        }
         if let Some(loot) = t.loot.as_ref().filter(|_| single) {
             let near: Option<&Char> = self.own().into_iter().find(|(o, _)| Self::reaches(o, t)).map(|(_, c)| c);
             let ask = |kind: &str| json!({ "type": kind, "scene": sc.id, "id": t.id });
             if item(ui, false, "Hineinschauen …") {
                 requests.push(Request::Chest { scene: sc.id.clone(), id: t.id.clone() });
             }
+            // Hingelegtes ist einfach offen: nichts zu öffnen oder abzuschließen
+            let bag = super::is_bag(t) && loot.state == "open";
             let may = self.v.gm || (near.is_some() && loot.state != "locked");
-            if may {
+            if bag {
+                if !self.v.gm && near.is_none() {
+                    note(ui, "Zu weit weg zum Aufheben.");
+                }
+            } else if may {
                 if loot.state == "open" {
                     if item(ui, false, "Schließen") {
                         out.push(ask("loot.close"));
@@ -580,18 +627,18 @@ impl Menu<'_> {
                 note(ui, "Zu weit weg, um sie zu öffnen.");
             }
             if let Some(c) = near.filter(|_| !self.v.gm && loot.state == "open" && !loot.items.is_empty()) {
-                if item(ui, false, "Alles nehmen") {
+                if item(ui, false, if super::is_bag(t) { "Aufheben" } else { "Alles nehmen" }) {
                     out.extend(loot.items.keys().map(|i| json!({ "type": "loot.take", "scene": sc.id, "id": t.id, "item": i, "char": c.id })));
                 }
             }
             if self.v.gm {
                 let locked = loot.state == "locked";
-                if item(ui, locked, "Abgeschlossen") {
+                if !bag && item(ui, locked, "Abgeschlossen") {
                     let state = if locked { "closed" } else { "locked" };
                     out.push(json!({ "type": "merge", "path": self.path(&t.id, &["loot"]), "value": { "state": state } }));
                 }
                 sub(ui, "Aus dem Pool hineinlegen", |ui| {
-                    self.pool(ui, |i| out.push(json!({ "type": "set", "path": self.path(&t.id, &["loot", "items", &uid("i", 10)]), "value": item_value(i) })));
+                    self.pool(ui, |i| out.push(json!({ "type": "item.grant", "scene": self.v.scene.id, "token": t.id, "item": item_value(i) })));
                 });
                 sub(ui, "Beute hineinwürfeln", |ui| {
                     for n in [1, 3, 5] {
@@ -600,7 +647,7 @@ impl Menu<'_> {
                         }
                     }
                 });
-                if item(ui, false, "Keine Kiste mehr") {
+                if !bag && item(ui, false, "Keine Kiste mehr") {
                     out.push(json!({ "type": "del", "path": self.path(&t.id, &["loot"]) }));
                 }
             }
@@ -675,18 +722,10 @@ impl Menu<'_> {
                 }
             }
         });
-        sub(ui, "Aus dem Pool ablegen", |ui| {
+        sub(ui, "Aus dem Pool hierher legen", |ui| {
             self.pool(ui, |i| {
                 let (x, y) = self.cell();
-                let mut t = Token { name: i.name.clone(), art: "gi:knapsack".into(), color: "#b08d57".into(), layer: "prop".into(), x, y, size: 0.6, ..Token::new() };
-                if i.art.starts_with("gi:") || i.art.starts_with("up:") {
-                    t.art = i.art.clone();
-                }
-                let loot = t.loot.insert(Default::default());
-                loot.state = "open".into();
-                loot.items.insert(i.id.clone(), i.clone());
-                t.extra.insert("bag".into(), true.into());
-                self.put_token(t, out);
+                out.push(json!({ "type": "item.grant", "scene": self.v.scene.id, "x": x, "y": y, "item": item_value(i) }));
             });
         });
         sub(ui, "Beute würfeln", |ui| {

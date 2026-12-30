@@ -1,6 +1,8 @@
 //! Reiter „Zeichnen“: eigene Zeichenfläche; das Ergebnis (oder ein geladenes Bild) kommt als Gegenstand auf die Karte.
 use super::bild::{Bild, Outcome};
+use super::geben::Wish;
 use super::Shell;
+use crate::map::place::{Placing, Put};
 use crate::design::{self as widgets, btn};
 use crate::imaging;
 use crate::map::sketch::COLORS;
@@ -142,20 +144,22 @@ pub struct Zeichnen {
     tex: Option<TextureHandle>,
     dirty: bool,
     upload: Option<Bild>,
+    /// „Hinlegen“ (holt sich die Tischansicht ab)
+    pub wish: Option<Wish>,
     /// will auf der Karte weiterzeichnen
     pub on_map: bool,
 }
 
 impl Zeichnen {
-    fn place(&mut self, art: String, s: &Session, view: &str, at: (f64, f64), out: &mut Vec<Value>) {
+    /// Die Zeichnung hängt dann am Mauszeiger, ein Klick auf die Karte legt sie ab.
+    fn place(&mut self, art: String) {
         let name = self.name.trim();
-        let Some(sc) = s.state.scenes.get(view) else { return };
-        let (x, y) = (at.0.clamp(0.5, sc.w as f64 - 0.5), at.1.clamp(0.5, sc.h as f64 - 0.5));
-        out.push(json!({ "type": "sketch.place", "scene": view, "art": art, "x": x, "y": y, "size": self.cells, "name": name }));
+        let shown = if name.is_empty() { "Zeichnung" } else { name };
+        let what = Put::Sketch { art: art.clone(), size: f64::from(self.cells), name: name.to_string() };
+        self.wish = Some(Wish::Place(Placing { what, name: shown.into(), art }));
     }
 
-    /// `center` = Mitte des sichtbaren Kartenausschnitts.
-    pub fn ui(&mut self, ui: &mut Ui, shell: &mut Shell, s: &Session, view: &str, center: (f64, f64), out: &mut Vec<Value>) {
+    pub fn ui(&mut self, ui: &mut Ui, shell: &mut Shell, s: &Session, view: &str, out: &mut Vec<Value>) {
         if self.color.is_empty() {
             (self.color, self.width, self.cells) = ("#141414".into(), 8, 2);
             self.dirty = true;
@@ -188,20 +192,20 @@ impl Zeichnen {
                 }
                 widgets::field(ui, widgets::input(&mut self.name, "Was ist das? (Name)").char_limit(80));
                 widgets::slider(ui, &mut self.cells, 1..=if s.is_gm() { 12 } else { 6 }, "Felder groß");
-                if btn("Zeichnung auf die Karte legen").icon("treasure-map").primary().wide().show(ui, &mut shell.art).clicked() {
+                if btn("Zeichnung hinlegen").icon("treasure-map").primary().wide().show(ui, &mut shell.art).clicked() {
                     let art = imaging::trim_square(&self.canvas.image()).ok_or_else(|| "Die Zeichenfläche ist leer.".to_string()).and_then(|i| {
                         let data = imaging::png_for_transfer(&i).ok_or("Die Zeichnung ist zu groß.")?;
                         shell.art.assets.add(data)
                     });
                     match art {
-                        Ok(a) => self.place(a, s, view, center, out),
+                        Ok(a) => self.place(a),
                         Err(e) => shell.toasts.error(e),
                     }
                 }
-                if btn("Eigenes Bild auf die Karte legen …").icon("cloud-upload").wide().show(ui, &mut shell.art).clicked() {
+                if btn("Eigenes Bild hinlegen …").icon("cloud-upload").wide().show(ui, &mut shell.art).clicked() {
                     self.upload = Some(Bild::new());
                 }
-                widgets::hint(ui, "Es landet in der Mitte des sichtbaren Ausschnitts.");
+                widgets::hint(ui, "Die Vorschau hängt dann am Mauszeiger: auf die Karte klicken.");
                 if btn("Direkt auf der Karte zeichnen").icon("pencil").wide().show(ui, &mut shell.art).clicked() {
                     self.on_map = true;
                 }
@@ -214,7 +218,7 @@ impl Zeichnen {
                 Outcome::Closed => self.upload = None,
                 Outcome::Done(art) => {
                     self.upload = None;
-                    self.place(art, s, view, center, out);
+                    self.place(art);
                 }
             }
         }

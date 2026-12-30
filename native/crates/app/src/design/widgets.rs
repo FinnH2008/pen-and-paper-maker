@@ -686,25 +686,45 @@ pub fn slide_in<R>(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug, fro
 }
 
 /// Kurzmeldungen am unteren Rand: Text, Fehler?, Alter und Restzeit in Sekunden.
-pub fn toasts(ctx: &Context, art: &mut Art, list: &[(&str, bool, f32, f32)]) {
+pub fn toasts(ctx: &Context, art: &mut Art, list: &[(&str, bool, f32, f32, bool)]) -> Option<usize> {
     let kit = kit(ctx);
     let area = ctx.content_rect();
-    let mut p = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::unique("meldungen")));
+    let p0 = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::unique("meldungen")));
     let mut y = area.bottom() - 22.0;
-    for (text, error, age, left) in list.iter().rev() {
+    let mut clicked = None;
+    for (n, (text, error, age, left, action)) in list.iter().enumerate().rev() {
         let k = if kit.reduced() { 1.0 } else { ease_out(age / 0.28) * (left / 0.3).clamp(0.0, 1.0) };
-        p.set_opacity(k);
-        let g = p.layout((*text).to_owned(), body(16.5), if *error { rgb(0x76, 0x16, 0x0a) } else { PARCH_INK }, (area.width() - 200.0).min(520.0));
-        let size = g.size() + vec2(86.0, 30.0);
+        let g = p0.layout((*text).to_owned(), body(16.5), if *error { rgb(0x76, 0x16, 0x0a) } else { PARCH_INK }, (area.width() - 240.0).clamp(200.0, 520.0));
+        let extra = if *action { 96.0 } else { 0.0 };
+        let size = g.size() + vec2(86.0 + extra, if *action { 34.0 } else { 30.0 });
         let r = Rect::from_min_size(pos2(area.center().x - size.x / 2.0, y - size.y + 26.0 * (1.0 - k)), size);
-        kit.shade(&p, r.center() + vec2(0.0, 8.0), size * 0.6, 0.75);
-        p.add(parchment(&kit, r, 24.0));
-        let c = pos2(r.left() + 34.0, r.center().y);
-        match (&kit.pictures.seal, error) {
-            (Some(seal), false) => sprite(&p, seal, c, Vec2::splat(34.0), -0.12, Color32::WHITE),
-            _ => art.paint(&p, if *error { "hazard-sign" } else { "check-mark" }, Rect::from_center_size(c, Vec2::splat(26.0)), if *error { rgb(0x9a, 0x20, 0x10) } else { rgb(0x4a, 0x30, 0x10) }),
+        // jede Meldung in ihrer eigenen Fläche, damit „Zeigen“ über dem Pergament liegt
+        let shown = egui::Area::new(Id::unique(("meldung", n))).order(Order::Tooltip).fixed_pos(r.min).constrain(false).fade_in(false).interactable(*action).show(ctx, |ui| {
+            ui.set_clip_rect(area);
+            ui.allocate_exact_size(size, Sense::hover());
+            let mut p = ui.painter().clone();
+            p.set_opacity(k);
+            kit.shade(&p, r.center() + vec2(0.0, 8.0), size * 0.6, 0.75);
+            p.add(parchment(&kit, r, 24.0));
+            let c = pos2(r.left() + 34.0, r.center().y);
+            match (&kit.pictures.seal, error) {
+                (Some(seal), false) => sprite(&p, seal, c, Vec2::splat(34.0), -0.12, Color32::WHITE),
+                _ => art.paint(&p, if *error { "hazard-sign" } else { "check-mark" }, Rect::from_center_size(c, Vec2::splat(26.0)), if *error { rgb(0x9a, 0x20, 0x10) } else { rgb(0x4a, 0x30, 0x10) }),
+            }
+            p.galley(pos2(r.left() + 60.0, r.center().y - g.size().y / 2.0), g.clone(), PARCH_INK);
+            if !*action {
+                return false;
+            }
+            let at = Rect::from_min_size(pos2(r.right() - 104.0, r.center().y - 16.0), vec2(88.0, 32.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
+                ui.multiply_opacity(k);
+                btn("Zeigen").small().primary().show(ui, art).clicked()
+            })
+            .inner
+        });
+        if shown.inner {
+            clicked = Some(n);
         }
-        p.galley(pos2(r.left() + 60.0, r.center().y - g.size().y / 2.0), g, PARCH_INK);
         y -= (size.y + 8.0) * k;
         if *age < 0.3 || *left < 0.35 {
             ctx.request_repaint();
@@ -712,6 +732,7 @@ pub fn toasts(ctx: &Context, art: &mut Art, list: &[(&str, bool, f32, f32)]) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f32((left - 0.3).max(0.02)));
         }
     }
+    clicked
 }
 
 /// Würfelknopf: zeigt den Körper; beim Berühren dreht er sich einmal und folgt dann dem Zeiger.

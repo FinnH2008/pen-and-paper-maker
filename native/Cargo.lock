@@ -4154,6 +4154,7 @@ dependencies = [
  "pnp-core",
  "pnp-net",
  "pnp-rules",
+ "reqwest",
  "resvg",
  "rfd",
  "serde",
@@ -4161,6 +4162,7 @@ dependencies = [
  "sha2 0.10.9",
  "skrifa",
  "tiny-skia",
+ "tokio",
 ]
 
 [[package]]

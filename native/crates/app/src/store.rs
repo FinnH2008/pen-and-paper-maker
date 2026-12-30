@@ -30,6 +30,7 @@ pub struct Prefs {
     pub sound: crate::settings::Sound,
     pub layout: crate::settings::Layout,
     pub guide: crate::settings::Guide,
+    pub update: crate::settings::Update,
     pub hosts: BTreeMap<String, HostPrefs>,
 }
 

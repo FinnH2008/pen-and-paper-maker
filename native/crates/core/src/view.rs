@@ -47,7 +47,7 @@ fn scene_view(scene: &Scene, pid: &str, mine: &dyn Fn(&str) -> bool) -> Scene {
             .tokens
             .iter()
             .filter(|(_, t)| mine(&t.char) || sees(t))
-            .map(|(k, t)| (k.clone(), Token { link: None, extra: t.extra.get_key_value("by").map(|(k, v)| (k.clone(), v.clone())).into_iter().collect(), loot: t.loot.as_ref().map(loot_view), ..t.clone() }))
+            .map(|(k, t)| (k.clone(), Token { link: None, extra: ["by", "bag"].iter().filter_map(|k| t.extra.get_key_value(*k)).map(|(k, v)| (k.clone(), v.clone())).collect(), loot: t.loot.as_ref().map(loot_view), ..t.clone() }))
             .collect(),
         draws: scene.draws.iter().filter(|(_, d)| visible_draw(d)).map(|(k, d)| (k.clone(), d.clone())).collect(),
         extra: Extra::new(),
@@ -56,7 +56,7 @@ fn scene_view(scene: &Scene, pid: &str, mine: &dyn Fn(&str) -> bool) -> Scene {
 
 /// Was in einer Kiste liegt, sieht man erst, wenn sie offen ist.
 fn loot_view(l: &Loot) -> Loot {
-    let items = if l.state == "open" { l.items.clone() } else { Coll::new() };
+    let items = if l.state == "open" { l.items.iter().map(|(k, i)| (k.clone(), i.without_secrets())).collect() } else { Coll::new() };
     Loot { state: l.state.clone(), items }
 }
 
@@ -72,7 +72,8 @@ fn char_view(state: &Campaign, ch: &Char, mine: bool) -> Option<Char> {
     if mine {
         // Freigaben der Spielleitung sieht man an der eigenen Figur
         let extra = keep(&ch.extra, &["frei", "pruefen", "darf"]);
-        return Some(Char { gm: String::new(), ai: None, extra, talk, partial: false, ..ch.clone() });
+        let items = ch.items.iter().map(|(k, i)| (k.clone(), i.without_secrets())).collect();
+        return Some(Char { gm: String::new(), ai: None, extra, items, talk, partial: false, ..ch.clone() });
     }
     if ch.kind != "pc" && !ch.shared {
         return None;
@@ -178,8 +179,13 @@ pub fn view_for(state: &Campaign, pid: &str) -> Campaign {
             .collect(),
         notes: Coll::new(),
         library: Coll::new(),
-        deals: state.deals.iter().filter(|(_, d)| [&d.a.char, &d.b.char].iter().any(|c| crate::can_control(state, &crate::Actor::player(pid), c))).map(|(k, d)| (k.clone(), d.clone())).collect(),
-        proposals: state.proposals.iter().filter(|(_, p)| p.from == pid).map(|(k, p)| (k.clone(), p.clone())).collect(),
+        deals: state.deals.iter().filter(|(_, d)| [&d.a.char, &d.b.char].iter().any(|c| crate::can_control(state, &crate::Actor::player(pid), c))).map(|(k, d)| {
+            let mut d = d.clone();
+            d.a.items.iter_mut().chain(&mut d.b.items).for_each(|i| *i = i.without_secrets());
+            (k.clone(), d)
+        }).collect(),
+        // ein abgeänderter Vorschlag verrät nicht, was die Spielleitung heimlich dazutat
+        proposals: state.proposals.iter().filter(|(_, p)| p.from == pid).map(|(k, p)| (k.clone(), Proposal { item: p.item.without_secrets(), ..p.clone() })).collect(),
         tables: Coll::new(),
         board: Coll::new(), // Soundboard gehört der Spielleitung
         combat: combat_view(state, &mine),

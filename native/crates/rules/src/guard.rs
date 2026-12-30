@@ -94,7 +94,8 @@ pub fn apply(state: &mut Campaign, action: &Value, actor: &Actor, env: &mut Env)
     }
     if let Actor::Player(_) = actor {
         let cid = action.get("char").and_then(Value::as_str).unwrap_or("");
-        if kind == "item.drop" && can_control(state, actor, cid) && helpless(state, cid) {
+        let cid = if kind == "item.stash" { action.get("from").and_then(Value::as_str).unwrap_or("") } else { cid };
+        if matches!(kind, "item.drop" | "item.stash" | "item.move") && can_control(state, actor, cid) && helpless(state, cid) {
             return fail(HELPLESS);
         }
     }

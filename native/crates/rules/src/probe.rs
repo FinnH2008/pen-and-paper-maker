@@ -151,7 +151,8 @@ pub fn check(state: &Campaign, cid: &str, sheets: &crate::fight::Sheets, kind: &
         parts.push(("Zustände".into(), cond));
     }
     for b in &f.buffs {
-        if b.z == target || b.z == "alles" || b.z == "wurf" || (kind == "rettung" && b.z == "rettung") {
+        let by_attr = attr.is_some_and(|a| b.z.strip_prefix("attr:") == Some(a.key()));
+        if b.z == target || by_attr || b.z == "alles" || b.z == "wurf" || (kind == "rettung" && b.z == "rettung") {
             parts.push((b.name.clone(), b.w));
         }
     }

@@ -477,6 +477,7 @@ impl Start {
         }
         ui.add_space(4.0);
         design::hint(ui, "Die Verbindung geht direkt zur Spielleitung, ohne Konto und ohne Portfreigabe.");
+        design::hint(ui, format!("Deine {}. Am Tisch sollten alle dieselbe haben.", crate::update::version()));
         None
     }
 }

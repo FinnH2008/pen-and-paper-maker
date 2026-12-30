@@ -1,4 +1,5 @@
 //! Reiter „Schatz“: Vorrat und Vorschläge (Spielleitung), Inventar und eigene Ideen (Mitspieler).
+use super::geben::{self, What, Wish};
 use super::gegenstand::{self as item, Form};
 use super::handel::{Handel, Trade};
 use super::Shell;
@@ -6,7 +7,7 @@ use crate::design::{self as widgets, btn};
 use crate::session::Session;
 use crate::theme::{self, body, bold};
 use egui::{vec2, Ui};
-use pnp_core::state::{Item, Proposal, Token};
+use pnp_core::state::{Item, Proposal};
 use pnp_core::util::uid;
 use pnp_core::{Char, FieldValue};
 use serde_json::{json, Value};
@@ -31,8 +32,8 @@ pub struct Schatz {
     /// Filter im Pool: Gruppe (0 = alle) und Seltenheit (0 = alle)
     group: usize,
     rarity: usize,
-    /// wohin „Geben/Hinlegen“ und die gewürfelte Beute gehen: "c:Figur", "t:Kiste" oder "neu"
-    dest: String,
+    /// „Geben …“ und „Hinlegen“ (holt sich die Tischansicht ab)
+    pub wish: Option<Wish>,
     loot_count: u32,
     loot_max: Option<usize>,
     /// Gegenstand einer Figur, den die Spielleitung gerade ändert (Figur, Gegenstand)
@@ -40,46 +41,6 @@ pub struct Schatz {
     silver: u32,
     /// gewünschter Handel (holt sich die Tischansicht ab)
     pub trade: Option<Trade>,
-}
-
-/// Ziele für Pool und Beute: Figuren, Kisten auf der Karte, neuer Beutel.
-fn destinations(s: &Session, view: &str) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = chars(s, false).iter().map(|c| (format!("c:{}", c.id), format!("Inventar: {}", c.name))).collect();
-    if let Some(sc) = s.state.scenes.get(view) {
-        for t in sc.tokens.values().filter(|t| t.loot.is_some()) {
-            let name = if t.name.is_empty() { "Kiste" } else { &t.name };
-            out.push((format!("t:{}", t.id), format!("In: {name} ({}, {})", t.x.floor(), t.y.floor())));
-        }
-        out.push(("neu".into(), "Neuer Beutel auf der Karte".into()));
-    }
-    out
-}
-
-/// Wo ein neuer Beutel landet: neben der ersten Heldenfigur, sonst in der Mitte.
-fn spot(s: &Session, view: &str) -> (f64, f64) {
-    let Some(sc) = s.state.scenes.get(view) else { return (0.5, 0.5) };
-    let hero = sc.tokens.values().find(|t| s.state.chars.get(&t.char).is_some_and(|c| c.kind == "pc"));
-    hero.map_or((sc.w as f64 / 2.0, sc.h as f64 / 2.0), |t| ((t.x + 1.0).min(sc.w as f64 - 0.5), t.y))
-}
-
-/// Die Aktion, die einen Gegenstand ans Ziel legt.
-fn place(s: &Session, view: &str, dest: &str, it: &Item) -> Option<Value> {
-    if let Some(cid) = dest.strip_prefix("c:") {
-        return Some(json!({ "type": "char.set", "id": cid, "path": ["items", uid("i", 10)], "value": item::value(it) }));
-    }
-    let id = uid("i", 10);
-    let stored = Item { id: id.clone(), ..it.clone() };
-    if let Some(token) = dest.strip_prefix("t:") {
-        return Some(json!({ "type": "set", "path": ["scenes", view, "tokens", token, "loot", "items", id], "value": stored }));
-    }
-    let (x, y) = spot(s, view);
-    let art = if it.art.is_empty() { "gi:knapsack".to_string() } else { it.art.clone() };
-    let mut t = Token { name: it.name.clone(), art, color: "#b08d57".into(), layer: "prop".into(), x, y, size: 0.6, ..Token::new() };
-    t.extra.insert("bag".into(), true.into());
-    let loot = t.loot.insert(Default::default());
-    loot.state = "open".into();
-    loot.items.insert(id, stored);
-    Some(json!({ "type": "set", "path": ["scenes", view, "tokens", t.id.clone()], "value": t }))
 }
 
 /// Figuren, die man wählen kann: Helden zuerst.
@@ -137,7 +98,7 @@ impl Schatz {
                     widgets::segmented(ui, &mut self.page, &[(0, "Pool"), (1, ideas.as_str()), (2, "Inventare")]);
                     ui.add_space(6.0);
                     match self.page {
-                        0 => self.library(ui, shell, s, view, out),
+                        0 => self.library(ui, shell, s, out),
                         1 => self.decisions(ui, shell, s, out),
                         _ => self.inventory(ui, shell, s, view, handel, out),
                     }
@@ -155,7 +116,7 @@ impl Schatz {
         });
     }
 
-    fn library(&mut self, ui: &mut Ui, shell: &mut Shell, s: &Session, view: &str, out: &mut Vec<Value>) {
+    fn library(&mut self, ui: &mut Ui, shell: &mut Shell, s: &Session, out: &mut Vec<Value>) {
         if let Some((id, form)) = &mut self.edit {
             widgets::section(ui, "Gegenstand");
             form.ui(ui, shell);
@@ -176,18 +137,6 @@ impl Schatz {
         if btn("Neuer Gegenstand").icon("knapsack").primary().wide().show(ui, &mut shell.art).clicked() {
             self.edit = Some((uid("i", 10), Form::empty()));
         }
-        let places = destinations(s, view);
-        if !places.iter().any(|p| p.0 == self.dest) {
-            self.dest = places.first().map_or(String::new(), |p| p.0.clone());
-        }
-        widgets::label(ui, "Ziel");
-        let chosen = places.iter().find(|p| p.0 == self.dest).map_or("–", |p| p.1.as_str()).to_string();
-        widgets::combo(ui, "pool-ziel", ui.available_width(), &chosen, |ui| {
-            for (key, name) in &places {
-                ui.selectable_value(&mut self.dest, key.clone(), name);
-            }
-        });
-
         ui.horizontal_wrapped(|ui| {
             self.loot_count = self.loot_count.clamp(1, 10);
             ui.add(egui::DragValue::new(&mut self.loot_count).range(1..=10).suffix(" Stück"));
@@ -199,21 +148,12 @@ impl Schatz {
                 }
             });
             self.loot_max = Some(max);
-            if btn("Beute würfeln").small().icon("dice-twenty-faces-twenty").enabled(!self.dest.is_empty()).show(ui, &mut shell.art).clicked() {
-                let mut a = json!({ "type": "pool.loot", "count": self.loot_count, "max": item::RARITIES[max].0 });
-                if let Some(cid) = self.dest.strip_prefix("c:") {
-                    a["char"] = cid.into();
-                } else {
-                    let (x, y) = spot(s, view);
-                    a["scene"] = view.into();
-                    a["x"] = x.into();
-                    a["y"] = y.into();
-                    if let Some(t) = self.dest.strip_prefix("t:") {
-                        a["token"] = t.into();
-                    }
-                }
-                out.push(a);
-                shell.toasts.info("Beute gewürfelt.");
+            let loot = What::Loot { count: self.loot_count, max: item::RARITIES[max].0.into() };
+            if btn("Beute geben …").small().icon("dice-twenty-faces-twenty").show(ui, &mut shell.art).clicked() {
+                self.wish = Some(Wish::Give(loot.clone()));
+            }
+            if btn("Beute hinlegen").small().icon("treasure-map").show(ui, &mut shell.art).clicked() {
+                self.wish = geben::place_wish(s, &loot);
             }
         });
 
@@ -252,9 +192,11 @@ impl Schatz {
             widgets::card(ui, &it.id, it.props.as_ref().map_or(theme::BRASS, |p| item::rarity_color(&p.rarity)), false, |ui| {
                 item::row(ui, shell, it);
                 ui.horizontal_wrapped(|ui| {
-                    if btn("Geben / Hinlegen").small().primary().enabled(!self.dest.is_empty()).show(ui, &mut shell.art).clicked() {
-                        out.extend(place(s, view, &self.dest, it));
-                        shell.toasts.info(format!("„{}“ verteilt.", it.name));
+                    if btn("Geben …").small().primary().show(ui, &mut shell.art).clicked() {
+                        self.wish = Some(Wish::Give(What::Pool(Box::new(it.clone()))));
+                    }
+                    if btn("Hinlegen").small().tip("Auf die Karte legen: Stelle anklicken").show(ui, &mut shell.art).clicked() {
+                        self.wish = geben::place_wish(s, &What::Pool(Box::new(it.clone())));
                     }
                     if btn("Ändern").small().tip(if own { "Deinen Gegenstand ändern" } else { "Ändern; die geänderte Fassung bleibt in deinem Vorrat" }).show(ui, &mut shell.art).clicked() {
                         let id = if own { it.id.clone() } else { uid("i", 10) };
@@ -375,7 +317,7 @@ impl Schatz {
         pick(ui, "inventar", ui.available_width(), &mut self.char, &own);
         let others: Vec<&Char> = chars(s, false).into_iter().filter(|c| c.id != self.char && (gm || c.kind == "pc" || c.owners.get(s.me()) == Some(&true))).collect();
         if !others.is_empty() {
-            widgets::label(ui, if gm { "Geben an" } else { "Geben / anwenden bei (wer daneben steht)" });
+            widgets::label(ui, if gm { "Gegenüber (Silber, Tauschen, Anwenden)" } else { "Gegenüber (wer daneben steht)" });
             pick(ui, "weitergeben", ui.available_width(), &mut self.target, &others);
         }
         let Some(c) = s.state.chars.get(&self.char) else { return };
@@ -416,19 +358,41 @@ impl Schatz {
                 }
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                    let drinks = it.props.as_ref().is_some_and(|p| p.kind == "trank") || it.name.to_lowercase().contains("trank") || it.name.to_lowercase().contains("gegengift");
+                    let low = it.name.to_lowercase();
+                    let verb = match it.verb() {
+                        "essen" => "Essen",
+                        "trinken" => "Trinken",
+                        _ if low.contains("trank") || low.contains("gegengift") => "Trinken",
+                        _ => "Benutzen",
+                    };
                     let works = pnp_rules::consume::consumable(it).is_some();
-                    if why.is_none() && (drinks || !it.roll.is_empty() || works) && btn(if drinks { "Trinken" } else { "Benutzen" }).small().primary().show(ui, &mut shell.art).clicked() {
+                    if why.is_none() && (verb != "Benutzen" || !it.roll.is_empty() || works) && btn(verb).small().primary().show(ui, &mut shell.art).clicked() {
                         out.push(json!({ "type": "item.use", "char": c.id, "item": id }));
                     }
                     let hero = others.iter().find(|o| o.id == self.target && o.kind == "pc");
                     if let Some(o) = hero.filter(|_| works) {
-                        if btn(&format!("Bei {} anwenden", o.name)).small().show(ui, &mut shell.art).clicked() {
+                        let label = match it.verb() {
+                            "essen" => format!("{} zu essen geben", o.name),
+                            "trinken" => format!("{} einflößen", o.name),
+                            _ => format!("Bei {} anwenden", o.name),
+                        };
+                        if btn(&label).small().show(ui, &mut shell.art).clicked() {
                             out.push(json!({ "type": "item.use", "char": c.id, "item": id, "on": o.id }));
                         }
                     }
-                    if !others.is_empty() && btn("Geben").small().show(ui, &mut shell.art).clicked() {
-                        out.push(json!({ "type": "item.give", "from": c.id, "to": self.target, "item": id, "qty": it.qty.min(1.0) }));
+                    let mine = What::Own { from: c.id.clone(), item: id.clone() };
+                    if btn("Geben …").small().show(ui, &mut shell.art).clicked() {
+                        self.wish = Some(Wish::Give(mine.clone()));
+                    }
+                    if (gm || on_map) && btn("Hinlegen").small().tip("Auf die Karte legen: Stelle anklicken").show(ui, &mut shell.art).clicked() {
+                        self.wish = geben::place_wish(s, &mine);
+                    }
+                    if gm && it.powers().iter().any(|p| p.secret) && btn("Enthüllen").small().tip("Geheime Wirkungen für die Mitspieler sichtbar machen").show(ui, &mut shell.art).clicked() {
+                        let mut known = it.clone();
+                        if let Some(p) = &mut known.props {
+                            p.powers.iter_mut().for_each(|w| w.secret = false);
+                        }
+                        out.push(json!({ "type": "char.set", "id": c.id, "path": ["items", id], "value": item::value(&known) }));
                     }
                     if gm && btn("Ändern").small().show(ui, &mut shell.art).clicked() {
                         self.item_edit = Some((c.id.clone(), id.clone(), Form::new(it.clone())));
@@ -441,9 +405,6 @@ impl Schatz {
                             list.push(it.name.clone());
                         }
                         out.push(json!({ "type": "set", "path": ["chars", c.id, pnp_rules::usable::ALLOW_KEY], "value": list }));
-                    }
-                    if on_map && btn("Ablegen").small().tip("Als Beutel neben die Figur legen").show(ui, &mut shell.art).clicked() {
-                        out.push(json!({ "type": "item.drop", "scene": view, "char": c.id, "item": id }));
                     }
                     if gm && btn("In den Vorrat").small().show(ui, &mut shell.art).clicked() {
                         out.push(json!({ "type": "set", "path": ["library", uid("i", 10)], "value": item::value(it) }));

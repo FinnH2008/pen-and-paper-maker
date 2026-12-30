@@ -395,6 +395,7 @@ pub fn fighter(state: &Campaign, cid: &str, sheets: &Sheets) -> Option<Fighter> 
         (f.hp, f.hp_max, f.temp) = (cur, max, temp);
     }
     f.buffs = spent.talente.buffs;
+    f.buffs.extend(crate::power::buffs(ch));
     f.dc = f.dc.max(10);
     Some(f)
 }
@@ -406,7 +407,7 @@ impl Fighter {
     /// Summe der laufenden Boni auf ein Ziel.
     pub(crate) fn buffed(&self, target: &str) -> i32 {
         let save = matches!(target, "zaeh" | "reflex" | "wille");
-        self.buffs.iter().filter(|b| b.z == target || (b.z == "wurf" && (save || matches!(target, "angriff" | "initiative"))) || (b.z == "rettung" && save)).map(|b| b.w).sum()
+        self.buffs.iter().filter(|b| b.z == target || (b.z == "alles" && (save || matches!(target, "angriff" | "initiative" | "wahrnehmung"))) || (b.z == "wurf" && (save || matches!(target, "angriff" | "initiative"))) || (b.z == "rettung" && save)).map(|b| b.w).sum()
     }
     /// Rüstungsklasse mit Zuständen und gehobenem Schild.
     pub fn armor(&self, shield_up: bool) -> i32 {
@@ -555,6 +556,16 @@ pub(crate) struct Run<'a, 'e, 's> {
 
 /// Wie `pnp_core::apply_json`, mit den Kampfaktionen.
 pub fn apply(state: &mut Campaign, action: &Value, actor: &Actor, env: &mut Env, sheets: &Sheets) -> R<Applied> {
+    let kind = action.get("type").and_then(Value::as_str).unwrap_or("");
+    let applied = if kind == "item.use" { crate::power::use_item(state, action, actor, env, sheets)? } else { run_action(state, action, actor, env, sheets)? };
+    // Angelegtes und Getragenes wirkt, sobald es bei der Figur ist
+    if applied.changed && crate::power::watching(state) {
+        crate::power::sync(state, env, sheets);
+    }
+    Ok(applied)
+}
+
+fn run_action(state: &mut Campaign, action: &Value, actor: &Actor, env: &mut Env, sheets: &Sheets) -> R<Applied> {
     let kind = action.get("type").and_then(Value::as_str).unwrap_or("");
     if kind == "token.move" {
         // Heldenfiguren können dabei in eine Falle treten
@@ -1352,6 +1363,9 @@ impl Run<'_, '_, '_> {
         let cat = base_catalog();
         crate::play::end_turn(&mut conds, cat);
         set_conditions(&mut self.state, &e.char, &conds);
+        for over in crate::power::tick(&mut self.state, &e.char) {
+            self.sys(format!("{}: {over}.", e.name), e.hidden);
+        }
         Ok(())
     }
 

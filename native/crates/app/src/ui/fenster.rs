@@ -174,6 +174,11 @@ pub struct Fenster {
     icon: Option<Arc<egui::IconData>>,
 }
 
+/// Kennung des eigenen Fensters eines Bereichs.
+pub fn viewport(panel: Panel) -> ViewportId {
+    ViewportId::from_hash_of(("bereich", panel.key()))
+}
+
 pub fn is_open(shell: &Shell, panel: Panel) -> bool {
     shell.prefs.layout.windows.get(panel.key()).is_some_and(|w| w.open)
 }
@@ -201,7 +206,7 @@ impl Fenster {
         let mut add = Some(add);
         let mut geo = None;
         let mut close = false;
-        ctx.show_viewport_immediate(ViewportId::from_hash_of(("bereich", panel.key())), builder, |ui, _class| {
+        ctx.show_viewport_immediate(viewport(panel), builder, |ui, _class| {
             let ctx = ui.ctx().clone();
             close = ui.input(|i| i.viewport().close_requested());
             geo = Geo::read(&ctx);

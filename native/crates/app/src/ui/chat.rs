@@ -109,6 +109,11 @@ fn entry(ui: &mut Ui, shell: &mut Shell, s: &Session, e: &LogEntry, rolling: boo
         "sys" => {
             ui.vertical_centered(|ui| {
                 ui.add(egui::Label::new(egui::RichText::new(&e.text).font(body(13.5)).color(theme::INK_2).italics()).wrap());
+                if let Some(show) = &e.show {
+                    if btn("Zeigen").small().ghost().show(ui, &mut shell.art).clicked() {
+                        shell.toasts.wanted = Some(show.clone());
+                    }
+                }
             });
         }
         "story" => {

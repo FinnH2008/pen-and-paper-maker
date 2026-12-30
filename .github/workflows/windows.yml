@@ -3,7 +3,7 @@ name: Windows-App
 on:
   push:
     branches: [main, "claude/**"]
-    paths: ["native/**", "assets/**", ".github/workflows/windows.yml"]
+    paths: ["native/**", "assets/**", "LIZENZEN.md", ".github/workflows/windows.yml"]
   workflow_dispatch:
 
 permissions:
@@ -18,6 +18,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 120
     env:
+      # Build-Nummer in der App; daran erkennt sie, ob ein Release neuer ist
+      PNP_BUILD: ${{ github.run_number }}
       VULKAN_VERSION: 1.4.357.0
       # Muss zur Version von sherpa-onnx in native/Cargo.lock passen
       SHERPA_VERSION: 2.0.4
@@ -92,3 +94,35 @@ jobs:
       - name: Tests
         working-directory: native
         run: cargo test --release --locked -p pnp-core -p pnp-ai -p pnp-rules -p pnp-avatar -p pnp-net -p pnp-audio -p pnp-app
+
+  # Veröffentlicht die geprüfte exe; daraus aktualisiert sich die App selbst.
+  release:
+    needs: build
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/claude/'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: PenAndPaper-Windows
+
+      - name: Release veröffentlichen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BUILD: ${{ github.run_number }}
+        run: |
+          sha256sum PenAndPaper.exe > PenAndPaper.exe.sha256
+          # Ein langsamerer, älterer Lauf darf ein neueres Release nicht als neuestes ablösen
+          newest=$(gh release view --json tagName --jq .tagName 2>/dev/null | sed -n 's/^build-//p' || true)
+          latest=true
+          if [ -n "$newest" ] && [ "$newest" -gt "$BUILD" ]; then latest=false; fi
+          if gh release view "build-$BUILD" >/dev/null 2>&1; then
+            gh release upload "build-$BUILD" PenAndPaper.exe PenAndPaper.exe.sha256 --clobber
+          else
+            gh release create "build-$BUILD" PenAndPaper.exe PenAndPaper.exe.sha256 \
+              --target "$GITHUB_SHA" --latest=$latest \
+              --title "Build $BUILD" --notes "Automatisch gebaut aus $GITHUB_REF_NAME ($GITHUB_SHA)."
+          fi

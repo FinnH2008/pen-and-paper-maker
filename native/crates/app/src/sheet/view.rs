@@ -58,6 +58,8 @@ pub struct Reading {
     free: bool,
     /// gewünschter Handel (holt sich die Tischansicht ab)
     pub trade: Option<crate::ui::handel::Trade>,
+    /// „geben …“ bzw. „hinlegen“
+    pub wish: Option<crate::ui::geben::Wish>,
     /// Gegenstand, bei dem „wegwerfen“ gerade nachfragt
     discard: Option<String>,
     /// Stand im Spiel, den `bogen` kennt, und was davon unterwegs ist
@@ -100,6 +102,7 @@ impl Reading {
             synced: ch.sheet.clone(),
             free: false,
             trade: None,
+            wish: None,
             discard: None,
             sent: None,
             pushed_at: 0.0,
@@ -896,15 +899,19 @@ impl Reading {
             paper::hint(ui, "Die Taschen sind leer.");
         }
         for i in &items {
-            let worn = self.cat.weapons.values().any(|w| w.name == i.name) || self.cat.armors.values().any(|a| a.name == i.name) || i.props.as_ref().is_some_and(|p| p.kind == "waffe" || p.kind == "ruestung" || !p.effects.is_empty());
+            let worn = self.cat.weapons.values().any(|w| w.name == i.name) || self.cat.armors.values().any(|a| a.name == i.name) || i.props.as_ref().is_some_and(|p| p.kind == "waffe" || p.kind == "ruestung" || !p.effects.is_empty()) || i.powers().iter().any(|p| p.when == "anlegen");
             egui::Frame::new().fill(Color32::from_rgba_unmultiplied(150, 98, 40, 18)).corner_radius(6).inner_margin(6).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     paper::title(ui, &if i.qty == 1.0 { i.name.clone() } else { format!("{}× {}", crate::sheet::number(i.qty), i.name) }, 17.0);
                     paper::hint(ui, crate::ui::gepaeck::cost_label(mode, i));
                     let why = pnp_rules::usable::blocked(&s.state, ch, i);
-                    if paper::chip(ui, false, "weitergeben").clicked() {
-                        self.trade = Some(crate::ui::handel::Trade { from: self.cid.clone(), to: String::new(), item: i.id.clone() });
+                    let mine = crate::ui::geben::What::Own { from: self.cid.clone(), item: i.id.clone() };
+                    if paper::chip(ui, false, "geben …").clicked() {
+                        self.wish = Some(crate::ui::geben::Wish::Give(mine.clone()));
+                    }
+                    if paper::chip(ui, false, "hinlegen").clicked() {
+                        self.wish = crate::ui::geben::place_wish(s, &mine);
                     }
                     if let Some(why) = &why {
                         paper::warn(ui, why);
@@ -922,8 +929,13 @@ impl Reading {
                             self.touch();
                         }
                     }
-                    let usable = !i.roll.is_empty() || i.props.as_ref().is_some_and(|p| p.kind == "trank") || pnp_rules::consume::consumable(i).is_some();
-                    if usable && why.is_none() && paper::chip(ui, false, "benutzen").clicked() {
+                    let usable = !i.roll.is_empty() || pnp_rules::consume::consumable(i).is_some();
+                    let verb = match i.verb() {
+                        "essen" => "essen",
+                        "trinken" => "trinken",
+                        _ => "benutzen",
+                    };
+                    if usable && why.is_none() && paper::chip(ui, false, verb).clicked() {
                         out.push(json!({ "type": "item.use", "char": self.cid, "item": i.id }));
                         self.last_roll = format!("{} benutzt {}", ch.name, i.name);
                     }
@@ -951,6 +963,9 @@ impl Reading {
                 });
                 if !i.text.is_empty() {
                     paper::hint(ui, &i.text);
+                }
+                for p in i.powers() {
+                    paper::hint(ui, crate::ui::power_text(i, p));
                 }
             });
         }

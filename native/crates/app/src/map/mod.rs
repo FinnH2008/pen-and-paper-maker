@@ -4,6 +4,7 @@ pub mod exits;
 pub mod effects;
 pub mod layers;
 mod menu;
+pub mod place;
 pub mod sketch;
 pub use draw::health;
 pub use menu::Request;
@@ -170,6 +171,12 @@ pub struct MapView {
     pub aim: Option<effects::Aim>,
     /// der Rechtsklick hat gerade das Zielen abgebrochen und öffnet kein Kontextmenü
     swallow_menu: bool,
+    /// „Hinlegen“ läuft: was am Zeiger hängt
+    pub placing: Option<place::Placing>,
+    /// hingelegte Sachen unter einer Figur: sie rücken in die Ecke
+    covered: BTreeSet<String>,
+    /// hierhin blicken, sobald die Karte gezeichnet ist (auch nach einem Szenenwechsel)
+    jump: Option<(f64, f64)>,
     effects: effects::Effects,
     last_rect: Rect,
     started: Instant,
@@ -186,6 +193,16 @@ impl View<'_> {
     pub fn owns(&self, t: &Token) -> bool {
         !t.char.is_empty() && self.state.chars.get(&t.char).is_some_and(|c| c.owners.get(self.me) == Some(&true))
     }
+}
+
+/// Hingelegter Gegenstand bzw. Beutel.
+pub fn is_bag(t: &Token) -> bool {
+    t.extra.contains_key("bag") && t.loot.is_some()
+}
+
+/// Meine Figur, die an das Hingelegte herankommt.
+pub fn bag_hand(v: &View, t: &Token) -> Option<String> {
+    v.scene.tokens.values().find(|o| v.owns(o) && (o.x - t.x).hypot(o.y - t.y) <= 1.6 + (o.size.max(1.0) - 1.0) / 2.0).map(|o| o.char.clone())
 }
 
 pub fn cell_of(v: Vec2) -> (i32, i32) {
@@ -222,15 +239,13 @@ impl MapView {
             requests: Vec::new(),
             aim: None,
             swallow_menu: false,
+            placing: None,
+            covered: BTreeSet::new(),
+            jump: None,
             effects: Default::default(),
             last_rect: Rect::ZERO,
             started: Instant::now(),
         }
-    }
-
-    /// Mitte des sichtbaren Ausschnitts in Feldern.
-    pub fn view_center(&self) -> (f64, f64) {
-        (f64::from(self.cam.center.x), f64::from(self.cam.center.y))
     }
 
     pub fn fit(&mut self) {
@@ -249,6 +264,7 @@ impl MapView {
     }
 
     pub fn focus(&mut self, x: f64, y: f64) {
+        self.jump = Some((x, y));
         self.cam.center = vec2(x as f32, y as f32);
         self.cam.s = self.cam.s.max(40.0);
         self.need_fit = false;
@@ -313,6 +329,12 @@ impl MapView {
             self.rows = rows_of(&sc.rows);
             self.overview = Some(ctx.load_texture("übersicht", layers::overview(&self.rows, sc.w, sc.h), egui::TextureOptions::NEAREST));
         }
+        self.covered = sc
+            .tokens
+            .values()
+            .filter(|b| is_bag(b) && sc.tokens.values().any(|t| t.layer != "prop" && (t.x.floor(), t.y.floor()) == (b.x.floor(), b.y.floor())))
+            .map(|b| b.id.clone())
+            .collect();
         self.selection.retain(|id| sc.tokens.contains_key(id));
         // sobald sich die Figur bewegt hat (auch kürzer, etwa in eine Falle), gilt wieder ihr echter Platz
         self.pending.retain(|id, p| sc.tokens.get(id).is_some_and(|t| (t.x - p.3.0).abs() + (t.y - p.3.1).abs() < 0.01) && p.2.elapsed().as_millis() < 1200);
@@ -325,7 +347,9 @@ impl MapView {
     /// Sichtbare Figuren, unten liegende zuerst.
     fn tokens<'a>(&self, v: &View<'a>) -> Vec<&'a Token> {
         let mut list: Vec<&Token> = v.scene.tokens.values().filter(|t| self.visible(v, t)).collect();
-        list.sort_by(|a, b| (a.layer != "prop").cmp(&(b.layer != "prop")).then(a.z.total_cmp(&b.z)).then(a.y.total_cmp(&b.y)));
+        // Hingelegtes liegt obenauf, damit man es nicht übersieht
+        let rank = |t: &Token| if is_bag(t) { 2 } else { u8::from(t.layer != "prop") };
+        list.sort_by(|a, b| rank(a).cmp(&rank(b)).then(a.z.total_cmp(&b.z)).then(a.y.total_cmp(&b.y)));
         list
     }
 
@@ -335,7 +359,9 @@ impl MapView {
                 return *p;
             }
         }
-        self.pending.get(&t.id).map_or((t.x, t.y), |p| (p.0, p.1))
+        let (x, y) = self.pending.get(&t.id).map_or((t.x, t.y), |p| (p.0, p.1));
+        let aside = if self.covered.contains(&t.id) { 0.32 } else { 0.0 };
+        (x + aside, y + aside)
     }
 
     fn hit(&self, v: &View, w: Vec2) -> Option<String> {
@@ -360,7 +386,7 @@ impl MapView {
     }
 
     fn can_drag(&self, v: &View, t: &Token) -> bool {
-        !t.locked && (v.gm || (t.layer != "prop" && v.owns(t)))
+        !t.locked && (v.gm || (t.layer != "prop" && v.owns(t)) || (is_bag(t) && bag_hand(v, t).is_some()))
     }
 
     fn snap(sc: &Scene, size: f64, x: f64, y: f64, free: bool) -> (f64, f64) {
@@ -460,10 +486,14 @@ impl MapView {
             self.cam = Camera { center: vec2(w / 2.0, h / 2.0), s: ((rect.width() - 24.0) / w).min((rect.height() - 24.0) / h).clamp(6.0, 140.0) };
             self.need_fit = false;
         }
+        if let Some((x, y)) = self.jump.take_if(|_| rect.width() > 50.0) {
+            self.cam = Camera { center: vec2(x as f32, y as f32), s: self.cam.s.max(40.0) };
+        }
         self.input(ui, &resp, v, out);
         self.draw(ui, rect, art, v);
         self.draw_talking(ui.ctx(), &ui.painter_at(rect), rect, v);
         self.draw_sketch(&ui.painter_at(rect), rect);
+        self.draw_place(ui, rect, art, v);
         self.context_menu(&resp, art, v, out);
         resp
     }
@@ -486,6 +516,7 @@ impl MapView {
         let over = resp.contains_pointer();
         self.hover = pos.filter(|_| over).map(|p| self.to_world(rect, p));
         if escape {
+            self.placing = None;
             self.aim = None;
             self.drag = None;
             self.measure = None;
@@ -585,6 +616,21 @@ impl MapView {
     #[allow(clippy::too_many_arguments)]
     fn press(&mut self, v: &View, w: Vec2, p: Pos2, button: PointerButton, space: bool, alt: bool, add: bool, out: &mut Vec<Value>) {
         let mut kind = DragKind::Pan;
+        if let Some(pl) = &self.placing {
+            // Hinlegen: Linksklick legt ab, Rechtsklick bricht ab; Schieben bleibt möglich.
+            if button == PointerButton::Primary && !space {
+                if let Some(a) = pl.action(v, w) {
+                    out.push(a);
+                    self.placing = None;
+                }
+                return;
+            }
+            if button == PointerButton::Secondary {
+                self.placing = None;
+                self.swallow_menu = true;
+                return;
+            }
+        }
         if self.aim.is_some() {
             // Zielen: Linksklick führt aus, Rechtsklick bricht ab; Schieben bleibt möglich.
             if button == PointerButton::Primary && !space {
@@ -706,7 +752,11 @@ impl MapView {
                     moves.insert(id.clone(), json!([q.0, q.1]));
                     self.pending.insert(id.clone(), (q.0, q.1, Instant::now(), (*x, *y)));
                 }
-                if moves.len() == 1 && (items.len() == 1 || !v.gm) {
+                if let Some(t) = sc.tokens.get(&primary).filter(|t| !v.gm && is_bag(t)) {
+                    if let (Some(p), Some(hand)) = (moves.get(&primary), bag_hand(v, t)) {
+                        out.push(json!({ "type": "item.move", "scene": sc.id, "id": primary, "x": p[0], "y": p[1], "char": hand }));
+                    }
+                } else if moves.len() == 1 && (items.len() == 1 || !v.gm) {
                     if let Some((id, p)) = moves.iter().next() {
                         out.push(json!({ "type": "token.move", "scene": sc.id, "id": id, "x": p[0], "y": p[1] }));
                     }

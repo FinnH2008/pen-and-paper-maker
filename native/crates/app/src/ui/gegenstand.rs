@@ -5,7 +5,7 @@ use super::Shell;
 use crate::design::{self as widgets, btn};
 use crate::theme::{self, body, bold};
 use egui::{Color32, Ui};
-use pnp_core::state::{Item, ItemEffect, ItemProps};
+use pnp_core::state::{Item, ItemEffect, ItemProps, Power};
 use pnp_rules::approval::{assess, weaken, Assessment, Content, Verdict};
 use pnp_rules::model::{Attr, CustomItem, Effect, Rarity};
 use pnp_rules::Catalog;
@@ -137,7 +137,143 @@ pub fn summary(i: &Item) -> String {
         parts.push(format!("Wurf {}", i.roll));
     }
     parts.extend(pnp_rules::usable::describe(i, catalog()));
+    parts.extend(i.powers().iter().map(|p| power_text(i, p)));
     parts.join(" · ")
+}
+
+/// Worauf ein Bonus zählen kann: Attribute, Kampfwerte, Fertigkeiten.
+fn bonus_targets() -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Attr::ALL.iter().map(|a| (format!("attr:{}", a.key()), a.name().to_string())).collect();
+    out.extend(TARGETS.iter().filter(|t| !matches!(t.0, "lp" | "zauber")).map(|t| (t.0.to_string(), t.1.to_string())));
+    out.extend(catalog().skills.iter().map(|(id, k)| (id.clone(), k.name.clone())));
+    out
+}
+
+fn condition_name(id: &str) -> String {
+    catalog().conditions.get(id).map_or_else(|| id.to_string(), |c| c.name.clone())
+}
+
+/// „Beim Essen: Vergiftet (5 Runden), Zähigkeit 15 · geheim“
+pub fn power_text(i: &Item, p: &Power) -> String {
+    let when = match (p.when.as_str(), i.verb()) {
+        ("anlegen", _) => "Angelegt",
+        ("tragen", _) => "Getragen",
+        (_, "essen") => "Beim Essen",
+        (_, "trinken") => "Beim Trinken",
+        _ => "Beim Benutzen",
+    };
+    let what = match p.art.as_str() {
+        "zustand" => condition_name(&p.target),
+        "entfernen" => format!("hebt {} auf", condition_name(&p.target)),
+        "heilen" => format!("heilt {}", p.formula),
+        "schaden" => format!("{} Schaden", p.formula),
+        _ => format!("{} {:+}", pnp_rules::power::target_name(&p.target), p.value),
+    };
+    let mut out = format!("{when}: {what}");
+    if p.rounds > 0 {
+        out.push_str(&format!(" ({} Runden)", p.rounds));
+    }
+    if !p.save.is_empty() {
+        let save = match p.save.as_str() {
+            "zaeh" => "Zähigkeit",
+            "reflex" => "Reflex",
+            _ => "Wille",
+        };
+        out.push_str(&format!(", {save} {} dagegen", p.dc));
+    }
+    if p.secret {
+        out.push_str(" [geheim]");
+    }
+    out
+}
+
+/// Editor der Wirkungen: wann, was, wie lange, Rettungswurf, geheim.
+fn powers_ui(ui: &mut Ui, shell: &mut Shell, p: &mut ItemProps) {
+    widgets::section(ui, "Wirkungen");
+    ui.horizontal_wrapped(|ui| {
+        widgets::label(ui, "Man kann es");
+        for (id, name) in [("", "benutzen"), ("essen", "essen"), ("trinken", "trinken")] {
+            if btn(name).small().on(p.use_as == id).show(ui, &mut shell.art).clicked() {
+                p.use_as = id.into();
+                // Gegessenes und Getrunkenes ist in der Regel weg
+                p.once |= !id.is_empty();
+            }
+        }
+    });
+    ui.checkbox(&mut p.once, "verbraucht sich beim Benutzen");
+    let conditions: Vec<(String, String)> = catalog().conditions.iter().map(|(id, c)| (id.clone(), c.name.clone())).collect();
+    let bonuses = bonus_targets();
+    let mut drop = None;
+    for (n, w) in p.powers.iter_mut().enumerate() {
+        widgets::card(ui, ("wirkung", n), theme::LINE_2, false, |ui| {
+            let combo = |ui: &mut Ui, key: &str, width: f32, value: &mut String, list: &[(&str, &str)]| {
+                let name = list.iter().find(|x| x.0 == value).map_or("–", |x| x.1);
+                widgets::combo(ui, &format!("{key}{n}"), width, name, |ui| {
+                    for (id, name) in list {
+                        ui.selectable_value(value, id.to_string(), *name);
+                    }
+                });
+            };
+            ui.horizontal_wrapped(|ui| {
+                combo(ui, "wann", 150.0, &mut w.when, &[("nutzen", "beim Benutzen"), ("anlegen", "angelegt"), ("tragen", "bei sich getragen")]);
+                let before = w.art.clone();
+                combo(ui, "was", 160.0, &mut w.art, &[("zustand", "Zustand setzen"), ("entfernen", "Zustand aufheben"), ("heilen", "Heilen"), ("schaden", "Schaden"), ("bonus", "Bonus / Malus")]);
+                if before != w.art {
+                    w.target = match w.art.as_str() {
+                        "zustand" | "entfernen" => "vergiftet".into(),
+                        "bonus" => "attr:kra".into(),
+                        _ => String::new(),
+                    };
+                    w.formula = if matches!(w.art.as_str(), "heilen" | "schaden") { "1d6".into() } else { String::new() };
+                }
+                if btn(" × ").small().ghost().tip("Wirkung entfernen").show(ui, &mut shell.art).clicked() {
+                    drop = Some(n);
+                }
+            });
+            ui.horizontal_wrapped(|ui| match w.art.as_str() {
+                "zustand" | "entfernen" => {
+                    let list: Vec<(&str, &str)> = conditions.iter().map(|x| (x.0.as_str(), x.1.as_str())).collect();
+                    combo(ui, "zustand", 170.0, &mut w.target, &list);
+                    if w.art == "zustand" {
+                        widgets::label(ui, "Stufe");
+                        ui.add(egui::DragValue::new(&mut w.value).range(1..=4));
+                    }
+                }
+                "heilen" | "schaden" => {
+                    widgets::label(ui, "Würfel");
+                    widgets::field(ui, widgets::input(&mut w.formula, "z. B. 1d6+2").desired_width(110.0).char_limit(40));
+                }
+                _ => {
+                    let list: Vec<(&str, &str)> = bonuses.iter().map(|x| (x.0.as_str(), x.1.as_str())).collect();
+                    combo(ui, "bonus", 170.0, &mut w.target, &list);
+                    ui.add(egui::DragValue::new(&mut w.value).range(-20..=20));
+                }
+            });
+            if let Some(e) = (!w.formula.trim().is_empty()).then(|| pnp_core::dice::check(&w.formula)).flatten() {
+                ui.colored_label(theme::EMBER, e);
+            }
+            ui.horizontal_wrapped(|ui| {
+                if matches!(w.art.as_str(), "zustand" | "bonus") {
+                    widgets::label(ui, "Runden (0 = bleibt)");
+                    ui.add(egui::DragValue::new(&mut w.rounds).range(0..=1000));
+                }
+                widgets::label(ui, "Rettungswurf");
+                combo(ui, "rettung", 110.0, &mut w.save, &[("", "keiner"), ("zaeh", "Zähigkeit"), ("reflex", "Reflex"), ("wille", "Wille")]);
+                if !w.save.is_empty() {
+                    widgets::label(ui, "gegen");
+                    w.dc = if w.dc == 0 { 15 } else { w.dc };
+                    ui.add(egui::DragValue::new(&mut w.dc).range(5..=40));
+                }
+            });
+            ui.checkbox(&mut w.secret, "geheim (bis benutzt oder enthüllt)");
+        });
+    }
+    if let Some(n) = drop {
+        p.powers.remove(n);
+    }
+    if p.powers.len() < 8 && btn("Wirkung hinzufügen").small().icon("magic-swirl").show(ui, &mut shell.art).clicked() {
+        p.powers.push(Power { when: "nutzen".into(), art: "zustand".into(), target: "vergiftet".into(), value: 1, ..Power::default() });
+    }
 }
 
 fn custom(i: &Item) -> CustomItem {
@@ -300,7 +436,7 @@ impl Form {
         if let Some(e) = (!i.roll.trim().is_empty()).then(|| pnp_core::dice::check(&i.roll)).flatten() {
             ui.colored_label(theme::EMBER, e);
         }
-        widgets::label(ui, "Wirkung");
+        widgets::label(ui, "Dauerbonus, solange angelegt");
         let mut drop = None;
         for (n, e) in p.effects.iter_mut().enumerate() {
             ui.horizontal(|ui| {
@@ -319,14 +455,10 @@ impl Form {
         if let Some(n) = drop {
             p.effects.remove(n);
         }
-        if p.effects.len() < 8 && btn("Wirkung hinzufügen").small().show(ui, &mut shell.art).clicked() {
+        if p.effects.len() < 8 && btn("Bonus hinzufügen").small().show(ui, &mut shell.art).clicked() {
             p.effects.push(ItemEffect { z: "angriff".into(), w: 1 });
         }
-        widgets::label(ui, "Verbrauch");
-        ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut p.once, "verbraucht sich beim Benutzen");
-            ui.checkbox(&mut p.heal, "der Wurf heilt");
-        });
+        ui.checkbox(&mut p.heal, "der Wurf heilt");
         ui.horizontal_wrapped(|ui| {
             widgets::label(ui, "hebt auf:");
             for (id, name) in CURES {
@@ -336,6 +468,7 @@ impl Form {
                 }
             }
         });
+        powers_ui(ui, shell, p);
         need_ui(ui, shell, p);
         widgets::label(ui, "Beschreibung");
         widgets::field(ui, egui::TextEdit::multiline(&mut i.text).desired_rows(3).desired_width(f32::INFINITY).char_limit(2000));

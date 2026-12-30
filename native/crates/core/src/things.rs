@@ -91,6 +91,126 @@ fn say(s: &mut Campaign, c: &Ctx, text: String, to: Option<&str>) {
     add_log(s, LogEntry { kind: "sys".into(), text, to, ..LogEntry::default() }, c.env.now);
 }
 
+/// Meldung über Gegenstände mit „Zeigen“; `secret` erfährt nur die Spielleitung.
+pub fn announce(s: &mut Campaign, text: String, show: Place, secret: bool, now: i64) {
+    let to = secret.then(|| Flags::from([("gm".to_string(), true)]));
+    add_log(s, LogEntry { kind: "sys".into(), text, to, show: Some(show), ..LogEntry::default() }, now);
+}
+
+/// Die Figur und, falls sie auf der aktiven Karte steht, ihre Stelle.
+pub fn char_place(s: &Campaign, cid: &str) -> Place {
+    let mut out = Place { char: cid.into(), ..Place::default() };
+    if let Some(t) = s.scenes.get(&s.scene).and_then(|sc| sc.tokens.values().find(|t| t.char == cid)) {
+        (out.scene, out.token, out.x, out.y) = (s.scene.clone(), t.id.clone(), t.x, t.y);
+    }
+    out
+}
+
+/// Dürfen alle von dieser Figur wissen?
+pub fn open_char(s: &Campaign, cid: &str) -> bool {
+    s.chars.get(cid).is_some_and(|c| c.kind == "pc" || c.shared || c.owners.values().any(|on| *on))
+}
+
+/// Sehen die Mitspieler diese Stelle der aktiven Karte?
+pub fn open_spot(s: &Campaign, scene: &str, x: f64, y: f64) -> bool {
+    let Some(sc) = s.scenes.get(scene).filter(|_| scene == s.scene) else { return false };
+    let (x, y) = ((sc.w as i64 - 1).min(x.floor() as i64), (sc.h as i64 - 1).min(y.floor() as i64));
+    sc.fog.mode == "off" || crate::vision::cell(&sc.fog.rows, x, y) == Some('1')
+}
+
+/// „Feld 5/7, bei Kai“ – Namen nur von Heldinnen und Helden, damit nichts verraten wird.
+fn where_text(s: &Campaign, scene: &str, x: f64, y: f64) -> String {
+    let field = format!("Feld {}/{}", x.floor() + 1.0, y.floor() + 1.0);
+    let by = s.scenes.get(scene).and_then(|sc| {
+        sc.tokens
+            .values()
+            .filter(|t| !t.hidden && hypot(t.x - x, t.y - y) <= DOOR_REACH)
+            .filter_map(|t| Some((hypot(t.x - x, t.y - y), s.chars.get(&t.char).filter(|c| c.kind == "pc")?)))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+    });
+    match by {
+        Some((_, ch)) => format!("{field}, bei {}", ch.name),
+        None => field,
+    }
+}
+
+/// Legt `item` auf die Karte: zu dem, was an derselben Stelle schon liegt, oder als neuen Gegenstand.
+pub fn lay(sc: &mut Scene, item: Item, x: f64, y: f64) -> R<String> {
+    let there = sc.tokens.values().find(|b| b.extra.contains_key("bag") && b.loot.is_some() && hypot(b.x - x, b.y - y) < 0.4).map(|b| b.id.clone());
+    let id = match there {
+        Some(id) => id,
+        None => {
+            if sc.tokens.values().filter(|b| b.extra.contains_key("bag")).count() >= MAX_BAGS {
+                return fail("Hier liegt schon genug herum.");
+            }
+            let art = if item.art.starts_with("gi:") || item.art.starts_with("up:") { item.art.clone() } else { "gi:knapsack".into() };
+            let mut b = Token { layer: "prop".into(), name: item.name.clone(), art, color: "#e8c874".into(), x, y, size: 0.6, loot: Some(Loot { state: "open".into(), items: Coll::new() }), ..Token::new() };
+            b.extra.insert("bag".into(), true.into());
+            let id = b.id.clone();
+            sc.tokens.insert(id.clone(), b);
+            id
+        }
+    };
+    let Some(t) = sc.tokens.get_mut(&id) else { return fail("Hier lässt sich nichts ablegen.") };
+    let Some(loot) = t.loot.as_mut() else { return fail("Hier lässt sich nichts ablegen.") };
+    stack(loot, item)?;
+    // Verschiedenes zusammen ist ein Beutel
+    if loot.items.len() > 1 {
+        (t.name, t.art) = ("Beutel".into(), "gi:knapsack".into());
+    }
+    Ok(id)
+}
+
+fn stack(loot: &mut Loot, item: Item) -> R<()> {
+    if let Some(i) = loot.items.values_mut().find(|i| same_item(i, &item)) {
+        i.qty = (i.qty + item.qty).min(BIG);
+    } else {
+        if loot.items.len() >= MAX_LOOT {
+            return fail("Da passt nichts mehr hinein.");
+        }
+        let key = if loot.items.contains_key(&item.id) || !safe_key(&item.id) { uid("i", 10) } else { item.id.clone() };
+        loot.items.insert(key.clone(), Item { id: key, ..item });
+    }
+    Ok(())
+}
+
+/// Ins Angebot eines Händlers; false, wenn die Figur keinen Laden hat.
+fn to_shop(s: &mut Campaign, cid: &str, item: &Item) -> R<bool> {
+    let mut shops = crate::shop::list(s);
+    let Some(shop) = shops.get_mut(cid) else { return Ok(false) };
+    if let Some(i) = shop.stock.values_mut().find(|i| same_item(i, item)) {
+        i.qty = (i.qty + item.qty).min(BIG);
+    } else {
+        if shop.stock.len() >= MAX_LOOT {
+            return fail("Der Laden ist voll.");
+        }
+        let key = uid("i", 10);
+        shop.stock.insert(key.clone(), Item { id: key, ..item.clone() });
+    }
+    crate::shop::save(s, &shops);
+    Ok(true)
+}
+
+/// Darf ein Mitspieler mit seiner Figur `cid` an diese Stelle langen?
+fn within_reach(sc: &Scene, cid: &str, x: f64, y: f64) -> R<()> {
+    let near = sc.tokens.values().filter(|t| t.char == cid && !t.hidden).any(|t| {
+        hypot(t.x - x, t.y - y) <= DOOR_REACH + (t.size.max(1.0) - 1.0) / 2.0 + 1e-9 && crate::vision::can_walk(sc, (t.x, t.y), (x, y))
+    });
+    if near {
+        Ok(())
+    } else {
+        fail("So weit reicht deine Figur nicht.")
+    }
+}
+
+fn on_map(sc: &Scene, x: f64, y: f64) -> R<(f64, f64)> {
+    let (x, y) = (finite(x)?, finite(y)?);
+    if x < 0.0 || y < 0.0 || x >= sc.w as f64 || y >= sc.h as f64 {
+        return fail("Das liegt neben der Karte.");
+    }
+    Ok((x, y))
+}
+
 pub(super) fn submit(s: &mut Campaign, c: &mut Ctx, cid: &str, item: &Value, note: &str) -> R<()> {
     if c.gm() {
         return fail("Die Spielleitung braucht keine Genehmigung.");
@@ -162,7 +282,11 @@ pub(super) fn decide(s: &mut Campaign, c: &mut Ctx, id: &str, verdict: &str, ite
         _ => "abgelehnt",
     };
     let note = if p.comment.is_empty() { String::new() } else { format!(" – „{}“", p.comment) };
-    say(s, c, format!("Vorschlag „{}“ {how}{note}", p.item.name), Some(&p.from));
+    let name = s.chars.get(&p.char).map(|c| c.name.clone()).unwrap_or_default();
+    let got = if verdict == "no" { String::new() } else { format!(" – {name} bekommt {}", counted(&p.item)) };
+    let show = (verdict != "no").then(|| char_place(s, &p.char));
+    let to = Some(Flags::from([(p.from.clone(), true)]));
+    add_log(s, LogEntry { kind: "sys".into(), text: format!("Vorschlag „{}“ {how}{got}{note}", p.item.name), to, show, ..LogEntry::default() }, c.env.now);
     s.proposals.insert(id.to_string(), p);
     Ok(())
 }
@@ -226,50 +350,144 @@ pub(super) fn give(s: &mut Campaign, c: &mut Ctx, from: &str, to: &str, item: &s
         }
     }
     let moved = take(&mut giver, item, qty)?;
-    let text = format!("{} gibt {} an {}.", giver.name, counted(&moved), taker.name);
-    let had = taker.clone();
-    put(&mut taker, moved)?;
+    let secret = c.gm() && !open_char(s, from) && !open_char(s, to);
+    let mut next = s.clone();
+    let text = if to_shop(&mut next, to, &moved)? {
+        format!("{} gibt {} an {} – liegt jetzt im Laden.", giver.name, counted(&moved), taker.name)
+    } else {
+        let had = taker.clone();
+        let text = format!("{} gibt {} an {}.", giver.name, counted(&moved), taker.name);
+        put(&mut taker, moved)?;
+        if !c.gm() {
+            crate::carry::check(&next, to, &had, &taker)?;
+        }
+        next.chars.insert(to.to_string(), taker);
+        text
+    };
     if !c.gm() {
-        crate::carry::check(s, to, &had, &taker)?;
-        spend_action(s, from)?;
+        spend_action(&mut next, from)?;
     }
-    s.chars.insert(from.to_string(), giver);
-    s.chars.insert(to.to_string(), taker);
-    say(s, c, text, None);
+    next.chars.insert(from.to_string(), giver);
+    *s = next;
+    let show = char_place(s, to);
+    announce(s, text, show, secret, c.env.now);
     Ok(())
 }
 
-pub(super) fn drop_item(s: &mut Campaign, c: &mut Ctx, scene: &str, cid: &str, item: &str, qty: Option<f64>) -> R<()> {
+pub(super) fn drop_item(s: &mut Campaign, c: &mut Ctx, scene: &str, cid: &str, item: &str, qty: Option<f64>, at: Option<(f64, f64)>) -> R<()> {
     let mut ch = c.my_char(s, cid)?.clone();
     let sc = c.scene_for(s, scene)?;
-    let Some(t) = sc.tokens.values().find(|t| t.char == cid) else { return fail("Die Figur steht nicht auf der Karte.") };
-    let (x, y) = ((t.x + 0.3).min(sc.w as f64 - 0.3), (t.y + 0.3).min(sc.h as f64 - 0.3));
-    let bag = sc.tokens.values().find(|b| b.extra.contains_key("bag") && b.loot.is_some() && hypot(b.x - x, b.y - y) < 0.4).map(|b| b.id.clone());
-    if bag.is_none() && sc.tokens.values().filter(|b| b.extra.contains_key("bag")).count() >= MAX_BAGS {
-        return fail("Hier liegt schon genug herum.");
+    let (x, y) = match at {
+        Some((x, y)) => {
+            let (x, y) = on_map(sc, x, y)?;
+            if !c.gm() {
+                within_reach(sc, cid, x, y)?;
+            }
+            (x, y)
+        }
+        None => {
+            let Some(t) = sc.tokens.values().find(|t| t.char == cid) else { return fail("Die Figur steht nicht auf der Karte.") };
+            ((t.x + 0.3).min(sc.w as f64 - 0.3), (t.y + 0.3).min(sc.h as f64 - 0.3))
+        }
+    };
+    if !c.gm() && ch.items.get(item).is_some_and(|i| i.cat == "skill") {
+        return fail("Angriffe und Zauber lassen sich nicht hinlegen.");
     }
     let moved = take(&mut ch, item, qty)?;
-    let text = format!("{} legt {} ab.", ch.name, counted(&moved));
-    let sc = scene_mut(s, scene)?;
-    let id = bag.unwrap_or_else(|| {
-        let mut b = Token { layer: "prop".into(), name: "Beutel".into(), art: "gi:knapsack".into(), color: "#b08d57".into(), x, y, size: 0.6, loot: Some(Loot { state: "open".into(), items: Coll::new() }), ..Token::new() };
-        b.extra.insert("bag".into(), true.into());
-        let id = b.id.clone();
-        sc.tokens.insert(id.clone(), b);
-        id
-    });
-    let Some(loot) = sc.tokens.get_mut(&id).and_then(|t| t.loot.as_mut()) else { return fail("Hier lässt sich nichts ablegen.") };
-    if let Some(i) = loot.items.values_mut().find(|i| same_item(i, &moved)) {
-        i.qty = (i.qty + moved.qty).min(BIG);
-    } else {
-        if loot.items.len() >= MAX_LOOT {
-            return fail("Der Beutel ist voll.");
-        }
-        let key = if loot.items.contains_key(&moved.id) || !safe_key(&moved.id) { uid("i", 10) } else { moved.id.clone() };
-        loot.items.insert(key.clone(), Item { id: key, ..moved });
-    }
+    let what = counted(&moved);
+    let id = lay(scene_mut(s, scene)?, moved, x, y)?;
+    let secret = c.gm() && !open_spot(s, scene, x, y);
+    let text = format!("{} legt {what} hin ({}).", ch.name, where_text(s, scene, x, y));
     s.chars.insert(cid.to_string(), ch);
-    say(s, c, text, None);
+    announce(s, text, Place { char: String::new(), scene: scene.into(), token: id, x, y }, secret, c.env.now);
+    Ok(())
+}
+
+pub(super) fn stash(s: &mut Campaign, c: &mut Ctx, cid: &str, item: &str, scene: &str, token: &str, qty: Option<f64>) -> R<()> {
+    let mut ch = c.my_char(s, cid)?.clone();
+    let open = chest(s, c, scene, token, Some(cid))?.state == "open";
+    if !c.gm() {
+        if !open {
+            return fail("Erst öffnen.");
+        }
+        if ch.items.get(item).is_some_and(|i| i.cat == "skill") {
+            return fail("Angriffe und Zauber lassen sich nicht weitergeben.");
+        }
+    }
+    let moved = take(&mut ch, item, qty)?;
+    let what = counted(&moved);
+    let mut next = s.clone();
+    let Some(t) = scene_mut(&mut next, scene)?.tokens.get_mut(token) else { return fail("Diese Kiste gibt es nicht.") };
+    let Some(loot) = t.loot.as_mut() else { return fail("Diese Kiste gibt es nicht.") };
+    stack(loot, moved)?;
+    let title = if t.name.is_empty() { "Kiste".to_string() } else { t.name.clone() };
+    let (x, y, hidden) = (t.x, t.y, t.hidden);
+    if !c.gm() {
+        spend_action(&mut next, cid)?;
+    }
+    let secret = c.gm() && (hidden || !open || !open_spot(&next, scene, x, y));
+    let text = format!("{} legt {what} in: {title}.", ch.name);
+    next.chars.insert(cid.to_string(), ch);
+    *s = next;
+    announce(s, text, Place { char: String::new(), scene: scene.into(), token: token.into(), x, y }, secret, c.env.now);
+    Ok(())
+}
+
+pub(super) fn move_item(s: &mut Campaign, c: &mut Ctx, scene: &str, id: &str, to: (f64, f64), cid: &str) -> R<()> {
+    let sc = c.scene_for(s, scene)?;
+    let Some(t) = sc.tokens.get(id).filter(|t| t.extra.contains_key("bag") && (c.gm() || !t.hidden)) else { return fail("Hier liegt nichts.") };
+    let (x, y) = on_map(sc, to.0, to.1)?;
+    if !c.gm() {
+        c.my_char(s, cid)?;
+        if t.locked {
+            return fail("Das lässt sich nicht verschieben.");
+        }
+        within_reach(sc, cid, t.x, t.y)?;
+        within_reach(sc, cid, x, y)?;
+    }
+    move_token(scene_mut(s, scene)?, id, x, y);
+    Ok(())
+}
+
+pub(super) fn grant(s: &mut Campaign, c: &mut Ctx, item: &Value, to: &str, scene: &str, token: &str, at: (f64, f64)) -> R<()> {
+    let mut item = item.clone();
+    if item.get("art").and_then(Value::as_str).is_some_and(|a| a.starts_with("url:")) {
+        item["art"] = "".into();
+    }
+    let item = new_item(&item)?;
+    let what = counted(&item);
+    let mut next = s.clone();
+    let (text, show, secret) = if !to.is_empty() {
+        let mut ch = char_by(&next, to)?.clone();
+        let name = ch.name.clone();
+        let text = if to_shop(&mut next, to, &item)? {
+            format!("{what} liegt jetzt im Laden von {name}.")
+        } else {
+            put(&mut ch, item)?;
+            next.chars.insert(to.to_string(), ch);
+            // die Spielleitung darf über die Grenze, die Figur ist dann überladen
+            let over = if crate::carry::overloaded(&next, to) { " (jetzt überladen)" } else { "" };
+            format!("{name} bekommt {what}{over}.")
+        };
+        (text, char_place(&next, to), !open_char(&next, to))
+    } else if !token.is_empty() {
+        let Some(t) = scene_mut(&mut next, scene)?.tokens.get_mut(token) else { return fail("Diese Kiste gibt es nicht.") };
+        let title = if t.name.is_empty() { "Kiste".to_string() } else { t.name.clone() };
+        let (x, y, hidden) = (t.x, t.y, t.hidden);
+        let Some(loot) = t.loot.as_mut() else { return fail("Diese Kiste gibt es nicht.") };
+        stack(loot, item)?;
+        let shut = loot.state != "open" || hidden;
+        (format!("{what} liegt jetzt in: {title}."), Place { char: String::new(), scene: scene.into(), token: token.into(), x, y }, shut || !open_spot(&next, scene, x, y))
+    } else {
+        let sc = scene_mut(&mut next, scene)?;
+        let (x, y) = on_map(sc, at.0, at.1)?;
+        let id = lay(sc, item, x, y)?;
+        let text = format!("{what} liegt jetzt auf der Karte ({}).", where_text(&next, scene, x, y));
+        let secret = !open_spot(&next, scene, x, y);
+        (text, Place { char: String::new(), scene: scene.into(), token: id, x, y }, secret)
+    };
+    *s = next;
+    announce(s, text, show, secret, c.env.now);
     Ok(())
 }
 
@@ -279,7 +497,12 @@ pub(super) fn use_item(s: &mut Campaign, c: &mut Ctx, cid: &str, item: &str, on:
     if it.qty < 1.0 {
         return fail("Davon ist nichts mehr da.");
     }
-    let mut label = format!("{} benutzt {}", ch.name, it.name);
+    let verb = match it.verb() {
+        "essen" => "isst",
+        "trinken" => "trinkt",
+        _ => "benutzt",
+    };
+    let mut label = format!("{} {verb} {}", ch.name, it.name);
     if let Some(on) = on.filter(|o| *o != cid) {
         let other = char_by(s, on)?;
         if !c.gm() {
@@ -290,7 +513,11 @@ pub(super) fn use_item(s: &mut Campaign, c: &mut Ctx, cid: &str, item: &str, on:
                 return fail("Ihr steht zu weit auseinander.");
             }
         }
-        label = format!("{label} bei {}", other.name);
+        label = match it.verb() {
+            "essen" => format!("{} gibt {} {} zu essen", ch.name, other.name, it.name),
+            "trinken" => format!("{} flößt {} {} ein", ch.name, other.name, it.name),
+            _ => format!("{label} bei {}", other.name),
+        };
     }
     let who = c.speaker(s, Some(cid))?;
     if it.roll.trim().is_empty() {
@@ -313,7 +540,7 @@ pub(super) fn use_item(s: &mut Campaign, c: &mut Ctx, cid: &str, item: &str, on:
         spend_action(s, cid)?;
     }
     // Tränke sind danach verbraucht
-    if it.props.as_ref().is_some_and(|p| p.kind == "trank" || p.once) {
+    if it.used_up() {
         if let Some(ch) = s.chars.get_mut(cid) {
             take(ch, item, Some(1.0))?;
         }

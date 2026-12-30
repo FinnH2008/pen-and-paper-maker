@@ -177,6 +177,16 @@ pub struct Guide {
     pub tips: std::collections::BTreeSet<String>,
 }
 
+/// Automatisches Update.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Update {
+    /// beim Start nicht von selbst aktualisieren
+    pub off: bool,
+    /// zuletzt eingespielte Build-Nummer; 0, sobald sie läuft
+    pub installed: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

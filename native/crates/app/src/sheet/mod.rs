@@ -74,6 +74,14 @@ impl Scroll {
         Some(t)
     }
 
+    /// „geben …“ bzw. „hinlegen“ im Bogen: die Rolle geht zu.
+    pub fn wish(&mut self, ctx: &egui::Context) -> Option<crate::ui::geben::Wish> {
+        let Some(Open::Read(r)) = &mut self.open else { return None };
+        let w = r.wish.take()?;
+        self.unroll.close(ctx);
+        Some(w)
+    }
+
     /// Neue Figur entwerfen. `name`: Vorschlag (leer lassen, wenn unbekannt).
     pub fn create(&mut self, ctx: &egui::Context, name: &str, gm: bool) {
         let c = self.draft.take().unwrap_or_else(|| Box::new(create::Creation::new(name, gm, now_ms() as u64)));

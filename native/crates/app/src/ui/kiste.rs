@@ -5,7 +5,6 @@ use crate::design::{self as widgets, btn};
 use crate::session::Session;
 use crate::theme;
 use pnp_core::state::{Item, Token};
-use pnp_core::util::uid;
 use pnp_core::{Campaign, Scene};
 use serde_json::{json, Value};
 
@@ -103,7 +102,7 @@ impl Kiste {
                         });
                         if let Some(it) = chosen {
                             if btn("Hinein").small().primary().show(ui, &mut shell.art).clicked() {
-                                out.push(json!({ "type": "set", "path": path(&["items", &uid("i", 10)]), "value": item::value(it) }));
+                                out.push(json!({ "type": "item.grant", "scene": self.scene, "token": self.id, "item": item::value(it) }));
                             }
                         }
                     });
@@ -111,7 +110,7 @@ impl Kiste {
                         widgets::field(ui, widgets::input(quick, "Schnell: z. B. 20 Silberlinge").desired_width(260.0).char_limit(120));
                         if btn("Neu").small().enabled(!quick.trim().is_empty()).show(ui, &mut shell.art).clicked() {
                             let it = Item { name: quick.trim().to_string(), art: "gi:knapsack".into(), ..Item::default() };
-                            out.push(json!({ "type": "set", "path": path(&["items", &uid("i", 10)]), "value": item::value(&it) }));
+                            out.push(json!({ "type": "item.grant", "scene": self.scene, "token": self.id, "item": item::value(&it) }));
                             quick.clear();
                         }
                     });

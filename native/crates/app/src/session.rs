@@ -44,6 +44,8 @@ pub struct ClientSide {
     pub me: String,
     pub status: Status,
     pending: Vec<Pending<Value>>,
+    /// Antwort auf die Frage nach der Version der Spielleitung
+    version: Option<Pending<Value>>,
     /// Aktionen, deren Bilder noch zum Tisch unterwegs sind
     held: Vec<(Uploads, Value)>,
     /// Aufnahmen und Wortmeldungen unterwegs
@@ -89,7 +91,7 @@ impl Session {
 
     pub fn join(ticket: &str, profile: Profile, password: &str, mode: Mode, wake: Wake) -> Result<Session, String> {
         let client = Client::connect(ClientConfig { ticket: ticket.trim().to_string(), profile, password: password.to_string(), mode, wake: Some(wake) }).map_err(|e| e.to_string())?;
-        let side = ClientSide { client, json: Value::Null, me: String::new(), status: Status::Connecting, pending: Vec::new(), held: Vec::new(), sent: Vec::new() };
+        let side = ClientSide { client, json: Value::Null, me: String::new(), status: Status::Connecting, pending: Vec::new(), version: None, held: Vec::new(), sent: Vec::new() };
         Ok(Session { side: Side::Client(Box::new(side)), state: Campaign::default(), ready: false, rev: 0, assets: Assets::default(), sounds: Default::default(), notes: Vec::new(), floor: Floor::default(), lage: Lage::default(), ki_in: Vec::new() })
     }
 
@@ -344,6 +346,14 @@ impl Session {
                         h.sync(&self.state);
                     }
                 }
+                HostEvent::Action { pid, action, reply } if action["type"] == VERSION => {
+                    let (mine, theirs) = (crate::update::build(), action["build"].as_u64().unwrap_or(0));
+                    if mine != theirs {
+                        let name = self.state.players.get(&pid).map_or("Jemand", |p| p.name.as_str());
+                        self.notes.push(Note::Error(other_version(name, theirs, mine)));
+                    }
+                    reply.send(Ok(json!({ "build": mine })));
+                }
                 HostEvent::Action { pid, action, reply } => {
                     // Mit einer Figur spricht immer nur eine Person
                     let npc = (action["type"] == "npc.say").then(|| action["char"].as_str()).flatten().filter(|c| crate::ki::talkable(&self.state, c));
@@ -422,7 +432,10 @@ impl Session {
             match ev {
                 ClientEvent::Status(s) => {
                     match &s {
-                        Status::Online { pid } => c.me = pid.clone(),
+                        Status::Online { pid } => {
+                            c.me = pid.clone();
+                            c.version = Some(c.client.send(json!({ "type": VERSION, "build": crate::update::build() })));
+                        }
                         Status::Denied { text, .. } => self.notes.push(Note::Ended(text.clone())),
                         Status::Kicked => self.notes.push(Note::Ended("Die Spielleitung hat dich vom Tisch geschickt.".into())),
                         Status::Replaced => self.notes.push(Note::Ended("Du bist an anderer Stelle beigetreten.".into())),
@@ -480,6 +493,15 @@ impl Session {
                     self.rev += 1;
                 }
                 Err(e) => self.notes.push(Note::Error(format!("Spielstand unlesbar: {e}"))),
+            }
+        }
+        if let Some(answer) = c.version.as_ref().and_then(Pending::try_take) {
+            c.version = None;
+            let mine = crate::update::build();
+            // eine ältere Spielleitung kennt die Frage nicht und lehnt sie ab
+            let theirs = answer.map_or(0, |v| v["build"].as_u64().unwrap_or(0));
+            if mine != theirs && matches!(c.status, Status::Online { .. }) {
+                self.notes.push(Note::Error(other_version("Die Spielleitung", theirs, mine)));
             }
         }
         let mut ready = Vec::new();
@@ -571,6 +593,14 @@ impl HostSide {
             }
         }
     }
+}
+
+/// Aktion, mit der Mitspieler und Spielleitung ihre Build-Nummern austauschen.
+const VERSION: &str = "app.version";
+
+fn other_version(who: &str, theirs: u64, mine: u64) -> String {
+    use crate::update::name;
+    format!("{who} spielt mit einer anderen Version ({}) als du ({}). Startet die ältere App neu, dann aktualisiert sie sich.", name(theirs), name(mine))
 }
 
 const MAX_UPLOADS: usize = 150;

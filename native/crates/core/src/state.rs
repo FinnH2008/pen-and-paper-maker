@@ -236,7 +236,60 @@ record!(ItemProps {
     #[serde(skip_serializing_if = "Vec::is_empty")] cures: Vec<String>,
     /// verbraucht sich beim Benutzen (wie ein Trank)
     #[serde(skip_serializing_if = "no")] once: bool,
+    /// "essen" | "trinken" | "benutzen"; leer = Tränke trinkt man, alles andere benutzt man
+    #[serde(skip_serializing_if = "String::is_empty")] use_as: String,
+    /// Wirkungen beim Benutzen, Anlegen oder Tragen
+    #[serde(skip_serializing_if = "Vec::is_empty")] powers: Vec<Power>,
 });
+
+record!(Power {
+    /// Auslöser: "nutzen" (essen, trinken, benutzen) | "anlegen" | "tragen"
+    when: String,
+    /// "zustand" | "entfernen" | "heilen" | "schaden" | "bonus"
+    art: String,
+    /// Zustand bzw. worauf der Bonus zählt ("attr:kra", "athletik", "angriff" …)
+    #[serde(skip_serializing_if = "String::is_empty")] target: String,
+    /// Würfelformel für Heilen und Schaden
+    #[serde(skip_serializing_if = "String::is_empty")] formula: String,
+    /// Stufe des Zustands bzw. Höhe des Bonus
+    value: i32,
+    /// Runden im Kampf; 0 = bis aufgehoben oder gerastet
+    #[serde(skip_serializing_if = "zero_u")] rounds: u32,
+    /// Rettungswurf dagegen: "zaeh" | "reflex" | "wille"
+    #[serde(skip_serializing_if = "String::is_empty")] save: String,
+    #[serde(skip_serializing_if = "zero_u")] dc: u32,
+    /// Mitspieler sehen sie erst nach dem Benutzen oder wenn die Spielleitung sie enthüllt
+    #[serde(skip_serializing_if = "no")] secret: bool,
+});
+
+impl Item {
+    /// Womit man ihn auslöst: "essen" | "trinken" | "benutzen".
+    pub fn verb(&self) -> &str {
+        match self.props.as_ref() {
+            Some(p) if p.use_as == "essen" || p.use_as == "trinken" => &p.use_as,
+            Some(p) if p.use_as.is_empty() && p.kind == "trank" => "trinken",
+            _ => "benutzen",
+        }
+    }
+
+    pub fn powers(&self) -> &[Power] {
+        self.props.as_ref().map_or(&[], |p| &p.powers)
+    }
+
+    /// Ist nach dem Benutzen ein Stück weg?
+    pub fn used_up(&self) -> bool {
+        self.props.as_ref().is_some_and(|p| p.kind == "trank" || p.once)
+    }
+
+    /// So, wie Mitspieler ihn sehen: ohne geheime Wirkungen.
+    pub fn without_secrets(&self) -> Item {
+        let mut i = self.clone();
+        if let Some(p) = &mut i.props {
+            p.powers.retain(|w| !w.secret);
+        }
+        i
+    }
+}
 
 record!(Need {
     /// Klassen-ids (leer = alle)
@@ -506,6 +559,18 @@ record!(LogEntry {
     #[serde(skip_serializing_if = "no")] emote: bool,
     #[serde(skip_serializing_if = "Option::is_none")] roll: Option<RollResult>,
     #[serde(skip_serializing_if = "String::is_empty")] to_npc: String,
+    /// worauf „Zeigen“ führt (Gegenstände: wer sie bekam bzw. wo sie liegen)
+    #[serde(skip_serializing_if = "Option::is_none")] show: Option<Place>,
+});
+
+record!(Place {
+    /// Figur, die etwas bekommen hat
+    #[serde(skip_serializing_if = "String::is_empty")] char: String,
+    /// Karte und Gegenstand darauf, dazu die Stelle
+    #[serde(skip_serializing_if = "String::is_empty")] scene: String,
+    #[serde(skip_serializing_if = "String::is_empty")] token: String,
+    x: f64,
+    y: f64,
 });
 
 record!(JournalEntry {

@@ -201,6 +201,29 @@ pub(crate) fn fix_props(v: &Value) -> ItemProps {
         heal: p.b("heal", false),
         cures: words(p.get("cures"), 6),
         once: p.b("once", false),
+        use_as: match p.s("useAs", 12).as_str() {
+            u @ ("essen" | "trinken" | "benutzen") => u.into(),
+            _ => String::new(),
+        },
+        powers: p.list("powers", 8, fix_power),
+    }
+}
+
+fn fix_power(v: &Value) -> Power {
+    let p = In::of(v);
+    Power {
+        when: p.e("when", &["nutzen", "anlegen", "tragen"]),
+        art: p.e("art", &["zustand", "entfernen", "heilen", "schaden", "bonus"]),
+        target: p.s("target", 40),
+        formula: p.s("formula", 40),
+        value: p.n_in("value", 1.0, -20.0, 20.0) as i32,
+        rounds: p.n_in("rounds", 0.0, 0.0, 1000.0) as u32,
+        save: match p.s("save", 8).as_str() {
+            s @ ("zaeh" | "reflex" | "wille") => s.into(),
+            _ => String::new(),
+        },
+        dc: p.n_in("dc", 0.0, 0.0, 60.0) as u32,
+        secret: p.b("secret", false),
     }
 }
 
@@ -483,6 +506,7 @@ fn fix_entry(id: &str, v: &Value) -> LogEntry {
         emote: e.b("emote", false),
         roll: e.get("roll").is_object().then(|| fix_roll(e.get("roll"))),
         to_npc: e.s("toNpc", 100),
+        show: e.get("show").is_object().then(|| serde_json::from_value(e.get("show").clone()).unwrap_or_default()),
     }
 }
 

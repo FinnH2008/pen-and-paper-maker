@@ -265,6 +265,9 @@ pub struct PlayState {
     /// verbrauchte Anwendungen und laufende Boni der Fähigkeiten
     #[serde(skip_serializing_if = "crate::talent::TalentState::is_default")]
     pub talente: crate::talent::TalentState,
+    /// was Gegenstände gerade bewirken
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dinge: Vec<crate::power::Lasting>,
 }
 
 /// Der fertige Charakterbogen.

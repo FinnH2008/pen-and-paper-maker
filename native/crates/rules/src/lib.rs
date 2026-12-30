@@ -15,6 +15,7 @@ pub mod guard;
 pub mod model;
 pub mod play;
 pub mod pool;
+pub mod power;
 pub mod probe;
 pub mod rng;
 pub mod shop;

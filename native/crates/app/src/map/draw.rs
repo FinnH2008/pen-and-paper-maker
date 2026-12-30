@@ -166,6 +166,17 @@ impl MapView {
         let side = t.size as f32 * self.cam.s;
         let tint = Color32::from_white_alpha(alpha);
         let ppp = ctx.pixels_per_point();
+        if crate::map::is_bag(t) {
+            // eigener Sockel mit Goldring, damit man Hingelegtes auf jedem Boden erkennt
+            let fade = f32::from(alpha) / 255.0;
+            p.circle_filled(c, side * 0.78, Color32::from_rgb(0xff, 0xd8, 0x70).gamma_multiply(0.16 * fade));
+            p.circle_filled(c, side * 0.56, Color32::from_rgba_unmultiplied(18, 14, 8, 220).gamma_multiply(fade));
+            p.circle_stroke(c, side * 0.56, Stroke::new((side * 0.07).max(1.5), Color32::from_rgb(0xf0, 0xc4, 0x5a).gamma_multiply(fade)));
+            let icon = Rect::from_center_size(c, Vec2::splat(side * 0.82));
+            let color = if t.art.starts_with("up:") { tint } else { Color32::from_rgb(0xff, 0xe9, 0xb0).gamma_multiply(fade) };
+            art.paint(p, &t.art, icon, color);
+            return;
+        }
         if t.layer == "prop" && art.draw_prop(p, &t.art, &t.color, c, side, t.rot as f32, t.flip, tint) {
             return;
         }
@@ -278,8 +289,13 @@ impl MapView {
             p.galley(back.center() - g.size() / 2.0, g, Color32::WHITE);
         };
         if t.layer == "prop" {
-            if self.selection.contains(&t.id) && !t.name.is_empty() {
-                label(p, &t.name, c + vec2(0.0, size / 2.0 * cell + 3.0));
+            let over = crate::map::is_bag(t) && self.hover.and_then(|w| self.hit(v, w)).as_deref() == Some(t.id.as_str());
+            let name = match t.loot.as_ref().filter(|_| over) {
+                Some(l) if !l.items.is_empty() => l.items.values().map(|i| if i.qty == 1.0 { i.name.clone() } else { format!("{}× {}", pnp_core::util::fmt_num(i.qty), i.name) }).collect::<Vec<_>>().join(", "),
+                _ => t.name.clone(),
+            };
+            if (over || self.selection.contains(&t.id)) && !name.is_empty() {
+                label(p, &name, c + vec2(0.0, size / 2.0 * cell + 8.0));
             }
             return;
         }

@@ -265,7 +265,16 @@ pub enum Action {
     #[serde(rename = "item.give")]
     ItemGive { from: String, to: String, item: String, #[serde(default)] qty: Option<f64> },
     #[serde(rename = "item.drop")]
-    ItemDrop { scene: String, char: String, item: String, #[serde(default)] qty: Option<f64> },
+    ItemDrop { scene: String, char: String, item: String, #[serde(default)] qty: Option<f64>, #[serde(default, skip_serializing_if = "Option::is_none")] x: Option<f64>, #[serde(default, skip_serializing_if = "Option::is_none")] y: Option<f64> },
+    /// Gegenstand aus dem Bogen in eine Kiste
+    #[serde(rename = "item.stash")]
+    ItemStash { from: String, item: String, scene: String, token: String, #[serde(default)] qty: Option<f64> },
+    /// hingelegten Gegenstand verschieben; Mitspieler nur mit einer Figur `char`, die danebensteht
+    #[serde(rename = "item.move")]
+    ItemMove { scene: String, id: String, x: f64, y: f64, #[serde(default)] char: String },
+    /// Spielleitung vergibt Neues: an eine Figur (`to`), in eine Kiste (`scene`, `token`) oder auf die Karte (`scene`, `x`, `y`)
+    #[serde(rename = "item.grant")]
+    ItemGrant { item: Value, #[serde(default)] to: String, #[serde(default)] scene: String, #[serde(default)] token: String, #[serde(default)] x: f64, #[serde(default)] y: f64 },
     #[serde(rename = "item.use")]
     ItemUse { char: String, item: String, #[serde(default, skip_serializing_if = "Option::is_none")] on: Option<String> },
     /// eigene Zeichnung (`up:`-Bild) als Gegenstand auf die Karte
@@ -291,9 +300,9 @@ const JOURNAL_PER_PLAYER: usize = 100;
 
 const GM_ONLY: &str = "set del merge batch scene.activate story.goto story.choose story.show combat.start combat.next combat.prev combat.end \
 combat.add combat.del combat.set sfx board.play board.stop focus player.kick table.roll terrain.paint fog.paint fog.all tokens.move tokens.del \
-handout.show log.clear npc.reply npc.memory voice.fx prop.decide";
+handout.show log.clear npc.reply npc.memory voice.fx prop.decide item.grant";
 const FOR_ALL: &str = "chat roll token.move char.create char.set char.del char.claim char.release token.place ping door draw.add draw.del vote \
-init.roll turn.end player.set npc.say voice.set voice.leave loot.open loot.close loot.take prop.submit prop.withdraw item.give item.drop item.use sketch.place sketch.del exit.use journal.write journal.remove";
+init.roll turn.end player.set npc.say voice.set voice.leave loot.open loot.close loot.take prop.submit prop.withdraw item.give item.drop item.stash item.move item.use sketch.place sketch.del exit.use journal.write journal.remove";
 
 impl Action {
     pub fn is_gm_only(&self) -> bool {
@@ -303,7 +312,7 @@ impl Action {
             Chat { .. } | Roll { .. } | TokenMove { .. } | CharCreate { .. } | CharSet { .. } | CharDel { .. } | CharClaim { .. } | CharRelease { .. }
                 | TokenPlace { .. } | Ping { .. } | Door { .. } | DrawAdd { .. } | DrawDel { .. } | Vote { .. } | InitRoll { .. } | TurnEnd
                 | PlayerSet { .. } | NpcSay { .. } | VoiceSet { .. } | VoiceLeave | LootOpen { .. } | LootClose { .. } | LootTake { .. }
-                | PropSubmit { .. } | PropWithdraw { .. } | ItemGive { .. } | ItemDrop { .. } | ItemUse { .. } | SketchPlace { .. } | SketchDel { .. } | ExitUse { .. }
+                | PropSubmit { .. } | PropWithdraw { .. } | ItemGive { .. } | ItemDrop { .. } | ItemStash { .. } | ItemMove { .. } | ItemUse { .. } | SketchPlace { .. } | SketchDel { .. } | ExitUse { .. }
                 | JournalWrite { .. } | JournalRemove { .. }
         )
     }
@@ -973,6 +982,7 @@ fn take_loot(s: &mut Campaign, c: &mut Ctx, scene: &str, id: &str, item: &str, c
     }
     let from = scene_mut(s, scene)?.tokens.get_mut(id).ok_or("Hier gibt es nichts zu öffnen.")?;
     let title = if from.name.is_empty() { "der Kiste".to_string() } else { from.name.clone() };
+    let bag = from.extra.contains_key("bag");
     if let Some(l) = from.loot.as_mut() {
         if amount < found.qty {
             if let Some(i) = l.items.get_mut(item) {
@@ -987,15 +997,17 @@ fn take_loot(s: &mut Campaign, c: &mut Ctx, scene: &str, id: &str, item: &str, c
         scene_mut(s, scene)?.tokens.shift_remove(id);
     }
     let count = if amount == 1.0 { String::new() } else { format!("{}× ", fmt_num(amount)) };
-    let text = format!("{} nimmt {count}{} aus: {title}.", ch.name, found.name);
+    let text = if bag { format!("{} hebt {count}{} auf.", ch.name, found.name) } else { format!("{} nimmt {count}{} aus: {title}.", ch.name, found.name) };
     s.chars.insert(char.to_string(), ch);
-    add_log(s, LogEntry { kind: "sys".into(), text, ..LogEntry::default() }, c.env.now);
+    let secret = c.gm() && !things::open_char(s, char);
+    let show = things::char_place(s, char);
+    things::announce(s, text, show, secret, c.env.now);
     Ok(())
 }
 
 #[path = "things.rs"]
 mod things;
-pub use things::{put, refund_action, spend_action, take, together};
+pub use things::{announce, char_place, lay, open_char, open_spot, put, refund_action, spend_action, take, together};
 use things::same_item;
 
 #[path = "travel.rs"]
@@ -1504,7 +1516,10 @@ fn run(s: &mut Campaign, a: &Action, c: &mut Ctx) -> R {
         A::PropWithdraw { id } => things::withdraw(s, c, id)?,
         A::PropDecide { id, verdict, item, comment } => things::decide(s, c, id, verdict, item.as_ref(), comment)?,
         A::ItemGive { from, to, item, qty } => things::give(s, c, from, to, item, *qty)?,
-        A::ItemDrop { scene, char, item, qty } => things::drop_item(s, c, scene, char, item, *qty)?,
+        A::ItemDrop { scene, char, item, qty, x, y } => things::drop_item(s, c, scene, char, item, *qty, x.zip(*y))?,
+        A::ItemStash { from, item, scene, token, qty } => things::stash(s, c, from, item, scene, token, *qty)?,
+        A::ItemMove { scene, id, x, y, char } => things::move_item(s, c, scene, id, (*x, *y), char)?,
+        A::ItemGrant { item, to, scene, token, x, y } => things::grant(s, c, item, to, scene, token, (*x, *y))?,
         A::ItemUse { char, item, on } => things::use_item(s, c, char, item, on.as_deref())?,
         A::SketchPlace { scene, art, x, y, size, name } => things::sketch_place(s, c, scene, art, (*x, *y), *size, name)?,
         A::SketchDel { scene, id } => things::sketch_del(s, c, scene, id)?,

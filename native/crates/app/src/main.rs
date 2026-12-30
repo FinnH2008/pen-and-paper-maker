@@ -19,6 +19,7 @@ mod store;
 mod terrain;
 mod theme;
 mod ui;
+mod update;
 mod voice;
 
 fn app_icon() -> egui::IconData {
@@ -30,6 +31,7 @@ fn app_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result {
+    update::clean_up_later();
     let args = ui::Args::parse(std::env::args().skip(1));
     // Fensterlage und VSync müssen feststehen, bevor das Fenster entsteht
     let prefs = store::Store::new(args.data.clone().unwrap_or_else(store::default_dir)).prefs();

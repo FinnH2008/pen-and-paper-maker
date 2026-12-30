@@ -139,8 +139,22 @@ fn execute(state: &mut Campaign, deal: &Deal, gm: bool) -> R<String> {
     Ok(lines.join(" "))
 }
 
-fn say(state: &mut Campaign, env: &mut Env, text: String) {
-    pnp_core::add_log(state, LogEntry { kind: "sys".into(), text, ..LogEntry::default() }, env.now);
+fn say(state: &mut Campaign, env: &mut Env, deal: &Deal, text: String) {
+    // „Zeigen“ führt zu dem, der etwas bekommen hat
+    let got = if deal.a.items.is_empty() && deal.a.silver == 0 { &deal.a.char } else { &deal.b.char };
+    let show = pnp_core::char_place(state, got);
+    pnp_core::announce(state, text, show, false, env.now);
+}
+
+/// Damit beide Seiten sehen, wo das Angebot gelandet ist.
+fn offered(state: &mut Campaign, env: &mut Env, deal: &Deal, pid: &str) {
+    let name = |id: &str| state.chars.get(id).map_or("?", |c| c.name.as_str()).to_string();
+    let text = format!("{} bietet {} an: {}. Wartet auf Zustimmung.", name(&deal.a.char), name(&deal.b.char), listed(&deal.a));
+    let mut to: pnp_core::state::Flags = state.chars.get(&deal.b.char).map(|c| c.owners.clone()).unwrap_or_default();
+    to.insert(pid.to_string(), true);
+    to.insert("gm".to_string(), true);
+    let show = Some(pnp_core::char_place(state, &deal.b.char));
+    pnp_core::add_log(state, LogEntry { kind: "sys".into(), text, to: Some(to), show, ..LogEntry::default() }, env.now);
 }
 
 /// Darf diese Person für die Figur handeln (und ist die Figur handlungsfähig)?
@@ -202,13 +216,14 @@ pub(crate) fn apply(state: &mut Campaign, action: &Value, actor: &Actor, env: &m
             }
             if !waits {
                 let line = execute(&mut next, &deal, gm)?;
-                say(&mut next, env, line);
+                say(&mut next, env, &deal, line);
                 *state = next;
                 return done(None);
             }
             if next.deals.values().filter(|d| d.from == pid).count() >= MAX_OPEN {
                 return fail("Du hast schon sehr viele offene Angebote.");
             }
+            offered(&mut next, env, &deal, &pid);
             let id = deal.id.clone();
             next.deals.insert(id.clone(), deal);
             *state = next;
@@ -227,7 +242,7 @@ pub(crate) fn apply(state: &mut Campaign, action: &Value, actor: &Actor, env: &m
                 let mut next = state.clone();
                 next.deals.shift_remove(&deal.id);
                 let line = execute(&mut next, &deal, gm)?;
-                say(&mut next, env, line);
+                say(&mut next, env, &deal, line);
                 *state = next;
                 return done(None);
             }

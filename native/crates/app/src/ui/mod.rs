@@ -1,9 +1,12 @@
 //! App-Rahmen: Startseite oder Spieltisch, dazu kurze Meldungen.
 //! Jeder Reiter der Seitenleiste ist ein eigenes Modul mit `ui(ui, shell, session, view, out)` (eingehängt in `table.rs`).
+mod aktualisieren;
 mod bild;
 mod chat;
 mod dialoge;
 mod gegenstand;
+pub mod geben;
+pub use gegenstand::power_text;
 pub mod handel;
 mod kiste;
 mod laden;
@@ -84,33 +87,60 @@ impl Args {
     }
 }
 
+struct Toast {
+    text: String,
+    error: bool,
+    at: Instant,
+    /// Ziel des Knopfs „Zeigen“
+    show: Option<pnp_core::state::Place>,
+}
+
+impl Toast {
+    fn life(&self) -> f32 {
+        match (self.error, &self.show) {
+            (true, _) => 6.0,
+            (_, Some(_)) => 8.0,
+            _ => 3.5,
+        }
+    }
+}
+
 #[derive(Default)]
-pub struct Toasts(Vec<(String, bool, Instant)>);
+pub struct Toasts {
+    list: Vec<Toast>,
+    /// „Zeigen“ wurde geklickt (holt sich die Tischansicht ab)
+    pub wanted: Option<pnp_core::state::Place>,
+}
 
 impl Toasts {
     pub fn error(&mut self, text: impl Into<String>) {
-        self.push(text.into(), true);
+        self.push(text.into(), true, None);
     }
     pub fn info(&mut self, text: impl Into<String>) {
-        self.push(text.into(), false);
+        self.push(text.into(), false, None);
+    }
+    /// Meldung mit Knopf „Zeigen“
+    pub fn place(&mut self, text: impl Into<String>, show: pnp_core::state::Place) {
+        self.push(text.into(), false, Some(show));
     }
     #[cfg(all(test, feature = "ki"))]
     pub fn texts(&self) -> Vec<&str> {
-        self.0.iter().map(|t| t.0.as_str()).collect()
+        self.list.iter().map(|t| t.text.as_str()).collect()
     }
-    fn push(&mut self, text: String, error: bool) {
-        self.0.retain(|t| t.0 != text);
-        self.0.push((text, error, Instant::now()));
-        if self.0.len() > 4 {
-            self.0.remove(0);
+    fn push(&mut self, text: String, error: bool, show: Option<pnp_core::state::Place>) {
+        self.list.retain(|t| t.text != text);
+        self.list.push(Toast { text, error, at: Instant::now(), show });
+        if self.list.len() > 4 {
+            self.list.remove(0);
         }
     }
 
     fn show(&mut self, ctx: &Context, art: &mut Art) {
-        let life = |error: bool| if error { 6.0 } else { 3.5 };
-        self.0.retain(|t| t.2.elapsed().as_secs_f32() < life(t.1));
-        let list: Vec<_> = self.0.iter().map(|(t, e, at)| (t.as_str(), *e, at.elapsed().as_secs_f32(), life(*e) - at.elapsed().as_secs_f32())).collect();
-        design::toasts(ctx, art, &list);
+        self.list.retain(|t| t.at.elapsed().as_secs_f32() < t.life());
+        let list: Vec<_> = self.list.iter().map(|t| (t.text.as_str(), t.error, t.at.elapsed().as_secs_f32(), t.life() - t.at.elapsed().as_secs_f32(), t.show.is_some())).collect();
+        if let Some(n) = design::toasts(ctx, art, &list) {
+            self.wanted = self.list.get(n).and_then(|t| t.show.clone());
+        }
     }
 }
 
@@ -142,6 +172,7 @@ pub struct Shell {
     pub guided: bool,
     /// Einführung noch einmal von vorn
     pub replay_guide: bool,
+    pub update: crate::update::Updater,
     /// Sprechtaste in diesem Bild in irgendeinem Fenster gedrückt
     talk_held: bool,
     /// Sprach-Chat (je Bild nachgestellt in `App::sound`)
@@ -291,7 +322,7 @@ impl App {
         if std::mem::take(&mut self.shell.replay_guide) {
             self.shell.settings_open = false;
             self.guide.start(true, role);
-        } else if !self.guide.running() && !busy && self.next.is_none() && !self.shell.settings_open {
+        } else if !self.guide.running() && !busy && self.next.is_none() && !self.shell.settings_open && !self.shell.update.active() {
             match role {
                 None if !seen.intro => self.guide.start(true, None),
                 Some(Who::Player) if !seen.player => self.guide.start(!seen.intro, role),
@@ -408,6 +439,7 @@ impl App {
             settings_open: false,
             guided: false,
             replay_guide: false,
+            update: Default::default(),
             talk_held: false,
             voice: Default::default(),
             vsync_setting,
@@ -436,6 +468,9 @@ impl App {
             if let Some(s) = app.shell.join(ticket.trim(), &name, &color, &args.password) {
                 app.screen = Screen::Table(Box::new(table::Table::new(ctx, s)));
             }
+        }
+        if matches!(app.screen, Screen::Start(_)) {
+            aktualisieren::start(&mut app.shell);
         }
         app
     }
@@ -470,6 +505,8 @@ impl eframe::App for App {
         }
         self.settings(&ctx);
         self.guidance(&ctx);
+        let round = matches!(self.screen, Screen::Table(_)) || matches!(self.next, Some(Screen::Table(_)));
+        aktualisieren::tick(&ctx, &mut self.shell, round, self.guide.running());
         let kit = design::kit(&ctx);
         if self.gate.show(&ctx, &kit) {
             if let Some(n) = self.next.take() {

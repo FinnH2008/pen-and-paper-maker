@@ -11,13 +11,15 @@ pub struct Effect {
     /// Heilung, falls der Gegenstand keine eigene Würfelformel hat; leer = keine Heilung
     pub heal: Option<&'static str>,
     pub cures: Vec<String>,
+    /// ein Stück ist danach weg
+    pub used_up: bool,
 }
 
 /// None = kein Verbrauchsgegenstand mit eigener Wirkung.
 pub fn consumable(item: &Item) -> Option<Effect> {
-    let effect = |heal, cures: &[&str]| Some(Effect { heal, cures: cures.iter().map(|c| (*c).to_string()).collect() });
+    let effect = |heal, cures: &[&str]| Some(Effect { heal, cures: cures.iter().map(|c| (*c).to_string()).collect(), used_up: true });
     if let Some(p) = item.props.as_ref().filter(|p| p.heal || !p.cures.is_empty()) {
-        return Some(Effect { heal: p.heal.then_some(""), cures: p.cures.clone() });
+        return Some(Effect { heal: p.heal.then_some(""), cures: p.cures.clone(), used_up: true });
     }
     let name = item.name.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
@@ -32,7 +34,8 @@ pub fn consumable(item: &Item) -> Option<Effect> {
         let big = has(&["großer", "grosser", "große"]);
         effect(Some(if big { "3d8+10" } else { "1d8" }), &[])
     } else {
-        None
+        // eigene Wirkungen; was man isst oder trinkt, lässt sich auch anderen geben (auch wenn die Wirkung geheim ist)
+        (item.verb() != "benutzen" || item.powers().iter().any(|p| p.when == "nutzen")).then(|| Effect { heal: None, cures: Vec::new(), used_up: item.used_up() })
     }
 }
 
@@ -78,7 +81,7 @@ pub(crate) fn use_item(state: &mut Campaign, action: &Value, actor: &Actor, env:
     if let Some(ch) = next.chars.get_mut(&cid) {
         if let Some(i) = ch.items.get_mut(&iid) {
             i.roll = item.roll.clone();
-            if i.qty >= item.qty {
+            if i.qty >= item.qty && effect.used_up {
                 i.qty -= 1.0;
             }
             if i.qty < 1.0 {
@@ -118,6 +121,7 @@ pub(crate) fn rest(state: &mut Campaign, actor: &Actor, env: &mut Env) -> Result
                 p.insert("focus_used".into(), json!(0));
                 // Fähigkeiten sind wieder frisch
                 p.remove("talente");
+                p.remove("dinge");
                 p.insert("temp_hp".into(), json!(0));
                 if let Some(hp) = hp.and_then(|v| v.as_f64()) {
                     p.insert("hp".into(), json!(hp as i64));

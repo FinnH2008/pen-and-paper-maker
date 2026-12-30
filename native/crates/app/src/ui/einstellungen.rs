@@ -18,6 +18,7 @@ enum Page {
     Windows,
     Rules,
     Help,
+    About,
 }
 
 /// Ob es offen ist, steht in `Shell::settings_open`.
@@ -60,6 +61,7 @@ impl Menu {
                 pages.push((Page::Rules, "Spiel", "crown", 0));
             }
             pages.push((Page::Help, "Hilfe", "open-book", 0));
+            pages.push((Page::About, "Über", "info", 0));
             widgets::tabs(ui, &mut shell.art, &mut self.page, &pages);
             let page = self.page;
             egui::ScrollArea::vertical().id_salt("einstellungen").max_height(height).show(ui, |ui| {
@@ -70,6 +72,7 @@ impl Menu {
                     Page::Sound => self.sound(ui, shell),
                     Page::Windows => windows(ui, shell),
                     Page::Help => help(ui, shell),
+                    Page::About => super::aktualisieren::about(ui, shell, session.is_some()),
                     Page::Rules => {
                         if let Some(s) = session {
                             rules(ui, s, out);

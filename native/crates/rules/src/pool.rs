@@ -29,6 +29,9 @@ pub struct Entry {
     pub heal: bool,
     pub cures: Vec<String>,
     pub once: bool,
+    #[serde(rename = "useAs")]
+    pub use_as: String,
+    pub powers: Vec<pnp_core::state::Power>,
 }
 
 impl Entry {
@@ -56,6 +59,8 @@ impl Entry {
                 heal: self.heal,
                 cures: self.cures.clone(),
                 once: self.once,
+                use_as: self.use_as.clone(),
+                powers: self.powers.clone(),
             }),
         }
     }
@@ -130,10 +135,13 @@ pub(crate) fn loot(state: &mut Campaign, action: &Value, actor: &Actor, env: &mu
     let found = roll(state, count, text("max"), &mut rng);
     let mut next = state.clone();
     let names = found.iter().map(|i| i.name.as_str()).collect::<Vec<_>>().join(", ");
-    if let Some(ch) = next.chars.get_mut(text("char")) {
+    let (line, show, secret) = if let Some(ch) = next.chars.get_mut(text("char")) {
+        let line = format!("{} bekommt Beute: {names}.", ch.name);
         for i in found {
             pnp_core::put(ch, Item { id: uid("i", 10), ..i })?;
         }
+        let cid = text("char");
+        (line, pnp_core::char_place(&next, cid), !pnp_core::open_char(&next, cid))
     } else {
         let Some(scene) = next.scenes.get_mut(text("scene")) else { return Err("Diese Szene gibt es nicht.".into()) };
         let id = if scene.tokens.contains_key(text("token")) {
@@ -142,6 +150,7 @@ pub(crate) fn loot(state: &mut Campaign, action: &Value, actor: &Actor, env: &mu
             let at = |k: &str, max: usize| action.get(k).and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(0.5).clamp(0.0, max as f64);
             let mut bag = Token { layer: "prop".into(), name: "Beute".into(), art: "gi:knapsack".into(), color: "#b08d57".into(), x: at("x", scene.w), y: at("y", scene.h), size: 0.6, ..Token::new() };
             bag.extra.insert("bag".into(), true.into());
+            bag.loot = Some(Loot { state: "open".into(), ..Loot::default() });
             let id = bag.id.clone();
             scene.tokens.insert(id.clone(), bag);
             id
@@ -152,6 +161,16 @@ pub(crate) fn loot(state: &mut Campaign, action: &Value, actor: &Actor, env: &mu
             let key = uid("i", 10);
             loot.items.insert(key.clone(), Item { id: key, ..i });
         }
+        let shut = loot.state != "open" || t.hidden;
+        let (x, y) = (t.x, t.y);
+        let title = if t.name.is_empty() { "Kiste" } else { &t.name };
+        let line = if t.extra.contains_key("bag") { format!("Beute liegt auf der Karte (Feld {}/{}): {names}.", x.floor() + 1.0, y.floor() + 1.0) } else { format!("Beute liegt jetzt in: {title} – {names}.") };
+        let show = pnp_core::state::Place { scene: text("scene").into(), token: id, x, y, ..Default::default() };
+        let seen = pnp_core::open_spot(&next, text("scene"), x, y);
+        (line, show, shut || !seen)
+    };
+    if !names.is_empty() {
+        pnp_core::announce(&mut next, line, show, secret, env.now);
     }
     *state = next;
     Ok(Applied { events: Vec::new(), result: Some(names.into()), changed: true })

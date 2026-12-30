@@ -119,6 +119,7 @@ pub(crate) fn view(state: &Campaign, pid: &str, seen: &[&str]) -> Option<Value> 
         }
         let percents: IndexMap<String, Haggle> = buyers.iter().filter(|c| shop.haggle.contains_key(*c)).map(|c| (c.clone(), Haggle { percent: discount(state, &shop, c), probe: shop.haggle[c].probe.clone() })).collect();
         shop.haggle = percents;
+        shop.stock.values_mut().for_each(|i| *i = i.without_secrets());
         shop.buyers = buyers;
         out.insert(id, shop);
     }
