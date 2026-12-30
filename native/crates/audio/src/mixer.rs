@@ -156,6 +156,9 @@ pub(crate) struct Mixer {
     pub effects: HashMap<String, String>,
     pub volumes: HashMap<String, f32>,
     pub deafened: bool,
+    /// Erzählerstimme (Aufnahme) mit Abspielstelle; dämpft solange Atmosphäre und Musik
+    narration: Option<(Arc<Clip>, f64)>,
+    duck: Smooth,
     limiter: Limiter,
     pub level: f32,
 }
@@ -183,6 +186,8 @@ impl Mixer {
             effects: HashMap::new(),
             volumes: HashMap::new(),
             deafened: false,
+            narration: None,
+            duck: Smooth::new(1.0, 0.25),
             limiter: Limiter::new(-8.0, 6.0, 14.0, 0.25),
             level: 0.0,
         }
@@ -312,6 +317,16 @@ impl Mixer {
         self.speech.is_some() || !self.queue.is_empty()
     }
 
+    pub fn narrate(&mut self, clip: Option<Arc<Clip>>) {
+        self.duck.target = if clip.is_some() { 0.35 } else { 1.0 };
+        self.narration = clip.map(|c| (c, 0.0));
+    }
+
+    /// (gespielte, gesamte Sekunden) der laufenden Erzählung.
+    pub fn narration(&self) -> Option<(f64, f64)> {
+        self.narration.as_ref().map(|(c, pos)| (pos / c.rate() as f64, c.seconds()))
+    }
+
     pub fn receive(&mut self, pid: &str, packet: &[u8]) {
         if crate::codec::parse(packet).is_none() {
             return;
@@ -436,12 +451,24 @@ impl Mixer {
             *left > 0
         });
 
+        let mut told = [[0.0f32; 2]; BLOCK];
+        if let Some((clip, pos)) = &mut self.narration {
+            for s in &mut told[..n] {
+                *s = clip.at(*pos);
+                *pos += clip.step();
+            }
+            if *pos >= clip.len() as f64 {
+                self.narrate(None);
+            }
+        }
+
         let mut peak_sum = 0.0;
         for (i, frame) in out.iter_mut().enumerate() {
             let [master, a, e, m, voice] = std::array::from_fn(|b| self.volume[b].tick());
+            let duck = self.duck.tick();
             let mut mix = [0.0f32; 2];
             for c in 0..2 {
-                mix[c] = (amb[i][c] * a + sfx[i][c] * e + music[i][c] * m + speech[i]) * master;
+                mix[c] = ((amb[i][c] * a + music[i][c] * m) * duck + sfx[i][c] * e + speech[i] + told[i][c] * voice) * master;
             }
             let g = self.limiter.gain(mix[0].abs().max(mix[1].abs()));
             let mut chat = 0.0;

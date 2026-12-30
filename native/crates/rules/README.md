@@ -62,6 +62,14 @@ let figur = core_map::to_core_char(&bogen, &cat, id); // state::Char; Tabelle de
 sowie `combat.start/next/prev/add`, `turn.end`, `init.roll`. Spieler dürfen nur eigene Figuren führen. Monster: `data/monsters.json` und eigene.
 Schrittweite beim Bewegen wird nicht erzwungen; Wirkungen ohne feste Mechanik (z. B. Illusion, Beschwören) entscheidet die Spielleitung.
 
+## Proben (`probe`)
+`probe.ask/roll/reroll/rollall/self/try/lock/cancel/clear` über dieselbe `fight::apply`. Stand in `Campaign.extra`
+(`pnp_core::proben`, dort auch, was Spieler davon sehen): Zielwerte von Schlössern und geheimen Proben bleiben beim Gastgeber.
+
+## Talente (`talent`)
+Jedes Talent und Klassenmerkmal hat Wirkungen (`data/wirkungen.json`, Bausteine `Wirkung`/`Tat`): feste Boni,
+Proben-Vorteile, Zusatzschaden, Auslöser und nutzbare Fähigkeiten (`talent.use`, je Kampf/Tag; `talent_run.rs`).
+
 ## Zauberkosten
 Punkte = Σ(Wirkungskosten × Stärke) × Form × Fläche × Dauer × Aktionen × (1,2 ohne nötige Rettung),
 plus Reichweite, minus Zutaten/Nebenwirkungen (max. 40 %), ×1,1 lautlos bzw. fremdes Element.
@@ -69,5 +77,4 @@ Rang = ⌈(Punkte − 5)/10⌉ (1–10); alle Stärken 0 = Kniff. Über 105 Punk
 
 ## Vereinfachungen
 Zauberkundige wählen Zauber frei bis zur Zahl ihrer Plätze (keine tägliche Vorbereitung);
-Klassenfähigkeiten und die meisten Talente sind Text für den Tisch, nur `effects` rechnet mit;
 Schilde zählen erst, wenn die App „Schild heben“ anwendet (+`Armor::ac`).

@@ -10,17 +10,20 @@ use serde_json::{json, Value};
 pub struct Effect {
     /// Heilung, falls der Gegenstand keine eigene Würfelformel hat; leer = keine Heilung
     pub heal: Option<&'static str>,
-    pub cures: &'static [&'static str],
+    pub cures: Vec<String>,
 }
 
 /// None = kein Verbrauchsgegenstand mit eigener Wirkung.
 pub fn consumable(item: &Item) -> Option<Effect> {
+    let effect = |heal, cures: &[&str]| Some(Effect { heal, cures: cures.iter().map(|c| (*c).to_string()).collect() });
+    if let Some(p) = item.props.as_ref().filter(|p| p.heal || !p.cures.is_empty()) {
+        return Some(Effect { heal: p.heal.then_some(""), cures: p.cures.clone() });
+    }
     let name = item.name.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
     let potion = item.props.as_ref().is_some_and(|p| p.kind == "trank");
-    let effect = |heal, cures| Some(Effect { heal, cures });
     if has(&["gegengift", "antidot"]) {
-        effect(None, &["vergiftet"][..])
+        effect(None, &["vergiftet"])
     } else if has(&["verband", "verbände"]) {
         effect(Some(""), &["blutend"])
     } else if has(&["riechsalz"]) {
@@ -33,12 +36,38 @@ pub fn consumable(item: &Item) -> Option<Effect> {
     }
 }
 
-/// `item.use` mit Wirkung. Der Kern prüft Rechte, würfelt und schreibt das Logbuch.
+/// Kann die Figur gerade nichts tun?
+pub(crate) fn helpless(state: &Campaign, cid: &str) -> bool {
+    let knocked = |id: &str| matches!(id, "bewusstlos" | "sterbend");
+    let sheet = state.chars.get(cid).is_some_and(|c| conditions(c).keys().any(|k| knocked(k)));
+    let token = state.scenes.get(&state.scene).is_some_and(|s| s.tokens.values().any(|t| t.char == cid && t.conds.iter().any(|(k, on)| *on && knocked(k))));
+    sheet || token
+}
+
+pub(crate) const HELPLESS: &str = "Deine Figur ist bewusstlos.";
+
+/// `item.use`: Berechtigung, Wirkung (auch auf andere: `on`) und Verbrauch. Der Kern prüft Rechte,
+/// Abstand und Aktionen, würfelt und schreibt das Logbuch.
 pub(crate) fn use_item(state: &mut Campaign, action: &Value, actor: &Actor, env: &mut Env) -> Result<Applied, String> {
-    let cid = action.get("char").and_then(Value::as_str).unwrap_or("").to_string();
-    let iid = action.get("item").and_then(Value::as_str).unwrap_or("").to_string();
+    let text = |k: &str| action.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let (cid, iid) = (text("char"), text("item"));
+    let on = Some(text("on")).filter(|o| !o.is_empty() && *o != cid);
+    let target = on.clone().unwrap_or_else(|| cid.clone());
     let found = state.chars.get(&cid).and_then(|c| c.items.get(&iid)).cloned();
-    let Some((item, effect)) = found.and_then(|i| consumable(&i).map(|e| (i, e))) else { return apply_json(state, action, actor, env) };
+    let effect = found.as_ref().and_then(consumable);
+    if !actor.is_gm() && pnp_core::can_control(state, actor, &cid) {
+        if helpless(state, &cid) {
+            return Err(HELPLESS.into());
+        }
+        if on.is_some() && effect.is_none() {
+            return Err("Das lässt sich nicht bei anderen anwenden.".into());
+        }
+        // benutzen muss ihn, bei wem er wirkt
+        if let Some(why) = state.chars.get(&target).zip(found.as_ref()).and_then(|(ch, i)| crate::usable::blocked(state, ch, i)) {
+            return Err(why);
+        }
+    }
+    let (Some(item), Some(effect)) = (found, effect) else { return apply_json(state, action, actor, env) };
     let formula = if item.roll.trim().is_empty() { effect.heal.unwrap_or("").to_string() } else { item.roll.clone() };
     let mut next = state.clone();
     if let Some(i) = next.chars.get_mut(&cid).and_then(|c| c.items.get_mut(&iid)) {
@@ -59,13 +88,13 @@ pub(crate) fn use_item(state: &mut Campaign, action: &Value, actor: &Actor, env:
     }
     if effect.heal.is_some() {
         let total = applied.result.as_ref().and_then(|r| r.get("total")).and_then(Value::as_f64).unwrap_or(0.0);
-        mend(&mut next, &cid, total.clamp(0.0, 10_000.0) as i32);
+        mend(&mut next, &target, total.clamp(0.0, 10_000.0) as i32);
     }
-    if let Some(mut c) = next.chars.get(&cid).map(conditions) {
-        for id in effect.cures {
-            c.shift_remove(*id);
+    if let Some(mut c) = next.chars.get(&target).map(conditions) {
+        for id in &effect.cures {
+            c.shift_remove(id.as_str());
         }
-        set_conditions(&mut next, &cid, &c);
+        set_conditions(&mut next, &target, &c);
     }
     *state = next;
     Ok(applied)
@@ -87,6 +116,8 @@ pub(crate) fn rest(state: &mut Campaign, actor: &Actor, env: &mut Env) -> Result
             edit_play(ch, |p| {
                 p.insert("slots_used".into(), json!(vec![0u8; 11]));
                 p.insert("focus_used".into(), json!(0));
+                // Fähigkeiten sind wieder frisch
+                p.remove("talente");
                 p.insert("temp_hp".into(), json!(0));
                 if let Some(hp) = hp.and_then(|v| v.as_f64()) {
                     p.insert("hp".into(), json!(hp as i64));

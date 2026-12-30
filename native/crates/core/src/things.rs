@@ -44,7 +44,7 @@ fn new_item(v: &Value) -> R<Item> {
 }
 
 /// Legt `item` in den Bogen; Gleiches wird gestapelt.
-fn put(ch: &mut Char, item: Item) -> R<()> {
+pub fn put(ch: &mut Char, item: Item) -> R<()> {
     if let Some(i) = ch.items.values_mut().find(|i| same_item(i, &item)) {
         i.qty = (i.qty + item.qty).min(BIG);
         return Ok(());
@@ -58,7 +58,7 @@ fn put(ch: &mut Char, item: Item) -> R<()> {
 }
 
 /// Nimmt `qty` (ohne Angabe: alles) von einem Eintrag weg und gibt das Genommene zurück.
-fn take(ch: &mut Char, item: &str, qty: Option<f64>) -> R<Item> {
+pub fn take(ch: &mut Char, item: &str, qty: Option<f64>) -> R<Item> {
     let Some(found) = ch.items.get(item).cloned() else { return fail("Diesen Gegenstand gibt es nicht mehr.") };
     let want = match qty {
         Some(q) => finite(q)?,
@@ -175,14 +175,55 @@ fn near(s: &Campaign, a: &str, b: &str) -> bool {
     of(a).iter().any(|p| theirs.iter().any(|q| hypot(p.0 - q.0, p.1 - q.1) <= DOOR_REACH + p.2 + q.2 + 1e-9))
 }
 
+/// Sind die beiden beieinander? Auf der Karte heißt das benachbart; außerhalb des Kampfes auch dann,
+/// wenn keine von beiden auf der Karte steht (es wird nur erzählt).
+pub fn together(s: &Campaign, a: &str, b: &str) -> bool {
+    let placed = |id: &str| s.scenes.get(&s.scene).is_some_and(|sc| sc.tokens.values().any(|t| t.char == id && !t.hidden));
+    near(s, a, b) || (!s.combat.on && !placed(a) && !placed(b))
+}
+
+/// Im Kampf kostet Hantieren mit Gegenständen eine Aktion im eigenen Zug. Liefert die Kennung des
+/// Zugs, in dem bezahlt wurde (leer = es kostete nichts).
+pub fn spend_action(s: &mut Campaign, cid: &str) -> R<String> {
+    if !s.combat.on {
+        return Ok(String::new());
+    }
+    let turn = s.combat.turn.clone();
+    let Some(e) = s.combat.list.values_mut().find(|e| e.char == cid) else { return Ok(String::new()) };
+    if e.id != turn {
+        return fail("Im Kampf geht das nur, wenn du am Zug bist.");
+    }
+    if e.actions == 0 {
+        return fail("Dafür hast du in diesem Zug keine Aktion mehr.");
+    }
+    e.actions -= 1;
+    Ok(format!("{turn}/{}", s.combat.round))
+}
+
+/// Gibt die bezahlte Aktion zurück, solange derselbe Zug noch läuft.
+pub fn refund_action(s: &mut Campaign, cid: &str, paid: &str) {
+    if paid.is_empty() || paid != format!("{}/{}", s.combat.turn, s.combat.round) {
+        return;
+    }
+    let turn = s.combat.turn.clone();
+    if let Some(e) = s.combat.list.values_mut().find(|e| e.id == turn && e.char == cid) {
+        e.actions = (e.actions + 1).min(3);
+    }
+}
+
 pub(super) fn give(s: &mut Campaign, c: &mut Ctx, from: &str, to: &str, item: &str, qty: Option<f64>) -> R<()> {
     let mut giver = c.my_char(s, from)?.clone();
     if from == to {
         return fail("Das ist dieselbe Figur.");
     }
     let mut taker = char_by(s, to)?.clone();
-    if !c.gm() && !near(s, from, to) {
-        return fail("Ihr steht zu weit auseinander.");
+    if !c.gm() {
+        if !together(s, from, to) {
+            return fail("Ihr steht zu weit auseinander.");
+        }
+        if giver.items.get(item).is_some_and(|i| i.cat == "skill") {
+            return fail("Angriffe und Zauber lassen sich nicht weitergeben.");
+        }
     }
     let moved = take(&mut giver, item, qty)?;
     let text = format!("{} gibt {} an {}.", giver.name, counted(&moved), taker.name);
@@ -190,6 +231,7 @@ pub(super) fn give(s: &mut Campaign, c: &mut Ctx, from: &str, to: &str, item: &s
     put(&mut taker, moved)?;
     if !c.gm() {
         crate::carry::check(s, to, &had, &taker)?;
+        spend_action(s, from)?;
     }
     s.chars.insert(from.to_string(), giver);
     s.chars.insert(to.to_string(), taker);
@@ -231,13 +273,25 @@ pub(super) fn drop_item(s: &mut Campaign, c: &mut Ctx, scene: &str, cid: &str, i
     Ok(())
 }
 
-pub(super) fn use_item(s: &mut Campaign, c: &mut Ctx, cid: &str, item: &str) -> R<()> {
+pub(super) fn use_item(s: &mut Campaign, c: &mut Ctx, cid: &str, item: &str, on: Option<&str>) -> R<()> {
     let ch = c.my_char(s, cid)?.clone();
     let Some(it) = ch.items.get(item).cloned() else { return fail("Diesen Gegenstand gibt es nicht mehr.") };
     if it.qty < 1.0 {
         return fail("Davon ist nichts mehr da.");
     }
-    let label = format!("{} benutzt {}", ch.name, it.name);
+    let mut label = format!("{} benutzt {}", ch.name, it.name);
+    if let Some(on) = on.filter(|o| *o != cid) {
+        let other = char_by(s, on)?;
+        if !c.gm() {
+            if other.kind != "pc" && !can_control(s, c.actor, on) {
+                return fail("Das geht nur bei Heldinnen und Helden.");
+            }
+            if !together(s, cid, on) {
+                return fail("Ihr steht zu weit auseinander.");
+            }
+        }
+        label = format!("{label} bei {}", other.name);
+    }
     let who = c.speaker(s, Some(cid))?;
     if it.roll.trim().is_empty() {
         say(s, c, format!("{label}."), None);
@@ -254,8 +308,12 @@ pub(super) fn use_item(s: &mut Campaign, c: &mut Ctx, cid: &str, item: &str) -> 
         c.result = serde_json::to_value(&res).ok();
         c.log_roll(s, who, &label, res, hidden);
     }
+    // Angriffe und Zauber zählt das Kampfsystem; Dinge kosten hier ihre Aktion
+    if !c.gm() && it.cat != "skill" {
+        spend_action(s, cid)?;
+    }
     // Tränke sind danach verbraucht
-    if it.props.as_ref().is_some_and(|p| p.kind == "trank") {
+    if it.props.as_ref().is_some_and(|p| p.kind == "trank" || p.once) {
         if let Some(ch) = s.chars.get_mut(cid) {
             take(ch, item, Some(1.0))?;
         }

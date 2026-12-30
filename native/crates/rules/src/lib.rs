@@ -14,7 +14,15 @@ pub mod forge;
 pub mod guard;
 pub mod model;
 pub mod play;
+pub mod pool;
+pub mod probe;
 pub mod rng;
+pub mod shop;
+pub mod talent;
+mod talent_run;
+pub use talent_run::reach;
+pub mod trade;
+pub mod usable;
 
 pub use bogen::Bogen;
 pub use approval::{assess, weaken, Assessment, Content, Proposal, Status, Verdict};

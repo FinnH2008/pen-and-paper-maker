@@ -71,7 +71,7 @@ fn char_view(state: &Campaign, ch: &Char, mine: bool) -> Option<Char> {
     let talk = ch.shared && ch.ai.as_ref().is_some_and(|a| a.on);
     if mine {
         // Freigaben der Spielleitung sieht man an der eigenen Figur
-        let extra = keep(&ch.extra, &["frei", "pruefen"]);
+        let extra = keep(&ch.extra, &["frei", "pruefen", "darf"]);
         return Some(Char { gm: String::new(), ai: None, extra, talk, partial: false, ..ch.clone() });
     }
     if ch.kind != "pc" && !ch.shared {
@@ -151,7 +151,7 @@ pub fn view_for(state: &Campaign, pid: &str) -> Campaign {
         .chain(state.players.keys().map(String::as_str))
         .filter_map(|id| Some((id.to_string(), voice_effect_for(state, id))).filter(|x| !x.1.is_empty()))
         .collect();
-    Campaign {
+    let out = Campaign {
         v: state.v,
         id: state.id.clone(),
         name: state.name.clone(),
@@ -159,7 +159,7 @@ pub fn view_for(state: &Campaign, pid: &str) -> Campaign {
         updated: state.created,
         view: true,
         // Spielregeln, die die App der Mitspieler kennen muss
-        settings: Settings { extra: keep(&state.settings.extra, &["startLevel", crate::carry::MODE_KEY]), ..state.settings.clone() },
+        settings: Settings { extra: keep(&state.settings.extra, &["startLevel", "itemRules", crate::carry::MODE_KEY]), ..state.settings.clone() },
         system: System { id: String::new(), extra: Extra::new(), ..state.system.clone() },
         players: state.players.iter().map(|(k, p)| {
             // nur die eigene Freigabe für eine weitere Figur
@@ -178,6 +178,7 @@ pub fn view_for(state: &Campaign, pid: &str) -> Campaign {
             .collect(),
         notes: Coll::new(),
         library: Coll::new(),
+        deals: state.deals.iter().filter(|(_, d)| [&d.a.char, &d.b.char].iter().any(|c| crate::can_control(state, &crate::Actor::player(pid), c))).map(|(k, d)| (k.clone(), d.clone())).collect(),
         proposals: state.proposals.iter().filter(|(_, p)| p.from == pid).map(|(k, p)| (k.clone(), p.clone())).collect(),
         tables: Coll::new(),
         board: Coll::new(), // Soundboard gehört der Spielleitung
@@ -201,7 +202,11 @@ pub fn view_for(state: &Campaign, pid: &str) -> Campaign {
         world: crate::world::view(state),
         voice_fx,
         extra: Extra::new(),
-    }
+    };
+    let seen: Vec<&str> = out.scenes.values().flat_map(|s| s.tokens.keys().map(String::as_str)).collect();
+    let mut extra = crate::proben::view(state, pid, &seen);
+    extra.extend(crate::shop::view(state, pid, &seen).map(|v| (crate::shop::KEY.to_string(), v)));
+    Campaign { extra, ..out }
 }
 
 fn keep(extra: &Extra, keys: &[&str]) -> Extra {

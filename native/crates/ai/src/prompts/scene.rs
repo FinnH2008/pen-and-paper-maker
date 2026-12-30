@@ -91,6 +91,13 @@ pub struct MonsterSpec {
     pub behaviour: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MerchantSpec {
+    /// Art des Ladens, wie das Modell sie nennt („Schmied“, „Krämer“ …)
+    pub kind: String,
+    pub npc: NpcDraft,
+}
+
 /// Alles, was die App zum Bauen braucht. `kind`/`theme` passen zu `pnp_core::mapgen`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SceneSpec {
@@ -108,6 +115,9 @@ pub struct SceneSpec {
     pub chests: Vec<ChestSpec>,
     pub npcs: Vec<NpcDraft>,
     pub monsters: Vec<MonsterSpec>,
+    /// Gehört an diesen Ort ein Händler? (etwa 8 von 10 Dörfern und Städten)
+    pub market: bool,
+    pub merchants: Vec<MerchantSpec>,
 }
 
 const PLACE_KEYS: &[(&str, &str)] = &[
@@ -129,7 +139,7 @@ const PLACE_KEYS: &[(&str, &str)] = &[
 ];
 
 const BEING_KEYS: &[(&str, &str)] =
-    &[("npc", "npc"), ("figur", "npc"), ("person", "npc"), ("monster", "monster"), ("gegner", "monster")];
+    &[("npc", "npc"), ("figur", "npc"), ("person", "npc"), ("monster", "monster"), ("gegner", "monster"), ("haendler", "merchant"), ("händler", "merchant")];
 
 /// Erster Schritt: Ort, Gegenstände und Kisten.
 pub fn scene_place_messages(wish: &str, context: &str) -> Vec<Message> {
@@ -170,12 +180,31 @@ pub fn scene_place_messages(wish: &str, context: &str) -> Vec<Message> {
     vec![msg(Role::System, system), msg(Role::User, format!("{context}\n\nBaue: {wish}").trim().to_string())]
 }
 
+/// Ob hier gehandelt wird: immer, wenn es gewünscht ist, sonst in etwa 8 von 10 Dörfern und Städten.
+fn market(kind: &str, wish: &str, name: &str) -> bool {
+    let wished = norm(wish);
+    if ["haendler", "markt", "laden", "kraemer", "schmied", "basar"].iter().any(|w| wished.contains(w)) {
+        return true;
+    }
+    // fest je Ort und Wunsch (FNV)
+    let hash = norm(&format!("{name}|{wish}")).bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    matches!(kind, "village" | "city") && (hash >> 17) % 10 < 8
+}
+
 /// Zweiter Schritt: Figuren und Monster für den Ort.
 pub fn scene_being_messages(wish: &str, place: &SceneSpec, context: &str) -> Vec<Message> {
     let system = "Du bevölkerst einen Ort in einem Pen-&-Paper auf Deutsch. Antworte nur in diesem Format, eine Figur je Zeile:\n\
                   NPC: Name | Aussehen | Persönlichkeit und Sprechweise | was die Figur weiß | was sie will | w, m oder d\n\
                   MONSTER: Name | Anzahl | Aussehen | wie es sich verhält\n\
-                  Nimm nur, was zum Ort passt: höchstens 4 NPC und 3 MONSTER.";
+                  Nimm nur, was zum Ort passt: höchstens 4 NPC und 3 MONSTER.\n\
+                  Händler gehören meist in Dörfer und Städte, aber nicht in jedes.";
+    let trade = if place.market {
+        "Hier wird gehandelt. Gib außerdem 1 bis 2 Zeilen an:\n\
+         HÄNDLER: Name | Krämer, Schmied, Alchemistin, Zauberkrämer, fahrender Händler oder Wirtin | Aussehen | Persönlichkeit und Sprechweise | w, m oder d"
+    } else {
+        "An diesem Ort gibt es keinen Händler."
+    };
+    let system = format!("{system}\n{trade}");
     let user = format!(
         "{}\n\nOrt: {}. {}\nWunsch: {}",
         clip(context, 1500),
@@ -338,6 +367,14 @@ pub fn parse_scene_place(text: &str, wish: &str) -> Option<SceneSpec> {
 pub fn parse_scene_beings(text: &str, spec: &mut SceneSpec) {
     let mut seen: HashSet<String> = HashSet::new();
     for (key, value) in entries(text, BEING_KEYS, &[]) {
+        if key == "merchant" {
+            let mut f = fields(&value);
+            let kind = if f.len() > 1 { f.remove(1) } else { String::new() };
+            if let Some(n) = npc(&f.join(" | ")).filter(|n| spec.merchants.len() < 3 && seen.insert(norm(&n.name))) {
+                spec.merchants.push(MerchantSpec { kind: clip(&kind, 60), npc: n });
+            }
+            continue;
+        }
         if key == "npc" {
             if let Some(n) = npc(&value).filter(|n| spec.npcs.len() < 6 && seen.insert(norm(&n.name))) {
                 spec.npcs.push(n);
@@ -385,8 +422,12 @@ pub fn write_scene(
     if !progress(2, 2, "Figuren und Monster") {
         return Err(aborted());
     }
+    spec.market = market(&spec.kind, wish, &spec.name);
     let answer = ask(scene_being_messages(wish, &spec, context), 600)?;
     parse_scene_beings(&answer, &mut spec);
+    if !spec.market {
+        spec.merchants.clear();
+    }
     Ok(spec)
 }
 
@@ -420,6 +461,16 @@ mod tests {
         assert_eq!(pick_map("Quatsch", "", ""), ("dungeon".into(), "crypt".into()));
         assert_eq!(size("groß"), (48, 36));
         assert!(parse_scene_place("Gern! Hier ist deine Karte.", "").is_none());
+    }
+
+    #[test]
+    fn merchants_in_most_villages() {
+        let with = (0..1000).filter(|i| market("village", "ein Dorf", &format!("Ort {i}"))).count();
+        assert!((720..=880).contains(&with), "{with}");
+        assert!(!market("dungeon", "eine Gruft", "x") && market("dungeon", "Gruft mit Händler", "x"));
+        let mut s = SceneSpec::default();
+        parse_scene_beings("HÄNDLER: Bodo | Schmied | rußig | brummig | m", &mut s);
+        assert_eq!((s.merchants[0].kind.as_str(), s.merchants[0].npc.name.as_str(), s.merchants[0].npc.gender), ("Schmied", "Bodo", "m"));
     }
 
     #[test]

@@ -1,5 +1,7 @@
 //! Rechtsklick-Menü der Karte, je nach Ziel: Figur, Gegenstand, Kiste, Tür, leeres Feld.
 //! Jeder Eintrag erscheint nur, wenn er jetzt auch wirkt.
+use crate::ui::proben::{Ask, LockEdit};
+use pnp_core::proben::Goal;
 use super::{cell_of, sketch::Pen, MapView, Tool, View};
 use crate::art::Art;
 use crate::theme;
@@ -16,6 +18,11 @@ pub enum Request {
     /// Gespräch mit einer Figur öffnen
     Talk { char: String },
     Chest { scene: String, id: String },
+    /// Probe verlangen (Vorgaben) bzw. Schloss oder Falle festlegen
+    Check(Ask),
+    Lock(LockEdit),
+    /// Weitergeben oder tauschen
+    Trade { from: String, to: String },
     Rename { scene: String, id: String, name: String },
     Info { scene: String, id: String, info: String },
     Whisper { pid: String, name: String },
@@ -30,6 +37,8 @@ pub enum Request {
     /// bleibt in der Karte: Gelände aufnehmen
     Terrain(char),
     /// bleibt in der Karte: Zeichenstift nehmen
+    /// Laden eines Händlers
+    Shop { shop: String },
     Draw,
 }
 
@@ -205,7 +214,7 @@ impl Menu<'_> {
     }
 
     /// Eigene Sachen benutzen, ablegen; anderen geben.
-    fn belongings(&self, ui: &mut Ui, t: &Token, c: &Char, out: &mut Vec<Value>) {
+    fn belongings(&self, ui: &mut Ui, t: &Token, c: &Char, requests: &mut Vec<Request>, out: &mut Vec<Value>) {
         let mine = self.v.gm || self.v.owns(t);
         if mine {
             let usable: Vec<&Item> = c.items.values().filter(|i| i.qty >= 1.0 && (!i.roll.is_empty() || i.props.as_ref().is_some_and(|p| p.kind == "trank") || pnp_rules::consume::consumable(i).is_some())).collect();
@@ -229,23 +238,66 @@ impl Menu<'_> {
             }
         }
         // Weitergeben: von meiner Figur an diese hier
-        let givers: Vec<(&Token, &Char)> = self.own().into_iter().filter(|(o, g)| g.id != c.id && !g.items.is_empty() && Self::reaches(o, t)).collect();
+        let givers: Vec<(&Token, &Char)> = self.own().into_iter().filter(|(o, g)| g.id != c.id && Self::reaches(o, t)).collect();
         if self.v.scene.id == self.v.state.scene {
             for (_, g) in givers {
-                sub(ui, &format!("Von {} geben", g.name), |ui| {
-                    for i in g.items.values() {
-                        if item(ui, false, label_of(i)) {
-                            out.push(json!({ "type": "item.give", "from": g.id, "to": c.id, "item": i.id, "qty": i.qty.min(1.0) }));
+                let things: Vec<&Item> = g.items.values().filter(|i| i.cat != "skill").collect();
+                if !things.is_empty() {
+                    sub(ui, &format!("Von {} geben", g.name), |ui| {
+                        for i in &things {
+                            if item(ui, false, label_of(i)) {
+                                out.push(json!({ "type": "item.give", "from": g.id, "to": c.id, "item": i.id, "qty": i.qty.min(1.0) }));
+                            }
                         }
-                    }
-                });
+                    });
+                }
+                if c.kind != "pc" {
+                    continue;
+                }
+                let purse = pnp_rules::trade::silver(g);
+                if purse > 0 {
+                    sub(ui, &format!("Von {} Silber geben", g.name), |ui| {
+                        for n in [1, 5, 10, 50, purse] {
+                            if n <= purse && item(ui, false, if n == purse { format!("alles ({n})") } else { n.to_string() }) {
+                                out.push(json!({ "type": "deal.offer", "from": g.id, "to": c.id, "silver": n }));
+                            }
+                        }
+                    });
+                }
+                let works: Vec<&Item> = things.iter().copied().filter(|i| i.qty >= 1.0 && pnp_rules::consume::consumable(i).is_some()).collect();
+                if !works.is_empty() {
+                    sub(ui, &format!("{}: anwenden / einflößen", g.name), |ui| {
+                        for i in works {
+                            if item(ui, false, label_of(i)) {
+                                out.push(json!({ "type": "item.use", "char": g.id, "item": i.id, "on": c.id }));
+                            }
+                        }
+                    });
+                }
+                if item(ui, false, format!("{}: tauschen / handeln …", g.name)) {
+                    requests.push(Request::Trade { from: g.id.clone(), to: c.id.clone() });
+                }
             }
         }
-        if self.v.gm && !self.v.state.library.is_empty() {
-            sub(ui, "Aus dem Vorrat schenken", |ui| {
-                for i in self.v.state.library.values() {
-                    if item(ui, false, label_of(i)) {
-                        out.push(json!({ "type": "char.set", "id": c.id, "path": ["items", uid("i", 10)], "value": item_value(i) }));
+        if self.v.gm {
+            sub(ui, "Aus dem Pool schenken", |ui| {
+                self.pool(ui, |i| out.push(json!({ "type": "char.set", "id": c.id, "path": ["items", uid("i", 10)], "value": item_value(i) })));
+            });
+        }
+    }
+
+    /// Vorrat und Pool, nach Arten sortiert.
+    fn pool(&self, ui: &mut Ui, mut pick: impl FnMut(&Item)) {
+        let all = pnp_rules::pool::all(self.v.state);
+        for group in pnp_rules::pool::GROUPS {
+            let list: Vec<&Item> = all.iter().filter(|i| pnp_rules::pool::group_of(i) == group).collect();
+            if list.is_empty() {
+                continue;
+            }
+            sub(ui, group, |ui| {
+                for i in list {
+                    if item(ui, false, i.name.as_str()) {
+                        pick(i);
                     }
                 }
             });
@@ -385,8 +437,9 @@ impl Menu<'_> {
         }
         self.fight(ui, &ids, c, out);
         if let Some(c) = c {
-            self.belongings(ui, t, c, out);
+            self.belongings(ui, t, c, requests, out);
             self.talk(ui, c, requests);
+            self.merchant(ui, c, requests, out);
         }
         if !own {
             if let Some((o, _)) = self.own().first() {
@@ -395,6 +448,16 @@ impl Menu<'_> {
         }
         if !self.v.gm {
             return;
+        }
+        let heroes: Vec<String> = tokens.iter().filter(|t| self.v.state.chars.get(&t.char).is_some_and(|c| c.kind == "pc")).map(|t| t.char.clone()).collect();
+        if !heroes.is_empty() && item(ui, false, "Probe verlangen …") {
+            requests.push(Request::Check(Ask { chars: heroes, ..Ask::default() }));
+        }
+        if let Some(c) = c.filter(|c| c.kind != "pc") {
+            if item(ui, false, "Vergleichende Probe dagegen …") {
+                let ask = Ask { kind: "fertigkeit".into(), what: "heimlichkeit".into(), reason: format!("Gegen {}", c.name), vs: c.id.clone(), ..Ask::default() };
+                requests.push(Request::Check(ask));
+            }
         }
         let merge = |value: Value| batch(tokens.iter().map(|t| json!({ "type": "merge", "path": self.path(&t.id, &[]), "value": value })).collect());
         sub(ui, "Zustände", |ui| {
@@ -468,6 +531,33 @@ impl Menu<'_> {
     fn prop(&self, ui: &mut Ui, t: &Token, tokens: &[&Token], requests: &mut Vec<Request>, out: &mut Vec<Value>) {
         let sc = self.v.scene;
         let single = tokens.len() == 1;
+        let goal = |art: &str| Goal { art: art.into(), scene: sc.id.clone(), x: 0, y: 0, token: t.id.clone() };
+        let trap = single && pnp_core::proben::traps(self.v.state).contains(&t.id);
+        if single {
+            let near = self.own().into_iter().find(|(o, _)| Self::reaches(o, t)).map(|(_, c)| c.id.clone());
+            if let Some(c) = near.filter(|_| !self.v.gm) {
+                let locked = t.loot.as_ref().is_some_and(|l| l.state == "locked");
+                for (on, label, how) in [(locked, "Schloss knacken", "knacken"), (locked, "Aufbrechen", "brechen"), (trap, "Falle entschärfen", "entschaerfen")] {
+                    if on && item(ui, false, label) {
+                        out.push(json!({ "type": "probe.try", "scene": sc.id, "token": t.id, "how": how, "char": c }));
+                    }
+                }
+            }
+            if self.v.gm {
+                if trap {
+                    note(ui, "Hier liegt eine Falle.");
+                    self.lock_items(ui, goal("falle"), "Falle", requests);
+                } else if t.loot.as_ref().is_some_and(|l| l.state == "locked") {
+                    self.lock_items(ui, goal("kiste"), "Truhe", requests);
+                } else if t.loot.is_none() && item(ui, false, "Als Falle einrichten …") {
+                    requests.push(Request::Lock(self.lock_edit(goal("falle"), true)));
+                }
+                if t.hidden && item(ui, false, "Probe: Wer entdeckt es? …") {
+                    let ask = Ask { kind: "wahrnehmung".into(), what: "wahrnehmung".into(), tag: "falle".into(), reason: "Etwas entdecken".into(), goal: Some(goal("entdecken")), ..Ask::default() };
+                    requests.push(Request::Check(ask));
+                }
+            }
+        }
         if let Some(loot) = t.loot.as_ref().filter(|_| single) {
             let near: Option<&Char> = self.own().into_iter().find(|(o, _)| Self::reaches(o, t)).map(|(_, c)| c);
             let ask = |kind: &str| json!({ "type": kind, "scene": sc.id, "id": t.id });
@@ -500,15 +590,16 @@ impl Menu<'_> {
                     let state = if locked { "closed" } else { "locked" };
                     out.push(json!({ "type": "merge", "path": self.path(&t.id, &["loot"]), "value": { "state": state } }));
                 }
-                if !self.v.state.library.is_empty() {
-                    sub(ui, "Aus dem Vorrat hineinlegen", |ui| {
-                        for i in self.v.state.library.values() {
-                            if item(ui, false, label_of(i)) {
-                                out.push(json!({ "type": "set", "path": self.path(&t.id, &["loot", "items", &uid("i", 10)]), "value": item_value(i) }));
-                            }
+                sub(ui, "Aus dem Pool hineinlegen", |ui| {
+                    self.pool(ui, |i| out.push(json!({ "type": "set", "path": self.path(&t.id, &["loot", "items", &uid("i", 10)]), "value": item_value(i) })));
+                });
+                sub(ui, "Beute hineinwürfeln", |ui| {
+                    for n in [1, 3, 5] {
+                        if item(ui, false, format!("{n} Stück")) {
+                            out.push(json!({ "type": "pool.loot", "scene": self.v.scene.id, "token": t.id, "count": n, "max": "selten" }));
                         }
-                    });
-                }
+                    }
+                });
                 if item(ui, false, "Keine Kiste mehr") {
                     out.push(json!({ "type": "del", "path": self.path(&t.id, &["loot"]) }));
                 }
@@ -529,6 +620,45 @@ impl Menu<'_> {
         }
     }
 
+    // ───────────── Händler ─────────────
+
+    fn merchant(&self, ui: &mut Ui, c: &Char, requests: &mut Vec<Request>, out: &mut Vec<Value>) {
+        use pnp_core::shop::{self, CLOSED, NEAR, OPEN};
+        let found = shop::get(self.v.state, &c.id);
+        let open = |requests: &mut Vec<Request>| requests.push(Request::Shop { shop: c.id.clone() });
+        match found {
+            Some(x) if self.v.gm => {
+                if item(ui, false, "Laden …") {
+                    open(requests);
+                }
+                let on = x.mode == OPEN;
+                if item(ui, on, "Laden für alle geöffnet") {
+                    out.push(json!({ "type": "shop.set", "shop": c.id, "mode": if on { NEAR } else { OPEN } }));
+                }
+            }
+            Some(x) => {
+                if !x.buyers.is_empty() {
+                    if item(ui, false, "Handeln …") {
+                        open(requests);
+                    }
+                } else if x.mode == CLOSED {
+                    note(ui, "Der Laden ist geschlossen.");
+                } else {
+                    note(ui, "Tritt näher, um zu handeln.");
+                }
+            }
+            None if self.v.gm && c.kind == "npc" => sub(ui, "Laden einrichten", |ui| {
+                for k in &pnp_rules::shop::KINDS {
+                    if item(ui, false, k.name) {
+                        out.push(json!({ "type": "shop.add", "char": c.id, "art": k.id }));
+                        open(requests);
+                    }
+                }
+            }),
+            None => {}
+        }
+    }
+
     // ───────────── Leeres Feld ─────────────
 
     fn new_chest(&self, ui: &mut Ui, requests: &mut Vec<Request>, out: &mut Vec<Value>) {
@@ -545,32 +675,56 @@ impl Menu<'_> {
                 }
             }
         });
-        if !self.v.state.library.is_empty() {
-            sub(ui, "Aus dem Vorrat ablegen", |ui| {
-                for i in self.v.state.library.values() {
-                    if item(ui, false, label_of(i)) {
-                        let (x, y) = self.cell();
-                        let mut t = Token { name: i.name.clone(), art: "gi:knapsack".into(), color: "#b08d57".into(), layer: "prop".into(), x, y, size: 0.6, ..Token::new() };
-                        if i.art.starts_with("gi:") || i.art.starts_with("up:") {
-                            t.art = i.art.clone();
-                        }
-                        let loot = t.loot.insert(Default::default());
-                        loot.state = "open".into();
-                        loot.items.insert(i.id.clone(), i.clone());
-                        t.extra.insert("bag".into(), true.into());
-                        self.put_token(t, out);
-                    }
+        sub(ui, "Aus dem Pool ablegen", |ui| {
+            self.pool(ui, |i| {
+                let (x, y) = self.cell();
+                let mut t = Token { name: i.name.clone(), art: "gi:knapsack".into(), color: "#b08d57".into(), layer: "prop".into(), x, y, size: 0.6, ..Token::new() };
+                if i.art.starts_with("gi:") || i.art.starts_with("up:") {
+                    t.art = i.art.clone();
                 }
+                let loot = t.loot.insert(Default::default());
+                loot.state = "open".into();
+                loot.items.insert(i.id.clone(), i.clone());
+                t.extra.insert("bag".into(), true.into());
+                self.put_token(t, out);
             });
+        });
+        sub(ui, "Beute würfeln", |ui| {
+            let (x, y) = self.cell();
+            for n in [1, 3, 5] {
+                if item(ui, false, format!("{n} Stück als Beutel")) {
+                    out.push(json!({ "type": "pool.loot", "scene": self.v.scene.id, "x": x, "y": y, "count": n, "max": "selten" }));
+                }
+            }
+        });
+    }
+
+    /// Spielleitung: Probe verlangen und Zielwerte hinterlegen.
+    fn lock_items(&self, ui: &mut Ui, goal: Goal, what: &str, requests: &mut Vec<Request>) {
+        let trap = goal.art == "falle";
+        let (verb, tag) = if trap { ("entschärfen", "falle") } else { ("knacken", "schloss") };
+        if item(ui, false, "Probe verlangen …") {
+            let ask = Ask { kind: "fertigkeit".into(), what: "fingerfertigkeit".into(), tag: tag.into(), reason: format!("{what} {verb}"), goal: Some(goal.clone()), ..Ask::default() };
+            requests.push(Request::Check(ask));
+        }
+        if item(ui, false, if trap { "Falle ändern …" } else { "Schwierigkeit festlegen …" }) {
+            requests.push(Request::Lock(self.lock_edit(goal, trap)));
         }
     }
 
-    fn door(&self, ui: &mut Ui, out: &mut Vec<Value>) {
+    fn lock_edit(&self, goal: Goal, trap: bool) -> LockEdit {
+        let key = if goal.art == "tuer" { pnp_core::proben::door_key(&goal.scene, goal.x, goal.y) } else { goal.token.clone() };
+        let l = pnp_core::proben::locks(self.v.state).get(&key).cloned().unwrap_or_default();
+        LockEdit { scene: goal.scene, x: goal.x, y: goal.y, token: goal.token, trap, pick: l.pick, force: l.force, damage: l.damage }
+    }
+
+    fn door(&self, ui: &mut Ui, requests: &mut Vec<Request>, out: &mut Vec<Value>) {
         let (x, y) = cell_of(self.w);
         let sc = self.v.scene;
         let ch = usize::try_from(y).ok().and_then(|y| sc.rows.get(y)).and_then(|r| usize::try_from(x).ok().and_then(|x| r.chars().nth(x)));
         let Some(door) = ch.and_then(|c| terrain().get(&c)).and_then(|t| t.door.as_deref()) else { return };
-        let near = self.v.gm || self.own().iter().any(|(t, _)| (t.x - (f64::from(x) + 0.5)).hypot(t.y - (f64::from(y) + 0.5)) <= 1.6);
+        let by = self.own().into_iter().find(|(t, _)| (t.x - (f64::from(x) + 0.5)).hypot(t.y - (f64::from(y) + 0.5)) <= 1.6).map(|(_, c)| c.id.clone());
+        let near = self.v.gm || by.is_some();
         if !self.v.gm && !self.v.state.settings.doors {
             note(ui, "Türen öffnet hier die Spielleitung.");
         } else if !near {
@@ -578,7 +732,21 @@ impl Menu<'_> {
         } else if item(ui, false, if door == "open" { "Tür schließen" } else { "Tür öffnen" }) {
             out.push(json!({ "type": "door", "scene": sc.id, "x": x, "y": y }));
         }
+        // Ob abgeschlossen ist, sieht man der Tür nicht an: beides steht jedem davor offen
+        if door != "open" {
+            if let Some(c) = by.filter(|_| !self.v.gm) {
+                for (label, how) in [("Schloss knacken", "knacken"), ("Tür aufbrechen", "brechen")] {
+                    if item(ui, false, label) {
+                        out.push(json!({ "type": "probe.try", "scene": sc.id, "x": x, "y": y, "how": how, "char": c }));
+                    }
+                }
+            }
+        }
         if self.v.gm {
+            let goal = Goal { art: "tuer".into(), scene: sc.id.clone(), x: x.into(), y: y.into(), token: String::new() };
+            if door == "locked" {
+                self.lock_items(ui, goal, "Verschlossene Tür", requests);
+            }
             let (label, to) = if door == "locked" { ("Tür aufschließen", "D") } else { ("Tür abschließen", "Q") };
             if item(ui, false, label) {
                 out.push(json!({ "type": "terrain.paint", "scene": sc.id, "ch": to, "cells": [x, y] }));
@@ -591,7 +759,16 @@ impl Menu<'_> {
         let w = self.w;
         let (x, y) = self.cell();
         let active = sc.id == self.v.state.scene;
-        self.door(ui, out);
+        self.door(ui, requests, out);
+        if self.v.gm {
+            sub(ui, "Händler hinstellen", |ui| {
+                for k in &pnp_rules::shop::KINDS {
+                    if item(ui, false, k.name) {
+                        out.push(json!({ "type": "shop.add", "scene": sc.id, "x": x, "y": y, "art": k.id }));
+                    }
+                }
+            });
+        }
         let placed: std::collections::HashSet<&str> = sc.tokens.values().map(|t| t.char.as_str()).collect();
         let mut free: Vec<&Char> = self
             .v

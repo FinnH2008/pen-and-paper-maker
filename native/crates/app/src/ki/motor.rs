@@ -382,6 +382,8 @@ fn scene(s: prompts::SceneSpec, mut taken: Vec<VoiceChoice>) -> SceneDraft {
         objects: s.objects.into_iter().map(|o| Thing { art: o.art, name: o.name, count: o.count, note: o.note }).collect(),
         chests: s.chests.into_iter().map(|c| ChestD { art: c.art, name: c.name, locked: c.locked, items: c.items.into_iter().map(|i| (i.name, i.qty)).collect() }).collect(),
         npcs: s.npcs.into_iter().map(|n| seed(n, &mut taken)).collect(),
+        market: s.market,
+        merchants: s.merchants.into_iter().map(|m| (pnp_rules::shop::kind_from(&m.kind).to_string(), seed(m.npc, &mut taken))).collect(),
         monsters: s.monsters.into_iter().map(|m| MonsterD { name: m.name, count: m.count, desc: m.desc, behaviour: m.behaviour }).collect(),
     }
 }

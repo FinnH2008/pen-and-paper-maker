@@ -1,4 +1,5 @@
 //! Vorschläge der Spieler (Gegenstand, Zauber, Talent): einschätzen, genehmigen, ändern, ablehnen.
+use crate::talent::{Tat, Wirkung};
 use crate::catalog::{slug, Catalog};
 use crate::character::{max_spell_rank, InvItem, Sheet};
 use crate::forge::{forge, limit_rank, SpellSpec};
@@ -76,6 +77,33 @@ fn weight(target: &str) -> f32 {
 
 fn effects_score(effects: &[Effect]) -> f32 {
     effects.iter().map(|e| e.value.max(0) as f32 * weight(&e.target)).sum()
+}
+
+/// Grobe Stärke der Wirkungen eines Talents, im selben Maß wie Zahlenboni.
+fn actions_score(wirkungen: &[Wirkung]) -> f32 {
+    let often = |per: &str| match per {
+        "tag" => 0.5,
+        "kampf" => 0.8,
+        _ => 1.5,
+    };
+    let steps = |tun: &[Tat]| -> f32 {
+        tun.iter()
+            .map(|t| match t {
+                Tat::Schaden { w, .. } | Tat::Heilen { w, .. } | Tat::Schutz { w, .. } => average(w) / 2.0,
+                Tat::Hieb { mal, wuerfel, w, .. } => f32::from((*mal).max(1)) + f32::from(*wuerfel) * 2.0 + (*w).max(0) as f32,
+                _ => 2.0,
+            })
+            .sum()
+    };
+    wirkungen
+        .iter()
+        .map(|w| match w {
+            Wirkung::Bonus { z, w } => (*w).max(0) as f32 * weight(z),
+            Wirkung::Angriff { w, schaden, .. } => (*w).max(0) as f32 * 5.0 + average(schaden),
+            Wirkung::Probe { art, w, .. } => if art.is_empty() { (*w).max(0) as f32 } else { 2.0 },
+            Wirkung::Nutzen { tun, pro, .. } | Wirkung::Wenn { tun, pro, .. } => steps(tun) * often(pro),
+        })
+        .sum()
 }
 
 /// Durchschnitt einer Würfelformel (W20-unabhängig, ohne @-Werte).
@@ -156,10 +184,14 @@ pub fn assess(content: &Content, level: u8, cat: &Catalog) -> Assessment {
             (v, f32::from(spell.rank), f32::from(max))
         }
         Content::Feat(f) => {
-            let score = effects_score(&f.effects);
+            let score = effects_score(&f.effects) + actions_score(&f.wirkungen);
             let budget = 4.0 + 0.3 * f32::from(level);
             let mut v = verdict(score, budget);
-            if f.effects.is_empty() {
+            if let Some(problem) = crate::talent::check(&f.wirkungen, cat) {
+                v = Verdict::ZuStark;
+                hints.push(problem);
+            }
+            if f.effects.is_empty() && f.wirkungen.is_empty() {
                 v = Verdict::Passend;
                 hints.push("Ohne Zahlenwirkung: Stärke nach dem Text beurteilen.".into());
             }
@@ -206,7 +238,7 @@ pub fn weaken(content: &Content, level: u8, cat: &Catalog) -> Content {
             }
             Content::Feat(f) => {
                 f.level = f.level.min(level);
-                if !lower(&mut f.effects) {
+                if !lower(&mut f.effects) && f.wirkungen.pop().is_none() {
                     break;
                 }
             }

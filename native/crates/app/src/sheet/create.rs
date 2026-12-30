@@ -12,6 +12,9 @@ use pnp_rules::creation::{feat_options, free_skill_count, free_skill_options, in
 use pnp_rules::rng::Rng;
 use pnp_rules::{autobuild, forge, validate, Ancestry, Attr, Background, Casting, Catalog, Class, Content, Draft, Feat, FeatKind, Gear, Heritage, Problem, Proposal, Sheet, Skill, Slot, SpellSpec, Step};
 
+#[path = "quick.rs"]
+mod quick;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
     Volk,
@@ -81,6 +84,8 @@ pub struct Creation {
     pub look: Appearance,
     pub color: String,
     pub page: Page,
+    /// Schnellstart statt der zehn Schritte
+    pub quick: bool,
     pub gm: bool,
     /// ohne Grenzen (Spielleitung oder freier Bogen) bzw. höchste Startstufe
     free: bool,
@@ -115,6 +120,7 @@ impl Creation {
             look: Appearance::default(),
             color: colors[(seed % colors.len() as u64) as usize].to_string(),
             page: Page::Volk,
+            quick: true,
             gm,
             free: gm,
             max_level: 20,
@@ -388,6 +394,19 @@ impl Creation {
                 }
             });
         });
+        ui.horizontal(|ui| {
+            if paper::chip(ui, self.quick, "Schnellstart").clicked() {
+                (self.quick, self.message) = (true, None);
+            }
+            if paper::chip(ui, !self.quick, "Ausführlich (10 Schritte)").clicked() {
+                (self.quick, self.message) = (false, None);
+            }
+        });
+        if self.quick {
+            design::divider(ui);
+            finish = self.quick_ui(ui, art, preview);
+            return (finish, close);
+        }
         ui.horizontal_wrapped(|ui| {
             for (i, (page, name)) in PAGES.iter().enumerate() {
                 let open = self.problems.iter().any(|p| p.blocking && page_of(p.step) == *page);

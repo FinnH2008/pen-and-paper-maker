@@ -3,6 +3,7 @@
 //!
 //! Eigene Aktionen (`fight.*`) und die um Zugbeginn/-ende erweiterten `combat.*`/`turn.end` aus pnp-core.
 use crate::catalog::Catalog;
+use crate::talent::{owned, Buff, Owned, TalentState, Wirkung};
 use crate::character::{max_spell_rank, Sheet};
 use crate::forge::{fill, forge, Spell, RANGES};
 use crate::monsters::{self, Monster};
@@ -20,7 +21,7 @@ pub type Sheets<'a> = dyn Fn(&Campaign, &Char) -> Option<(Sheet, Catalog)> + 'a;
 const UNDO_KEY: &str = "fight_undo";
 const MONSTER_KEY: &str = "fight_monsters";
 /// Kampfwerte und Zustände von Figuren ohne Bogen (nur die Spielleitung sieht `extra`).
-const BLOCK_KEY: &str = "kampf";
+pub(crate) const BLOCK_KEY: &str = "kampf";
 const UNDO_MAX: usize = 12;
 
 type R<T = ()> = Result<T, String>;
@@ -147,6 +148,13 @@ pub struct Fighter {
     pub conds: Conditions,
     pub resist: IndexMap<String, i32>,
     pub pc: bool,
+    /// Klassen- bzw. Zauber-SG für Fähigkeiten
+    pub dc: i32,
+    pub heal_bonus: i32,
+    /// laufende Boni aus Fähigkeiten
+    pub buffs: Vec<Buff>,
+    /// Talente und Klassenmerkmale (nur mit Charakterbogen)
+    pub talents: Vec<Owned>,
 }
 
 /// Verbrauchte Zauberplätze und Fokus bzw. Anwendungen von Gegnern.
@@ -156,9 +164,10 @@ struct Used {
     slots_used: Vec<u8>,
     focus_used: u8,
     uses: Vec<u8>,
+    talente: TalentState,
 }
 
-fn health_field(state: &Campaign) -> Option<&Field> {
+pub(crate) fn health_field(state: &Campaign) -> Option<&Field> {
     let bars = || state.system.fields.iter().filter(|f| f.kind == "bar");
     bars().find(|f| ["lp", "hp", "tp", "leben", "health"].iter().any(|k| f.key.to_lowercase().starts_with(k))).or_else(|| bars().next())
 }
@@ -173,6 +182,26 @@ fn block(ch: &Char) -> Option<Monster> {
 
 fn has_sheet(ch: &Char) -> bool {
     ch.sheet.starts_with('{')
+}
+
+/// Laufende Boni und verbrauchte Fähigkeiten einer Figur.
+pub(crate) fn talent_state(ch: &Char) -> TalentState {
+    used(ch).talente
+}
+
+/// Was einen Angriff über die Waffe hinaus verändert.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Swing {
+    /// Mehrfachangriffs-Abzug
+    pub(crate) penalty: i32,
+    pub(crate) w: i32,
+    /// zusätzliche Schadensformeln
+    pub(crate) damage: Vec<String>,
+    /// Schaden in Prozent (0 = 100)
+    pub(crate) percent: u32,
+    pub(crate) only_helpless: bool,
+    /// (Zustand, Stufe) bei einem Treffer
+    pub(crate) condition: (String, u8),
 }
 
 /// Zustände mit Stufe: im Bogen (Spielstand) bzw. bei Gegnern im Kampfblock.
@@ -280,7 +309,7 @@ pub(crate) fn mend(state: &mut Campaign, cid: &str, amount: i32) {
     }
 }
 
-fn base_catalog() -> &'static Catalog {
+pub(crate) fn base_catalog() -> &'static Catalog {
     static CAT: std::sync::LazyLock<Catalog> = std::sync::LazyLock::new(Catalog::builtin);
     &CAT
 }
@@ -318,6 +347,9 @@ pub fn fighter(state: &Campaign, cid: &str, sheets: &Sheets) -> Option<Fighter> 
         (f.perception, f.speed) = (s.initiative, s.speed);
         (f.spell_attack, f.spell_dc) = (s.spell_attack, s.spell_dc);
         f.resist = s.resistances.clone();
+        f.dc = s.class_dc.total.max(s.spell_dc).max(10);
+        f.heal_bonus = s.heal_bonus;
+        f.talents = owned(&sheet.build, &cat, &sheet.play);
         f.shield = sheet.play.inventory.iter().filter(|i| i.equipped).filter_map(|i| cat.armors.get(&i.id)).filter(|a| a.category == "schild").map(|a| a.ac).max().unwrap_or(0);
         f.attacks = s
             .strikes
@@ -345,6 +377,7 @@ pub fn fighter(state: &Campaign, cid: &str, sheets: &Sheets) -> Option<Fighter> 
         (f.perception, f.speed, f.shield) = (m.perception, m.speed, m.shield);
         (f.spell_attack, f.spell_dc) = (m.spell_attack, m.spell_dc);
         f.resist = m.resist.clone();
+        f.dc = m.spell_dc.max(14 + m.level);
         f.attacks = m.attacks.iter().map(|a| Attack { name: a.name.clone(), bonus: a.bonus, damage: a.damage.clone(), dtype: a.dtype.clone(), range: a.range.max(1), agile: a.agile }).collect();
         for (i, s) in m.spells.iter().enumerate() {
             let left = (s.uses > 0).then(|| u32::from(s.uses.saturating_sub(spent.uses.get(i).copied().unwrap_or(0))));
@@ -361,18 +394,25 @@ pub fn fighter(state: &Campaign, cid: &str, sheets: &Sheets) -> Option<Fighter> 
     if let Some((cur, max, temp)) = health(state, cid) {
         (f.hp, f.hp_max, f.temp) = (cur, max, temp);
     }
+    f.buffs = spent.talente.buffs;
+    f.dc = f.dc.max(10);
     Some(f)
 }
 
 impl Fighter {
-    fn modifier(&self, target: &str) -> i32 {
-        condition_modifier(&self.conds, base_catalog(), target, None)
+    pub(crate) fn modifier(&self, target: &str) -> i32 {
+        condition_modifier(&self.conds, base_catalog(), target, None) + self.buffed(target)
+    }
+    /// Summe der laufenden Boni auf ein Ziel.
+    pub(crate) fn buffed(&self, target: &str) -> i32 {
+        let save = matches!(target, "zaeh" | "reflex" | "wille");
+        self.buffs.iter().filter(|b| b.z == target || (b.z == "wurf" && (save || matches!(target, "angriff" | "initiative"))) || (b.z == "rettung" && save)).map(|b| b.w).sum()
     }
     /// Rüstungsklasse mit Zuständen und gehobenem Schild.
     pub fn armor(&self, shield_up: bool) -> i32 {
         self.ac + self.modifier("rk") + if shield_up { self.shield } else { 0 }
     }
-    fn save(&self, kind: &str) -> i32 {
+    pub(crate) fn save(&self, kind: &str) -> i32 {
         let base = match kind {
             "zaeh" => self.fort,
             "reflex" => self.reflex,
@@ -425,7 +465,7 @@ pub fn undo_labels(state: &Campaign) -> Vec<String> {
     state.extra.get(UNDO_KEY).and_then(Value::as_array).map(|a| a.iter().filter_map(|s| Some(s.get("label")?.as_str()?.to_string())).collect()).unwrap_or_default()
 }
 
-fn remember(state: &mut Campaign, before: &Campaign, label: &str) {
+pub(crate) fn remember(state: &mut Campaign, before: &Campaign, label: &str) {
     let chars: Vec<Vitals> = before.chars.keys().filter(|id| before.chars.get(*id) != state.chars.get(*id)).filter_map(|id| vitals(before, id)).collect();
     let mut tokens = Vec::new();
     for (sid, scene) in &before.scenes {
@@ -466,6 +506,7 @@ fn undo(state: &mut Campaign) -> R<String> {
                     p.insert("slots_used".into(), json!(v.used.slots_used));
                     p.insert("focus_used".into(), json!(v.used.focus_used));
                     p.insert("uses".into(), json!(v.used.uses));
+                    p.insert("talente".into(), json!(v.used.talente));
                 });
             }
         }
@@ -500,16 +541,16 @@ pub fn is_own_monster(state: &Campaign, id: &str) -> bool {
 
 /// Gehört die Aktion hierher (statt nur zu pnp-core)?
 pub fn handles(kind: &str) -> bool {
-    kind.starts_with("fight.") || matches!(kind, "combat.start" | "combat.next" | "combat.prev" | "combat.add" | "turn.end" | "init.roll")
+    ["fight.", "probe.", "talent.", "shop."].iter().any(|p| kind.starts_with(p)) || matches!(kind, "combat.start" | "combat.next" | "combat.prev" | "combat.add" | "combat.end" | "turn.end" | "init.roll")
 }
 
-struct Run<'a, 'e, 's> {
-    state: Campaign,
-    actor: &'a Actor,
-    env: &'a mut Env<'e>,
-    sheets: &'a Sheets<'s>,
-    events: Vec<Event>,
-    result: Option<Value>,
+pub(crate) struct Run<'a, 'e, 's> {
+    pub(crate) state: Campaign,
+    pub(crate) actor: &'a Actor,
+    pub(crate) env: &'a mut Env<'e>,
+    pub(crate) sheets: &'a Sheets<'s>,
+    pub(crate) events: Vec<Event>,
+    pub(crate) result: Option<Value>,
 }
 
 /// Wie `pnp_core::apply_json`, mit den Kampfaktionen.
@@ -527,6 +568,12 @@ pub fn apply(state: &mut Campaign, action: &Value, actor: &Actor, env: &mut Env,
     let mut run = Run { state: state.clone(), actor, env, sheets, events: Vec::new(), result: None };
     if kind.starts_with("fight.") {
         run.fight(kind, action)?;
+    } else if kind.starts_with("probe.") {
+        run.probe(kind, action)?;
+    } else if kind.starts_with("shop.") {
+        run.shop(kind, action)?;
+    } else if kind == "talent.use" {
+        run.talent(action)?;
     } else {
         run.turns(kind, action)?;
     }
@@ -553,17 +600,17 @@ fn point(a: &Value) -> Option<(f64, f64)> {
 }
 
 #[derive(Clone)]
-struct Spot {
-    token: String,
-    cid: String,
-    x: f64,
-    y: f64,
-    size: f64,
-    hidden: bool,
-    name: String,
+pub(crate) struct Spot {
+    pub(crate) token: String,
+    pub(crate) cid: String,
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) size: f64,
+    pub(crate) hidden: bool,
+    pub(crate) name: String,
 }
 
-fn spot(t: &Token, state: &Campaign) -> Spot {
+pub(crate) fn spot(t: &Token, state: &Campaign) -> Spot {
     let name = if t.name.is_empty() { state.chars.get(&t.char).map_or_else(|| "Ziel".into(), |c| c.name.clone()) } else { t.name.clone() };
     Spot { token: t.id.clone(), cid: t.char.clone(), x: t.x, y: t.y, size: t.size, hidden: t.hidden, name }
 }
@@ -576,31 +623,31 @@ struct Outcome {
 }
 
 impl Run<'_, '_, '_> {
-    fn gm(&self) -> R {
+    pub(crate) fn gm(&self) -> R {
         if self.actor.is_gm() { Ok(()) } else { fail("Das darf nur die Spielleitung.") }
     }
 
-    fn d20(&mut self) -> u8 {
+    pub(crate) fn d20(&mut self) -> u8 {
         (((self.env.rng)() * 20.0).floor() as u8).min(19) + 1
     }
 
-    fn fighter(&self, cid: &str) -> R<Fighter> {
+    pub(crate) fn fighter(&self, cid: &str) -> R<Fighter> {
         fighter(&self.state, cid, self.sheets).ok_or_else(|| "Diese Figur gibt es nicht.".into())
     }
 
-    fn roll(&mut self, formula: &str, level: i32) -> R<RollResult> {
+    pub(crate) fn roll(&mut self, formula: &str, level: i32) -> R<RollResult> {
         dice::roll(formula, &mut |n| if n == "stufe" { f64::from(level) } else { 0.0 }, &mut *self.env.rng).map_err(|e| e.0)
     }
 
-    fn entry(&self, cid: &str) -> Option<&Combatant> {
+    pub(crate) fn entry(&self, cid: &str) -> Option<&Combatant> {
         self.state.combat.list.values().find(|e| !e.char.is_empty() && e.char == cid)
     }
 
-    fn name(&self, cid: &str) -> String {
+    pub(crate) fn name(&self, cid: &str) -> String {
         self.entry(cid).map(|e| e.name.clone()).or_else(|| self.state.chars.get(cid).map(|c| c.name.clone())).unwrap_or_else(|| "Unbekannt".into())
     }
 
-    fn sys(&mut self, text: String, hidden: bool) {
+    pub(crate) fn sys(&mut self, text: String, hidden: bool) {
         pnp_core::add_log(&mut self.state, LogEntry { kind: "sys".into(), text, hidden, ..LogEntry::default() }, self.env.now);
     }
 
@@ -618,7 +665,7 @@ impl Run<'_, '_, '_> {
     }
 
     /// Darf der Handelnde diese Figur jetzt für `cost` Aktionen benutzen? Bucht die Kosten.
-    fn pay(&mut self, cid: &str, cost: &str) -> R {
+    pub(crate) fn pay(&mut self, cid: &str, cost: &str) -> R {
         if !pnp_core::can_control(&self.state, self.actor, cid) {
             return fail("Diese Figur gehört dir nicht.");
         }
@@ -651,14 +698,14 @@ impl Run<'_, '_, '_> {
     }
 
     /// Figur des Handelnden auf der Karte.
-    fn origin(&self, scene: &str, cid: &str) -> Option<Spot> {
+    pub(crate) fn origin(&self, scene: &str, cid: &str) -> Option<Spot> {
         let sc = self.state.scenes.get(scene)?;
         let linked = self.entry(cid).and_then(|e| sc.tokens.get(&e.token));
         linked.or_else(|| sc.tokens.values().find(|t| t.char == cid)).map(|t| spot(t, &self.state))
     }
 
     /// Ein gewähltes Ziel; Spieler nur, was sie selbst sehen.
-    fn target(&self, scene: &str, token: &str) -> R<Spot> {
+    pub(crate) fn target(&self, scene: &str, token: &str) -> R<Spot> {
         let gone = "Dieses Ziel gibt es nicht.";
         if let Actor::Player(p) = self.actor {
             let view = view_for(&self.state, p);
@@ -674,10 +721,15 @@ impl Run<'_, '_, '_> {
     }
 
     /// Schaden verteilen: Widerstand, vorläufige Punkte, Lebenspunkte, Umfallen.
-    fn damage(&mut self, cid: &str, amount: i32, dtype: &str, crit: bool) -> R<i32> {
+    pub(crate) fn damage(&mut self, cid: &str, amount: i32, dtype: &str, crit: bool) -> R<i32> {
         let f = self.fighter(cid)?;
         let resist = f.resist.iter().filter(|r| r.0.eq_ignore_ascii_case(dtype)).map(|r| *r.1).max().unwrap_or(0);
+        // Korrekturen der Spielleitung (ohne Art) gehen an Fähigkeiten vorbei
+        let resist = resist + if dtype.is_empty() { 0 } else { f.buffed("resist") };
         let amount = (amount - resist).max(0);
+        if !dtype.is_empty() {
+            self.drop_buffs(cid, |b| b.z == "resist" && b.bis == "wurf");
+        }
         if amount == 0 {
             return Ok(0);
         }
@@ -696,15 +748,16 @@ impl Run<'_, '_, '_> {
                 c.insert("liegend".into(), 1);
             }
             set_conditions(&mut self.state, cid, &c);
+            self.trigger(cid, "null", None)?;
         }
         Ok(amount)
     }
 
-    fn heal(&mut self, cid: &str, amount: i32) {
+    pub(crate) fn heal(&mut self, cid: &str, amount: i32) {
         mend(&mut self.state, cid, amount);
     }
 
-    fn add_condition(&mut self, cid: &str, id: &str, stage: u8) {
+    pub(crate) fn add_condition(&mut self, cid: &str, id: &str, stage: u8) {
         let Some(mut c) = self.state.chars.get(cid).map(conditions) else { return };
         let v = c.entry(id.into()).or_insert(0);
         *v = (*v).max(stage.clamp(1, 10));
@@ -725,7 +778,7 @@ impl Run<'_, '_, '_> {
 
     #[allow(clippy::too_many_arguments)]
     /// Was davon alle sehen dürfen: verdeckte Ziele fallen weg, ein unsichtbarer Ursprung wandert ans Ziel.
-    fn show_fx(&mut self, scene: &str, style: (&str, &str, &str), mut from: (f64, f64), to: (f64, f64), size: f64, hits: Vec<(FxHit, bool)>, from_hidden: bool) {
+    pub(crate) fn show_fx(&mut self, scene: &str, style: (&str, &str, &str), mut from: (f64, f64), to: (f64, f64), size: f64, hits: Vec<(FxHit, bool)>, from_hidden: bool) {
         let visible: Vec<FxHit> = hits.iter().filter(|(h, hidden)| !hidden && self.lit(scene, (h.x, h.y))).map(|h| h.0.clone()).collect();
         let all: Vec<FxHit> = hits.into_iter().map(|h| h.0).collect();
         let secret = from_hidden && visible.is_empty();
@@ -772,8 +825,38 @@ impl Run<'_, '_, '_> {
                 e.attacks = e.attacks.saturating_add(1);
             }
         }
-        let bonus = attack.bonus + penalty + f.modifier("angriff");
+        self.swing(&cid, &f, &attack, &scene, &target, &Swing { penalty, ..Swing::default() })
+    }
+
+    /// Ein Angriffswurf samt Schaden, mit allem, was Talente und laufende Boni beitragen.
+    pub(crate) fn swing(&mut self, cid: &str, f: &Fighter, attack: &Attack, scene: &str, target: &Spot, with: &Swing) -> R {
+        let from = self.origin(scene, cid);
         let defender = self.fighter(&target.cid)?;
+        let helpless = ["liegend", "ueberrumpelt", "gepackt", "gefesselt", "bewusstlos", "verwirrt", "fasziniert", "geblendet"].iter().any(|c| defender.conds.contains_key(*c))
+            || ["unsichtbar", "verborgen"].iter().any(|c| f.conds.contains_key(*c));
+        let marked: Vec<&Buff> = defender.buffs.iter().filter(|b| b.z == "markiert" && b.von == cid).collect();
+        let mut bonus = attack.bonus + with.penalty + with.w + f.modifier("angriff") + marked.iter().map(|b| b.w).sum::<i32>();
+        let mut extra: Vec<String> = with.damage.clone();
+        for o in &f.talents {
+            for w in &o.wirkungen {
+                let Wirkung::Angriff { w, schaden, wenn } = w else { continue };
+                let applies = match wenn.as_str() {
+                    "wehrlos" => helpless,
+                    "fern" => attack.range > 1,
+                    "angeschlagen" => defender.hp < defender.hp_max,
+                    "zorn" => f.buffs.iter().any(|b| b.z == "zorn"),
+                    "markiert" => !marked.is_empty(),
+                    _ => true,
+                };
+                if applies {
+                    bonus += w;
+                    if !schaden.is_empty() {
+                        extra.push(schaden.clone());
+                    }
+                }
+            }
+        }
+        extra.extend(f.buffs.iter().filter(|b| b.z == "schaden" && !b.wuerfel.is_empty()).map(|b| b.wuerfel.clone()));
         let shield = self.entry(&target.cid).is_some_and(|e| e.shield);
         let d = self.d20();
         let total = i32::from(d) + bonus;
@@ -788,10 +871,21 @@ impl Run<'_, '_, '_> {
             _ => None,
         };
         roll.ok = Some(deg >= Degree::Erfolg);
+        self.drop_buffs(cid, |b| b.z == "wurf" || (b.z == "angriff" && b.bis == "wurf"));
+        self.drop_buffs(&target.cid, |b| b.z == "rk" && b.bis == "wurf");
         let mut amount = 0;
         if deg >= Degree::Erfolg {
-            let dmg = self.roll(&attack.damage, f.level)?.total as i32 + f.modifier("schaden");
-            amount = self.damage(&target.cid, scaled(dmg.max(1), if deg == Degree::KritErfolg { 200 } else { 100 }), &attack.dtype, deg == Degree::KritErfolg)?;
+            let mut dmg = self.roll(&attack.damage, f.level)?.total as i32 + f.modifier("schaden");
+            for formula in &extra {
+                dmg += self.roll(formula, f.level)?.total as i32;
+            }
+            let percent = if with.percent > 0 && (!with.only_helpless || helpless) { with.percent } else { 100 };
+            let dmg = scaled(dmg.max(1), percent);
+            amount = self.damage(&target.cid, scaled(dmg, if deg == Degree::KritErfolg { 200 } else { 100 }), &attack.dtype, deg == Degree::KritErfolg)?;
+            self.drop_buffs(cid, |b| b.z == "schaden" && b.bis == "wurf");
+            if !with.condition.0.is_empty() {
+                self.add_condition(&target.cid, &with.condition.0, with.condition.1.max(1));
+            }
         }
         let verdict = match deg {
             Degree::KritErfolg => format!("kritischer Treffer, {amount} Schaden"),
@@ -802,7 +896,7 @@ impl Run<'_, '_, '_> {
         let down = if amount > 0 && self.fighter(&target.cid)?.is_down() { " – am Boden!" } else { "" };
         let line = format!("{} » {}: {verdict}{down}", attack.name, target.name);
         let from_hidden = from.as_ref().is_some_and(|s| s.hidden);
-        self.publish(&cid, &line, roll, from_hidden || target.hidden);
+        self.publish(cid, &line, roll, from_hidden || target.hidden);
         let at = (target.x, target.y);
         let start = from.map_or(at, |s| (s.x, s.y));
         let hit = if deg >= Degree::Erfolg {
@@ -811,7 +905,18 @@ impl Run<'_, '_, '_> {
             FxHit { x: at.0, y: at.1, text: "daneben".into(), kind: "miss".into() }
         };
         let form = if attack.range > 1 { "schuss" } else { "hieb" };
-        self.show_fx(&scene, ("waffe", form, "#f2e6c4"), start, at, 1.0, vec![(hit, target.hidden)], from_hidden);
+        self.show_fx(scene, ("waffe", form, "#f2e6c4"), start, at, 1.0, vec![(hit, target.hidden)], from_hidden);
+        if deg >= Degree::Erfolg {
+            // Dornen stechen zurück, getroffene Talente lösen aus
+            let thorns = defender.buffed("dornen");
+            if thorns > 0 && attack.range <= 1 {
+                self.damage(cid, thorns, "Stich", false)?;
+            }
+            self.trigger(&target.cid, "getroffen", Some((scene, cid)))?;
+            if deg == Degree::KritErfolg {
+                self.trigger(cid, "krit", Some((scene, &target.cid)))?;
+            }
+        }
         Ok(())
     }
 
@@ -832,7 +937,13 @@ impl Run<'_, '_, '_> {
         let gm = self.actor.is_gm();
         let f = self.fighter(&cid)?;
         let i = index(a, "spell");
-        let p = f.powers.get(i).cloned().ok_or("Diesen Zauber kennt die Figur nicht.")?;
+        let mut p = f.powers.get(i).cloned().ok_or("Diesen Zauber kennt die Figur nicht.")?;
+        if f.buffs.iter().any(|b| b.z == "zauberweite") {
+            p.range = p.range.saturating_mul(2);
+        }
+        if f.buffs.iter().any(|b| b.z == "zauberflaeche") {
+            p.spell.spec.area = p.spell.spec.area.saturating_add(1);
+        }
         let spec = p.spell.spec.clone();
         if !gm && p.spell.overloaded {
             return fail("Dieser Zauber sprengt jede Grenze – nur die Spielleitung kann ihn wirken.");
@@ -1031,6 +1142,10 @@ impl Run<'_, '_, '_> {
                 let (percent, cond) = if *save { (percent, cond) } else { (100, Some(0)) };
                 match (kind.as_str(), cond) {
                     ("schaden", _) => {
+                        let mut value = value + f.buffed("schaden");
+                        for b in f.buffs.iter().filter(|b| b.z == "schaden" && b.bis == "wurf" && !b.wuerfel.is_empty()) {
+                            value += self.roll(&b.wuerfel, f.level)?.total as i32;
+                        }
                         let dealt = self.damage(&s.cid, scaled(value, percent), &element, percent == 200)?;
                         if percent > 0 {
                             hit(format!("−{dealt}"), "dmg");
@@ -1038,6 +1153,7 @@ impl Run<'_, '_, '_> {
                         }
                     }
                     ("heilung", _) => {
+                        let value = value + f.heal_bonus;
                         self.heal(&s.cid, value);
                         hit(format!("+{value}"), "heal");
                         done.push(format!("+{value} LP"));
@@ -1135,7 +1251,7 @@ impl Run<'_, '_, '_> {
     }
 
     /// Ist das Feld auf der Karte und begehbar?
-    fn free(&self, scene: &str, p: (f64, f64), me: &Spot) -> bool {
+    pub(crate) fn free(&self, scene: &str, p: (f64, f64), me: &Spot) -> bool {
         let Some(sc) = self.state.scenes.get(scene) else { return false };
         if p.0 < 0.0 || p.1 < 0.0 || p.0 >= sc.w as f64 || p.1 >= sc.h as f64 {
             return false;
@@ -1145,7 +1261,10 @@ impl Run<'_, '_, '_> {
             && !sc.tokens.values().any(|t| t.id != me.token && t.layer != "prop" && (t.x - p.0).hypot(t.y - p.1) < 0.6)
     }
 
-    fn push(&self, scene: &str, s: &Spot, origin: (f64, f64), steps: u32) -> Option<[f64; 2]> {
+    pub(crate) fn push(&self, scene: &str, s: &Spot, origin: (f64, f64), steps: u32) -> Option<[f64; 2]> {
+        if self.state.chars.get(&s.cid).is_some_and(|c| used(c).talente.buffs.iter().any(|b| b.z == "stand")) {
+            return None;
+        }
         let d = (s.x - origin.0, s.y - origin.1);
         let len = d.0.hypot(d.1);
         if len < 0.1 {
@@ -1167,6 +1286,11 @@ impl Run<'_, '_, '_> {
     fn begin_turn(&mut self) {
         let id = self.state.combat.turn.clone();
         let Some(cid) = self.state.combat.list.get(&id).map(|e| e.char.clone()) else { return };
+        // Was „bis zum nächsten Zug“ von dieser Figur kam, endet jetzt
+        let everyone: Vec<String> = self.state.chars.keys().cloned().collect();
+        for other in everyone {
+            self.drop_buffs(&other, |b| b.von == cid && b.bis == "zug");
+        }
         let mut conds = self.state.chars.get(&cid).map(conditions).unwrap_or_default();
         if conds.contains_key("sterbend") {
             let d = self.d20();
@@ -1183,6 +1307,8 @@ impl Run<'_, '_, '_> {
             (e.actions, e.reaction, e.attacks, e.shield) = (t.actions, t.reaction, 0, false);
             (e.speed, e.steps) = (speed, 0.0);
         }
+        // ein Auslöser darf den Zug nicht aufhalten
+        let _ = self.trigger(&cid, "zugbeginn", None);
     }
 
     /// Felder, die die Figur mit einer Aktion weit kommt.
@@ -1249,7 +1375,7 @@ impl Run<'_, '_, '_> {
     }
 
     /// Initiative für alle, die noch keine haben bzw. für die genannten Einträge.
-    fn roll_inits(&mut self, ids: &[String]) -> R {
+    pub(crate) fn roll_inits(&mut self, ids: &[String]) -> R {
         for id in ids {
             let Some(cid) = self.state.combat.list.get(id).map(|e| e.char.clone()) else { continue };
             let Ok(f) = self.fighter(&cid) else { continue };
@@ -1264,10 +1390,28 @@ impl Run<'_, '_, '_> {
     fn turns(&mut self, kind: &str, a: &Value) -> R {
         let prev = self.state.combat.turn.clone();
         let had: Vec<String> = self.state.combat.list.keys().cloned().collect();
+        let was_on = self.state.combat.on;
         // pnp-core prüft die Rechte und führt den Kern aus
         let applied = apply_json(&mut self.state, a, self.actor, self.env)?;
         self.events.extend(applied.events);
         self.result = applied.result;
+        // neuer Kampf oder Neuzugang: Anwendungen je Kampf gelten wieder, Auslöser feuern
+        if kind == "combat.end" {
+            let everyone: Vec<String> = self.state.chars.keys().cloned().collect();
+            everyone.iter().for_each(|cid| self.reset_fight(cid));
+            return Ok(());
+        }
+        let fresh: Vec<String> = match kind {
+            "combat.start" if !was_on => self.state.combat.list.values().map(|e| e.char.clone()).collect(),
+            "combat.add" if was_on => self.state.combat.list.values().filter(|e| !had.contains(&e.id)).map(|e| e.char.clone()).collect(),
+            _ => Vec::new(),
+        };
+        for cid in &fresh {
+            self.reset_fight(cid);
+        }
+        for cid in &fresh {
+            self.trigger(cid, "kampfbeginn", None)?;
+        }
         match kind {
             "combat.add" => {
                 let new: Vec<String> = self.state.combat.list.values().filter(|e| !had.contains(&e.id) && self.state.chars.get(&e.char).is_some_and(|c| c.kind != "pc")).map(|e| e.id.clone()).collect();
@@ -1531,7 +1675,7 @@ impl Run<'_, '_, '_> {
 /// Wirkungen, die automatisch verbucht werden; der Rest ist Sache des Tisches.
 const MECHANIC: [&str; 12] = ["verhexen", "schaden", "heilung", "schutz", "staerkung", "schwaechung", "fesseln", "nachbrennen", "licht", "bewegen", "teleport", "verbergen"];
 
-fn d20_group(value: u8) -> Vec<dice::Group> {
+pub(crate) fn d20_group(value: u8) -> Vec<dice::Group> {
     // Gruppe über einen erzwungenen Wurf erzeugen, damit die Würfelanzeige dieselbe Zahl zeigt
     dice::roll("1d20", &mut |_| 0.0, &mut || (f64::from(value) - 0.5) / 20.0).map(|r| r.groups).unwrap_or_default()
 }

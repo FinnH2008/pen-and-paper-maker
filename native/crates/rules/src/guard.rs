@@ -8,8 +8,8 @@
 //!   von der Spielleitung oder über einen genehmigten Antrag.
 use crate::bogen::{core_parts, extra_cost, health, Bogen, GENERATED};
 use crate::catalog::{class_template, Catalog};
-use crate::character::{Draft, PlayState, START_SILVER};
-use crate::consume::{rest, use_item};
+use crate::character::{Draft, PlayState, Sheet, START_SILVER};
+use crate::consume::{helpless, rest, use_item, HELPLESS};
 use crate::creation::{slots, validate, Slot};
 use crate::{Proposal, Status};
 use pnp_core::state::{Char, Item};
@@ -85,6 +85,18 @@ pub fn apply(state: &mut Campaign, action: &Value, actor: &Actor, env: &mut Env)
     }
     if kind == "item.use" {
         return use_item(state, action, actor, env);
+    }
+    if kind.starts_with("deal.") || kind == "item.give" {
+        return crate::trade::apply(state, action, actor, env);
+    }
+    if kind == "pool.loot" {
+        return crate::pool::loot(state, action, actor, env);
+    }
+    if let Actor::Player(_) = actor {
+        let cid = action.get("char").and_then(Value::as_str).unwrap_or("");
+        if kind == "item.drop" && can_control(state, actor, cid) && helpless(state, cid) {
+            return fail(HELPLESS);
+        }
     }
     let Actor::Player(pid) = actor else { return apply_json(state, action, actor, env) };
     if free_sheets(state) {
@@ -306,7 +318,11 @@ fn check_requests(old: &[Proposal], new: &[Proposal], pid: &str, cid: &str) -> R
     }
     let ok = new.iter().all(|r| match old.iter().find(|o| o.id == r.id) {
         Some(o) => o == r,
-        None => r.status == Status::Offen && r.from == pid && r.character == cid && r.original.is_none() && r.gm_comment.is_empty(),
+        None => {
+            // vorgeschlagene Talente nur aus gültigen Bausteinen
+            let sound = !matches!(&r.content, crate::approval::Content::Feat(f) if crate::talent::check(&f.wirkungen, crate::fight::base_catalog()).is_some());
+            sound && r.status == Status::Offen && r.from == pid && r.character == cid && r.original.is_none() && r.gm_comment.is_empty()
+        }
     });
     if ok { Ok(()) } else { fail("Über Anträge entscheidet die Spielleitung.") }
 }
@@ -444,13 +460,31 @@ fn check_change(old: &Campaign, next: &mut Campaign, cid: &str, pid: &str) -> R 
     } else {
         before.clone()
     };
-    let sheet = bogen.effective(Some(b), &grants, &cat);
+    let sheet = bogen.effective_in(old, Some(b), &grants, &cat);
     let hp = if sheet_changed { bogen.play.hp } else { health(next, cid, &sheet) };
-    let (values, items) = core_parts(next, cid, &sheet, &cat, hp.min(sheet.stats.hp_max));
-    let Some(ch) = next.chars.get_mut(cid) else { return Ok(()) };
     if sheet_changed {
-        ch.sheet = bogen.text();
+        if let Some(ch) = next.chars.get_mut(cid) {
+            ch.sheet = bogen.text();
+        }
     }
+    write(next, cid, &sheet, &cat, hp);
+    Ok(())
+}
+
+/// Werte und selbst erzeugte Angriffe neu eintragen, nachdem sich die Sachen geändert haben.
+pub(crate) fn refresh(state: &mut Campaign, cid: &str) {
+    let Some(ch) = state.chars.get(cid) else { return };
+    let Some(bogen) = Bogen::parse(&ch.sheet) else { return };
+    let grants: Vec<Proposal> = serde_json::from_str(&ch.grants).unwrap_or_default();
+    let cat = bogen.catalog();
+    let sheet = bogen.effective_in(state, Some(ch), &grants, &cat);
+    let hp = health(state, cid, &sheet);
+    write(state, cid, &sheet, &cat, hp);
+}
+
+fn write(state: &mut Campaign, cid: &str, sheet: &Sheet, cat: &Catalog, hp: i32) {
+    let (values, items) = core_parts(state, cid, sheet, cat, hp.min(sheet.stats.hp_max));
+    let Some(ch) = state.chars.get_mut(cid) else { return };
     ch.values.extend(values);
     // selbst erzeugte Angriffe und Zauber ersetzen
     let equal = |a: &Item, b: &Item| a.name == b.name && a.roll == b.roll && a.text == b.text;
@@ -462,5 +496,4 @@ fn check_change(old: &Campaign, next: &mut Campaign, cid: &str, pid: &str) -> R 
             ch.items.insert(id.clone(), Item { id, ..w });
         }
     }
-    Ok(())
 }

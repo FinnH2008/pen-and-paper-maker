@@ -7,11 +7,11 @@ use pnp_rules::fight::{self, Fighter};
 use pnp_rules::{Catalog, Proposal};
 use serde_json::Value;
 
-fn sheet_of(_state: &Campaign, ch: &Char) -> Option<(Sheet, Catalog)> {
+pub(crate) fn sheet_of(state: &Campaign, ch: &Char) -> Option<(Sheet, Catalog)> {
     let bogen = Bogen::parse(&ch.sheet)?;
     let grants: Vec<Proposal> = serde_json::from_str(&ch.grants).unwrap_or_default();
     let cat = bogen.catalog();
-    Some((bogen.effective(Some(ch), &grants, &cat), cat))
+    Some((bogen.effective_in(state, Some(ch), &grants, &cat), cat))
 }
 
 /// Ein Zustand des Kampfsystems (für Name, Farbe und Symbol).

@@ -93,21 +93,20 @@ impl Kiste {
                 }
                 if gm {
                     widgets::section(ui, "Hineinlegen");
-                    if !s.state.library.is_empty() {
-                        let name = s.state.library.get(pick.as_str()).map_or("Aus dem Vorrat …", |i| i.name.as_str()).to_string();
-                        ui.horizontal(|ui| {
-                            widgets::combo(ui, "vorrat", 260.0, &name, |ui| {
-                                for (id, i) in &s.state.library {
-                                    ui.selectable_value(pick, id.clone(), &i.name);
-                                }
-                            });
-                            if let Some(it) = s.state.library.get(pick.as_str()) {
-                                if btn("Hinein").small().primary().show(ui, &mut shell.art).clicked() {
-                                    out.push(json!({ "type": "set", "path": path(&["items", &uid("i", 10)]), "value": item::value(it) }));
-                                }
+                    let pool = pnp_rules::pool::all(&s.state);
+                    let chosen = pool.iter().find(|i| i.id == *pick);
+                    ui.horizontal(|ui| {
+                        widgets::combo(ui, "vorrat", 260.0, chosen.map_or("Aus dem Pool …", |i| i.name.as_str()), |ui| {
+                            for i in &pool {
+                                ui.selectable_value(pick, i.id.clone(), &i.name);
                             }
                         });
-                    }
+                        if let Some(it) = chosen {
+                            if btn("Hinein").small().primary().show(ui, &mut shell.art).clicked() {
+                                out.push(json!({ "type": "set", "path": path(&["items", &uid("i", 10)]), "value": item::value(it) }));
+                            }
+                        }
+                    });
                     ui.horizontal(|ui| {
                         widgets::field(ui, widgets::input(quick, "Schnell: z. B. 20 Silberlinge").desired_width(260.0).char_limit(120));
                         if btn("Neu").small().enabled(!quick.trim().is_empty()).show(ui, &mut shell.art).clicked() {

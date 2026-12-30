@@ -284,3 +284,35 @@ fn works_without_any_sound_device() {
     a.voice_leave();
     while a.take_error().is_some() {}
 }
+
+#[test]
+fn erzaehler_folgt_der_stimmlautstaerke_und_endet_von_selbst() {
+    let audio = Audio::headless();
+    // 0,5 s lauter Ton als WAV
+    let mut wav = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\xbb\0\0\0\x77\x01\0\x02\0\x10\0data".to_vec();
+    wav.extend(48_000u32.to_le_bytes());
+    wav.extend((0..24_000).flat_map(|i| (if (i / 100) % 2 == 0 { 9000i16 } else { -9000 }).to_le_bytes()));
+    let len = (wav.len() as u32 - 8).to_le_bytes();
+    wav[4..8].copy_from_slice(&len);
+    let clip = std::sync::Arc::new(pnp_audio::Clip::decode(wav).unwrap());
+    let loudest = |audio: &Audio| {
+        let mut out = vec![0.0f32; 4_800];
+        audio.render(&mut out);
+        out.iter().fold(0.0f32, |m, v| m.max(v.abs()))
+    };
+    audio.narrate(clip.clone());
+    assert!(loudest(&audio) > 0.05);
+    assert!(audio.narration().is_some_and(|(at, total)| at > 0.0 && total > 0.4));
+    (0..20).for_each(|_| {
+        loudest(&audio);
+    });
+    assert_eq!(audio.narration(), None);
+    audio.set_volume(pnp_audio::Bus::Voice, 0.0);
+    (0..10).for_each(|_| {
+        loudest(&audio);
+    });
+    audio.narrate(clip);
+    assert!(loudest(&audio) < 0.001);
+    audio.stop_narration();
+    assert_eq!(audio.narration(), None);
+}

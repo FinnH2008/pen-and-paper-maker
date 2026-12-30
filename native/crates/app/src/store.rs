@@ -29,6 +29,7 @@ pub struct Prefs {
     pub gfx: crate::settings::Gfx,
     pub sound: crate::settings::Sound,
     pub layout: crate::settings::Layout,
+    pub guide: crate::settings::Guide,
     pub hosts: BTreeMap<String, HostPrefs>,
 }
 

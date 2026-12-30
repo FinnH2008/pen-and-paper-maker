@@ -200,6 +200,22 @@ impl Audio {
         lock(&self.shared.mixer).speech_playing()
     }
 
+    // ---------- Erzähler ----------
+
+    /// Fertige Sprachaufnahme erzählen (Lautstärke „Stimmen“); eine laufende wird abgelöst.
+    pub fn narrate(&self, clip: Arc<Clip>) {
+        lock(&self.shared.mixer).narrate(Some(clip));
+    }
+
+    pub fn stop_narration(&self) {
+        lock(&self.shared.mixer).narrate(None);
+    }
+
+    /// (gespielte, gesamte Sekunden), solange erzählt wird.
+    pub fn narration(&self) -> Option<(f64, f64)> {
+        lock(&self.shared.mixer).narration()
+    }
+
     // ---------- Sprach-Chat ----------
 
     /// Öffnet das Mikrofon und beginnt zu senden.

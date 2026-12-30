@@ -95,7 +95,7 @@ fn job(state: &Campaign, talk: &Talk) -> Option<ReplyJob> {
         desc: ch.desc.clone(),
         persona: ai.persona.clone(),
         story: ai.story.clone(),
-        knows: ai.knows.clone(),
+        knows: pnp_rules::shop::knows(state, &talk.npc, &ai.knows),
         goal: ai.goal.clone(),
         memory: ai.memory.clone(),
         scene,

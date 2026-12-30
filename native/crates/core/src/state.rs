@@ -92,6 +92,8 @@ record_with!(Campaign {
     board: Coll<BoardKey> = Coll::new(),
     /// Vorratskammer der Spielleitung: selbst angelegte Gegenstände (nie in Spielersichten).
     #[serde(skip_serializing_if = "IndexMap::is_empty")] library: Coll<Item> = Coll::new(),
+    /// offene Angebote zwischen Figuren (Weitergeben und Tauschen).
+    #[serde(skip_serializing_if = "IndexMap::is_empty")] deals: Coll<Deal> = Coll::new(),
     /// Vorschläge der Spieler; jeder sieht nur seine eigenen.
     #[serde(skip_serializing_if = "IndexMap::is_empty")] proposals: Coll<Proposal> = Coll::new(),
     /// Atlas der Spielleitung: Lage der Karten, Ausgänge, Regionen.
@@ -226,6 +228,49 @@ record!(ItemProps {
     #[serde(skip_serializing_if = "zero_u")] stack: u32,
     /// als Tasche: zusätzliche Plätze
     #[serde(skip_serializing_if = "zero_u")] bag: u32,
+    /// wer den Gegenstand benutzen oder anlegen darf; ohne Angabe jeder
+    #[serde(skip_serializing_if = "Option::is_none")] need: Option<Need>,
+    /// Verbrauchsgegenstand: der Wurf heilt
+    #[serde(skip_serializing_if = "no")] heal: bool,
+    /// Verbrauchsgegenstand: diese Zustände hebt er auf
+    #[serde(skip_serializing_if = "Vec::is_empty")] cures: Vec<String>,
+    /// verbraucht sich beim Benutzen (wie ein Trank)
+    #[serde(skip_serializing_if = "no")] once: bool,
+});
+
+record!(Need {
+    /// Klassen-ids (leer = alle)
+    #[serde(skip_serializing_if = "Vec::is_empty")] classes: Vec<String>,
+    /// Völker-ids (leer = alle)
+    #[serde(skip_serializing_if = "Vec::is_empty")] ancestries: Vec<String>,
+    /// Mindeststufe (0 = keine)
+    #[serde(skip_serializing_if = "zero_u")] level: u32,
+    /// Attribut ("kra", "ges", …), leer = keins
+    #[serde(skip_serializing_if = "String::is_empty")] attr: String,
+    /// Mindestwert des Attributs
+    min: i32,
+});
+
+record!(Deal {
+    id: String,
+    /// Spieler-id, die den Handel begonnen hat
+    from: String,
+    /// zählt bei jeder Änderung; die Annahme muss denselben Stand nennen
+    rev: u32,
+    /// Figur, die gerade zustimmen muss
+    turn: String,
+    a: DealSide,
+    b: DealSide,
+    /// Kampfzug, in dem die Aktion bezahlt wurde
+    #[serde(skip_serializing_if = "String::is_empty")] paid: String,
+    n: f64,
+});
+
+record!(DealSide {
+    char: String,
+    /// Abbild der angebotenen Gegenstände (`qty` = angebotene Menge)
+    items: Vec<Item>,
+    silver: u32,
 });
 
 record!(ItemEffect {

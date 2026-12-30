@@ -35,6 +35,19 @@ gefilterte Sicht), `view` ist die angeschaute Szene, Aktionen als `json!({"type"
 gemeinsames Logbuch), `ui/tafeln.rs` (Zufallstabellen, nur Spielleitung), `ui/regeln.rs` (Nachschlagewerk zu
 `pnp-rules`; Gegner nur für die Spielleitung).
 
+## Einführung, Hinweise, Schnellstart
+
+`ui/fuehrung.rs` erzählt beim ersten Start, was Pen & Paper ist, und führt am Tisch durch die Oberfläche (eigene Tour
+für Spielleitung und Spieler); wiederholbar über das Buch auf der Startseite und Einstellungen → Hilfe. Bereiche melden
+sich beim Zeichnen mit `fuehrung::mark(ctx, name, rect)`; `ui/table_fuehrung.rs` schlägt den passenden Reiter auf und
+sammelt die Anlässe für `ui/tipps.rs` (jeder Hinweis einmal). `sheet/quick.rs` ist der Schnellstart der Schriftrolle.
+
+Texte: `assets/stimme/sprechertexte.txt`, je Abschnitt eine Aufnahme `assets/stimme/<id>.ogg`. **KI-Stimme**: Supertonic 3
+(Supertone, OpenRAIL-M), Stimme `m2`, 24 Rechenschritte, je Satz erzeugt, Tonhöhe 0,89 und Tempo 0,89, dann Wärme,
+sanfte Verdichtung, leichter Hall, −18 LUFS, Vorbis 32 kHz mono. Aussprache per Rückerkennung (Parakeet) geprüft.
+Ändert sich ein Text, muss die Aufnahme neu erzeugt werden. Neben der exe ersetzen `stimme/<id>.{wav,mp3,ogg,flac,m4a}`
+die eingebauten Aufnahmen (und `stimme/sprechertexte.txt` die Untertitel).
+
 ## Sprach-Chat (`src/voice.rs`, `ui/stimmen.rs`)
 
 `Session::link_voice` verbindet Mikrofon → Netz und Netz → Lautsprecher an der Oberfläche vorbei; `Voice::tick` stellt

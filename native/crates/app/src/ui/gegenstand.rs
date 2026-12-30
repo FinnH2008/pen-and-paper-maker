@@ -7,7 +7,7 @@ use crate::theme::{self, body, bold};
 use egui::{Color32, Ui};
 use pnp_core::state::{Item, ItemEffect, ItemProps};
 use pnp_rules::approval::{assess, weaken, Assessment, Content, Verdict};
-use pnp_rules::model::{CustomItem, Effect, Rarity};
+use pnp_rules::model::{Attr, CustomItem, Effect, Rarity};
 use pnp_rules::Catalog;
 use serde_json::Value;
 use std::sync::OnceLock;
@@ -36,6 +36,60 @@ pub const ICONS: [&str; 20] = [
 fn catalog() -> &'static Catalog {
     static C: OnceLock<Catalog> = OnceLock::new();
     C.get_or_init(Catalog::builtin)
+}
+
+const CURES: [(&str, &str); 4] = [("vergiftet", "Gift"), ("blutend", "Blutung"), ("benommen", "Benommenheit"), ("betaeubt", "Betäubung")];
+
+fn toggle(list: &mut Vec<String>, id: &str) {
+    match list.iter().position(|x| x == id) {
+        Some(n) => {
+            list.remove(n);
+        }
+        None => list.push(id.to_string()),
+    }
+}
+
+/// „Wer darf es benutzen?“: Klassen, Völker, Mindeststufe und Mindestattribut.
+fn need_ui(ui: &mut Ui, shell: &mut Shell, p: &mut ItemProps) {
+    let mut n = p.need.clone().unwrap_or_default();
+    let title = if p.need.is_some() { "Wer darf es benutzen? (eingeschränkt)" } else { "Wer darf es benutzen? (alle)" };
+    egui::CollapsingHeader::new(title).id_salt("bedingung").show(ui, |ui| {
+        widgets::label(ui, "Nur diese Klassen (nichts gewählt = alle)");
+        ui.horizontal_wrapped(|ui| {
+            for (id, c) in &catalog().classes {
+                if btn(&c.name).small().on(n.classes.contains(id)).show(ui, &mut shell.art).clicked() {
+                    toggle(&mut n.classes, id);
+                }
+            }
+        });
+        widgets::label(ui, "Nur diese Völker (nichts gewählt = alle)");
+        ui.horizontal_wrapped(|ui| {
+            for (id, a) in &catalog().ancestries {
+                if btn(&a.name).small().on(n.ancestries.contains(id)).show(ui, &mut shell.art).clicked() {
+                    toggle(&mut n.ancestries, id);
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            widgets::label(ui, "ab Stufe");
+            ui.add(egui::DragValue::new(&mut n.level).range(0..=20));
+            widgets::label(ui, "Attribut");
+            let name = Attr::ALL.iter().find(|a| a.key() == n.attr).map_or("keins", |a| a.name());
+            widgets::combo(ui, "bedingung-attribut", 130.0, name, |ui| {
+                ui.selectable_value(&mut n.attr, String::new(), "keins");
+                for a in Attr::ALL {
+                    ui.selectable_value(&mut n.attr, a.key().to_string(), a.name());
+                }
+            });
+            if !n.attr.is_empty() {
+                widgets::label(ui, "mindestens");
+                ui.add(egui::DragValue::new(&mut n.min).range(-5..=10));
+            }
+        });
+    });
+    let empty = n.classes.is_empty() && n.ancestries.is_empty() && n.level <= 1 && n.attr.is_empty();
+    // eine halb eingestellte Stufe nicht gleich wieder verwerfen
+    p.need = (!empty || n.level > 0 || n.min != 0).then_some(n);
 }
 
 fn name_of<'a>(list: &[(&'a str, &'a str)], id: &str) -> &'a str {
@@ -82,6 +136,7 @@ pub fn summary(i: &Item) -> String {
     if !i.roll.is_empty() {
         parts.push(format!("Wurf {}", i.roll));
     }
+    parts.extend(pnp_rules::usable::describe(i, catalog()));
     parts.join(" · ")
 }
 
@@ -267,6 +322,21 @@ impl Form {
         if p.effects.len() < 8 && btn("Wirkung hinzufügen").small().show(ui, &mut shell.art).clicked() {
             p.effects.push(ItemEffect { z: "angriff".into(), w: 1 });
         }
+        widgets::label(ui, "Verbrauch");
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut p.once, "verbraucht sich beim Benutzen");
+            ui.checkbox(&mut p.heal, "der Wurf heilt");
+        });
+        ui.horizontal_wrapped(|ui| {
+            widgets::label(ui, "hebt auf:");
+            for (id, name) in CURES {
+                let on = p.cures.iter().any(|c| c == id);
+                if btn(name).small().on(on).show(ui, &mut shell.art).clicked() {
+                    toggle(&mut p.cures, id);
+                }
+            }
+        });
+        need_ui(ui, shell, p);
         widgets::label(ui, "Beschreibung");
         widgets::field(ui, egui::TextEdit::multiline(&mut i.text).desired_rows(3).desired_width(f32::INFINITY).char_limit(2000));
         widgets::label(ui, "Bild");
@@ -282,6 +352,9 @@ mod tests {
     fn symbole_gibt_es_und_abschwaechen_hilft() {
         for name in ICONS {
             assert!(crate::icons::render(&format!("gi:{name}"), "#fff", 16).is_some(), "{name}");
+        }
+        for e in pnp_rules::pool::entries() {
+            assert!(crate::icons::render(&format!("gi:{}", e.icon), "#fff", 16).is_some(), "{}: {}", e.name, e.icon);
         }
         let mut f = Form::empty();
         assert!(!f.valid());

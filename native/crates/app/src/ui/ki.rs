@@ -383,6 +383,10 @@ fn preview_scene(ui: &mut Ui, shell: &mut Shell, s: &Session, d: &mut SceneDraft
         format!("{}{}: {}", c.name, if c.locked { " (verschlossen)" } else { "" }, items.join(", "))
     });
     prune(ui, shell, "Figuren", &mut d.npcs, |n| format!("{} – {}", n.name, n.desc));
+    prune(ui, shell, "Händler", &mut d.merchants, |m| format!("{} – {}", pnp_rules::shop::kind(&m.0).name, m.1.name));
+    if d.market && d.merchants.is_empty() {
+        widgets::toggle(ui, &mut d.market, "Ein Händler zieht ein");
+    }
     prune(ui, shell, "Monster", &mut d.monsters, |m| format!("{} × {}", m.count, m.name));
     ui.horizontal(|ui| {
         if btn("Szene bauen").icon("check-mark").primary().tip("Legt die Szene an; die Gruppe sieht sie erst mit „Für alle zeigen“").show(ui, &mut shell.art).clicked() {

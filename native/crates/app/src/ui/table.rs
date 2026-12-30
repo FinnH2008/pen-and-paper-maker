@@ -1,6 +1,7 @@
 //! Der Spieltisch: Kopfzeile, Karte mit Werkzeugen und Seitenleiste.
 use super::chat::{self, Chat};
 use super::dialoge::Dialoge;
+use super::handel::{Handel, Trade};
 use super::erzaehlt::Erzaehlt;
 use super::gespraech::Gespraech;
 use super::schatz::Schatz;
@@ -13,6 +14,7 @@ use super::karten::{Karten, Wish};
 use super::klang::{self, Soundboard};
 use super::ki::Ki;
 use super::notizen::Notizen;
+use super::proben::Proben;
 use super::spielersicht::Spielersicht;
 use super::stimmen::Stimmen;
 use super::story::Story;
@@ -37,6 +39,9 @@ use pnp_net::Status;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::Duration;
+
+#[path = "table_fuehrung.rs"]
+mod fuehrung_tisch;
 
 struct Swatches {
     worker: Worker,
@@ -74,11 +79,14 @@ pub struct Table {
     treasure: Schatz,
     sketch: Zeichnen,
     dialogs: Dialoge,
+    trade: Handel,
+    shop: super::laden::Laden,
     /// Gespräch mit einer Figur; Story-Karte und Handzettel für Mitspieler
     talk: Gespraech,
     tale: Erzaehlt,
     figures: Figuren,
     fight: Kampf,
+    checks: Proben,
     story: Story,
     handouts: Handouts,
     journal: Logbuch,
@@ -97,6 +105,8 @@ pub struct Table {
     closed: bool,
     unread: usize,
     leave: bool,
+    /// Ansicht und Reiter vor der Führung
+    before_tour: Option<(Stage, Panel, Panel)>,
     /// Kartenfläche des letzten Bildes
     area: Rect,
     ticket_saved: bool,
@@ -151,10 +161,13 @@ impl Table {
             treasure: Schatz::default(),
             sketch: Zeichnen::default(),
             dialogs: Dialoge::default(),
+            trade: Handel::default(),
+            shop: Default::default(),
             talk: Gespraech::default(),
             tale: Erzaehlt::default(),
             figures: Figuren::default(),
             fight: Kampf::default(),
+            checks: Proben::default(),
             story: Story::default(),
             handouts: Handouts::default(),
             journal: Logbuch::default(),
@@ -171,6 +184,7 @@ impl Table {
             closed: false,
             unread: 0,
             leave: false,
+            before_tour: None,
             area: Rect::ZERO,
             ticket_saved: false,
         }
@@ -367,7 +381,7 @@ impl Table {
             }
         }
         let leave = self.confirm_leave(&ctx, shell);
-        if !leave && !self.closed && self.generator.is_none() && !shell.settings_open && self.stage != Stage::World && !self.world.wege.busy() {
+        if !leave && !self.closed && self.generator.is_none() && !shell.settings_open && !shell.guided && self.stage != Stage::World && !self.world.wege.busy() {
             self.keys(&ctx, &mut out);
         }
         self.dispatch(&ctx, shell, out);
@@ -462,6 +476,7 @@ impl Table {
                     ui.allocate_ui(vec2(250.0, 34.0), |ui| {
                         ui.set_width(250.0);
                         widgets::segmented(ui, &mut self.stage, &Stage::NAMES);
+                        super::fuehrung::mark(ui.ctx(), "ansichten", ui.min_rect());
                     });
                 }
                 let room = (full - fixed).min(300.0);
@@ -474,6 +489,7 @@ impl Table {
                 let state = &self.session.state;
                 if gm {
                     let current = state.scenes.get(&self.view).map_or(String::new(), |s| s.name.clone());
+                    let from = ui.cursor().left();
                     let mut pick = self.view.clone();
                     widgets::combo(ui, "szene", if compact { 150.0 } else { 190.0 }, &current, |ui| {
                         for (id, sc) in &state.scenes {
@@ -493,6 +509,7 @@ impl Table {
                         out.push(json!({ "type": "scene.activate", "id": self.view }));
                         self.follow = true;
                     }
+                    super::fuehrung::mark(ui.ctx(), "szene", Rect::from_x_y_ranges(from..=ui.cursor().left() - 6.0, r.shrink(10.0).y_range()));
                 } else if let Some(sc) = state.scenes.get(&self.view) {
                     let on = self.stage == Stage::World;
                     if state.world.show && btn("Welt").icon("globe").small().on(on).tip("Welt zeigen (besuchte Orte)").show(ui, &mut shell.art).clicked() {
@@ -500,7 +517,7 @@ impl Table {
                     }
                     ui.add(egui::Label::new(egui::RichText::new(&sc.name).font(body(16.0)).color(theme::INK_2)).truncate());
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let tools = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if btn("").icon("cog").ghost().small().tip("Einstellungen").show(ui, &mut shell.art).clicked() {
                         shell.settings_open = true;
                     }
@@ -563,6 +580,7 @@ impl Table {
                         resp.on_hover_text(text);
                     }
                 });
+                super::fuehrung::mark(ui.ctx(), "kopf", tools.response.rect.intersect(r));
             });
         });
     }
@@ -574,10 +592,12 @@ impl Table {
         egui::Panel::right("seite").resizable(false).show_separator_line(false).exact_size(width).frame(egui::Frame::new()).show(ui, |ui| {
             let r = ui.max_rect();
             let inner = widgets::rail(ui, r);
+            super::fuehrung::mark(ui.ctx(), "leiste", r);
             // Neben dem Giebel: links die Einladung, rechts der Ausgang
             let spot = |x: f32| Rect::from_center_size(egui::pos2(x, r.top() + widgets::RAIL_TOP * 0.5), vec2(38.0, 38.0));
             if let Side::Host(h) = &self.session.side {
                 let ticket = h.ticket.clone();
+                super::fuehrung::mark(ui.ctx(), "einladung", spot(r.left() + 60.0));
                 let mut c = ui.new_child(egui::UiBuilder::new().max_rect(spot(r.left() + 60.0)));
                 if btn("").icon("share").primary().enabled(!ticket.is_empty()).tip("Einladung kopieren").show(&mut c, &mut shell.art).clicked() {
                     ui.ctx().copy_text(ticket);
@@ -607,9 +627,11 @@ impl Table {
                     _ => 0,
                 }))
                 .collect();
+            let top = ui.cursor().top();
             for row in items.chunks(fenster::TAB_ROW) {
                 widgets::tabs(ui, &mut shell.art, &mut current, row);
             }
+            super::fuehrung::mark(ui.ctx(), "reiter", Rect::from_x_y_ranges(inner.x_range(), top..=ui.cursor().top()));
             if prepare {
                 self.prep = current;
             } else {
@@ -685,7 +707,7 @@ impl Table {
                 }
                 None => {}
             },
-            Panel::Items => self.treasure.ui(ui, shell, &self.session, &self.view, out),
+            Panel::Items => self.treasure.ui(ui, shell, &self.session, &self.view, &mut self.trade, out),
             Panel::Draw => {
                 self.sketch.ui(ui, shell, &self.session, &self.view, self.map.view_center(), out);
                 if std::mem::take(&mut self.sketch.on_map) {
@@ -823,7 +845,7 @@ impl Table {
 
     /// Zifferntasten 1–9 der Spielleitung.
     fn hotkeys(&mut self, ctx: &egui::Context, out: &mut Vec<Value>) {
-        if !self.session.is_gm() || ctx.egui_wants_keyboard_input() || self.dialogs.busy() || self.sheet.is_open() {
+        if !self.session.is_gm() || ctx.egui_wants_keyboard_input() || self.dialogs.busy() || self.trade.busy() || self.shop.busy() || self.sheet.is_open() {
             return;
         }
         const DIGITS: [Key; 9] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
@@ -849,19 +871,35 @@ impl Table {
             self.map.talking.clone_from(&shell.voice.talking);
             let resp = self.map.show(ui, &mut shell.art, &view, out);
             self.area = resp.rect;
+            super::fuehrung::mark(ui.ctx(), "karte", resp.rect);
         });
         for request in std::mem::take(&mut self.map.requests) {
             match request {
                 crate::map::Request::Talk { char } => self.talk.open(&char),
+                crate::map::Request::Shop { shop } => self.shop.open(&shop),
                 crate::map::Request::Way { scene, id, x, y } => self.world.wege.edit(&self.session.state, &scene, &id, x, y),
                 crate::map::Request::Look(id) => {
                     self.follow = id == self.session.state.scene;
                     self.view = id;
                 }
+                crate::map::Request::Check(ask) => self.checks.open(ask),
+                crate::map::Request::Lock(lock) => self.checks.edit_lock(lock),
+                crate::map::Request::Trade { from, to } => self.trade.open(Trade { from, to, item: String::new() }),
                 other => self.dialogs.open(other),
             }
         }
         self.dialogs.show(&ctx, shell, &self.session, out);
+        if let Some(t) = self.treasure.trade.take().or_else(|| self.sheet.trade(&ctx)) {
+            self.trade.open(t);
+        }
+        if !self.dialogs.busy() && !self.sheet.is_open() {
+            self.trade.show(&ctx, shell, &self.session, out);
+        }
+        if !self.dialogs.busy() && !self.sheet.is_open() && !self.trade.busy() {
+            if let Some(cid) = self.shop.show(&ctx, shell, &self.session, out) {
+                self.talk.open(&cid);
+            }
+        }
         let gm_now = self.session.is_gm();
         // im Atlas zeichnet er seine Fenster selbst
         if gm_now && self.stage != Stage::World {
@@ -877,6 +915,9 @@ impl Table {
         self.players_and_banner(&ctx, shell, area, out);
         self.selection_card(&ctx, shell, area, out);
         wege::board_hint(&ctx, shell, area, &self.session, &self.view, &self.map.selection, out);
+        self.shop.hint(&ctx, shell, &self.session, area);
+        let rolling = self.roll.is_some();
+        self.checks.show(&ctx, shell, &self.session, area, rolling, out);
         let low = if self.roll_low { area.with_min_y(area.bottom() - (area.height() * 0.45).max(330.0)) } else { area };
         if self.roll.as_mut().is_some_and(|r| !r.show(&ctx, low)) {
             self.roll = None;
@@ -901,6 +942,7 @@ impl Table {
                     }
                 }
             });
+            super::fuehrung::mark(ui.ctx(), "werkzeuge", ui.min_rect());
         });
     }
 
@@ -1185,7 +1227,7 @@ impl Table {
     }
 
     fn keys(&mut self, ctx: &egui::Context, out: &mut Vec<Value>) {
-        if ctx.egui_wants_keyboard_input() || self.dialogs.busy() || self.sheet.is_open() {
+        if ctx.egui_wants_keyboard_input() || self.dialogs.busy() || self.trade.busy() || self.shop.busy() || self.sheet.is_open() {
             return;
         }
         let gm = self.session.is_gm();

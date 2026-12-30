@@ -57,6 +57,10 @@ pub struct SceneDraft {
     pub chests: Vec<ChestD>,
     pub npcs: Vec<NpcSeed>,
     pub monsters: Vec<MonsterD>,
+    /// hier wird gehandelt
+    pub market: bool,
+    /// (Art des Ladens, Figur)
+    pub merchants: Vec<(String, NpcSeed)>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -330,7 +334,19 @@ pub fn scene_actions(draft: &SceneDraft, state: &Campaign, seed: u32) -> (String
     let scene = json!({ "id": sid, "name": name, "w": map.w, "h": map.h, "rows": map.rows, "tint": tint, "weather": weather, "tokens": tokens });
     let mut actions = chars;
     actions.push(json!({ "type": "set", "path": ["scenes", sid], "value": scene }));
-    (sid, vec![json!({ "type": "batch", "actions": actions })])
+    let mut out = vec![json!({ "type": "batch", "actions": actions })];
+    // Händler stellt der Gastgeber samt Laden auf
+    let mut traders: Vec<(String, NpcSeed)> = draft.merchants.clone();
+    if traders.is_empty() && draft.market {
+        let art = pnp_rules::shop::merchants_for(&draft.kind, u64::from(seed)).first().copied().unwrap_or("kraemer");
+        traders.push((art.into(), NpcSeed::default()));
+    }
+    for (art, n) in traders {
+        let Some((x, y)) = spots.take(false) else { break };
+        out.push(json!({ "type": "shop.add", "scene": sid, "x": x, "y": y, "art": art,
+            "name": n.name, "desc": n.desc, "persona": n.persona, "knows": n.knows, "goal": n.goal, "voice": n.voice, "voiceFx": n.fx }));
+    }
+    (sid, out)
 }
 
 /// Aus dem Abenteuer werden Story-Karte, Handzettel und Figuren. `replace` wirft die alte Story weg.
@@ -431,6 +447,19 @@ mod tests {
         assert_eq!(cells.len(), cells.iter().collect::<HashSet<_>>().len());
         assert!(cells.iter().all(|&(x, y)| pnp_core::data::is_walkable(sc.rows[y as usize].chars().nth(x as usize).unwrap())));
         assert!(sc.tokens.values().any(|t| c.chars.get(&t.char).is_some_and(|x| x.kind == "pc")));
+    }
+
+    #[test]
+    fn haendler_ziehen_ins_dorf() {
+        let mut c = pnp_core::data::demo_campaign();
+        let draft = SceneDraft { kind: "village".into(), w: 30, h: 24, market: true, merchants: vec![("schmied".into(), npc("Bodo"))], ..SceneDraft::default() };
+        let (sid, actions) = scene_actions(&draft, &c, 7);
+        for a in &actions {
+            pnp_rules::fight::apply(&mut c, a, &pnp_core::Actor::Gm, &mut pnp_core::Env::new(), &|_, _| None).unwrap_or_else(|e| panic!("{e}: {a}"));
+        }
+        let (id, shop) = pnp_core::shop::list(&c).into_iter().next().unwrap();
+        assert_eq!((shop.art.as_str(), c.chars[&id].name.as_str()), ("schmied", "Bodo"));
+        assert!(c.scenes[&sid].tokens.values().any(|t| t.char == id));
     }
 
     #[test]

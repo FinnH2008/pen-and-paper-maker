@@ -162,6 +162,21 @@ impl Layout {
     }
 }
 
+/// Was die Einführung schon erzählt hat und welche Hinweise schon gezeigt wurden.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Guide {
+    /// „Was ist Pen & Paper“ gehört
+    pub intro: bool,
+    /// Tour für Spieler bzw. Spielleitung gesehen
+    pub player: bool,
+    pub leader: bool,
+    /// Erzählerstimme aus, nur Untertitel
+    pub silent: bool,
+    pub tips_off: bool,
+    pub tips: std::collections::BTreeSet<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

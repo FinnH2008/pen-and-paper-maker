@@ -64,6 +64,22 @@ static BUILTIN: LazyLock<Catalog> = LazyLock::new(|| {
         spells: load(include_str!("../data/spells.json"), "spells"),
     });
     assert!(problems.is_empty(), "Regeldaten: {problems:?}");
+    let wirkungen = crate::talent::builtin();
+    let of = |id: &str| wirkungen.get(id).cloned().unwrap_or_default();
+    for f in c.feats.values_mut() {
+        f.wirkungen = of(&f.id);
+    }
+    for f in c.ancestries.values_mut().flat_map(|a| &mut a.feats) {
+        f.wirkungen = of(&f.id);
+    }
+    for k in c.classes.values_mut() {
+        for f in &mut k.feats {
+            f.wirkungen = of(&f.id);
+        }
+        for f in &mut k.features {
+            f.wirkungen = of(&crate::talent::feature_id(&k.id, &f.name));
+        }
+    }
     c
 });
 

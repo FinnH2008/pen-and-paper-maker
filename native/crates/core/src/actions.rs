@@ -267,7 +267,7 @@ pub enum Action {
     #[serde(rename = "item.drop")]
     ItemDrop { scene: String, char: String, item: String, #[serde(default)] qty: Option<f64> },
     #[serde(rename = "item.use")]
-    ItemUse { char: String, item: String },
+    ItemUse { char: String, item: String, #[serde(default, skip_serializing_if = "Option::is_none")] on: Option<String> },
     /// eigene Zeichnung (`up:`-Bild) als Gegenstand auf die Karte
     #[serde(rename = "sketch.place")]
     SketchPlace { scene: String, art: String, x: f64, y: f64, #[serde(default)] size: Option<f64>, #[serde(default)] name: String },
@@ -995,6 +995,7 @@ fn take_loot(s: &mut Campaign, c: &mut Ctx, scene: &str, id: &str, item: &str, c
 
 #[path = "things.rs"]
 mod things;
+pub use things::{put, refund_action, spend_action, take, together};
 use things::same_item;
 
 #[path = "travel.rs"]
@@ -1504,7 +1505,7 @@ fn run(s: &mut Campaign, a: &Action, c: &mut Ctx) -> R {
         A::PropDecide { id, verdict, item, comment } => things::decide(s, c, id, verdict, item.as_ref(), comment)?,
         A::ItemGive { from, to, item, qty } => things::give(s, c, from, to, item, *qty)?,
         A::ItemDrop { scene, char, item, qty } => things::drop_item(s, c, scene, char, item, *qty)?,
-        A::ItemUse { char, item } => things::use_item(s, c, char, item)?,
+        A::ItemUse { char, item, on } => things::use_item(s, c, char, item, on.as_deref())?,
         A::SketchPlace { scene, art, x, y, size, name } => things::sketch_place(s, c, scene, art, (*x, *y), *size, name)?,
         A::SketchDel { scene, id } => things::sketch_del(s, c, scene, id)?,
         A::DrawAdd { scene, draw } => {

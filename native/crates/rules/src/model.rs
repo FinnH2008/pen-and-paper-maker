@@ -69,6 +69,9 @@ pub struct Feat {
     pub actions: String,
     pub text: String,
     pub effects: Vec<Effect>,
+    /// was die App selbst anwendet (siehe `talent`)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub wirkungen: Vec<crate::talent::Wirkung>,
     pub repeatable: bool,
 }
 
@@ -133,6 +136,8 @@ pub struct Feature {
     pub level: u8,
     pub name: String,
     pub text: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub wirkungen: Vec<crate::talent::Wirkung>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

@@ -227,6 +227,10 @@ pub struct Stats {
     pub focus: u8,
     pub skills: IndexMap<String, Stat>,
     pub resistances: IndexMap<String, i32>,
+    /// woher die Boni kommen: Ziel -> (Name, Wert)
+    pub sources: IndexMap<String, Vec<(String, i32)>>,
+    /// Zuschlag auf eigene Heilung
+    pub heal_bonus: i32,
     pub strikes: Vec<Strike>,
     pub senses: String,
 }
@@ -258,6 +262,9 @@ pub struct PlayState {
     pub notes: String,
     /// von der Spielleitung genehmigte Zusatztalente
     pub granted_feats: Vec<Feat>,
+    /// verbrauchte Anwendungen und laufende Boni der Fähigkeiten
+    #[serde(skip_serializing_if = "crate::talent::TalentState::is_default")]
+    pub talente: crate::talent::TalentState,
 }
 
 /// Der fertige Charakterbogen.
@@ -286,16 +293,37 @@ pub fn derive(d: &Draft, cat: &Catalog, play: &PlayState) -> Stats {
     let mut from_items: IndexMap<String, i32> = IndexMap::new();
     let feats: Vec<&Feat> =
         d.feat_ids(cat, level).iter().filter_map(|id| cat.feats.get(id)).chain(&play.granted_feats).collect();
-    for e in d.heritage(cat).iter().flat_map(|h| &h.effects).chain(feats.iter().flat_map(|f| &f.effects)) {
-        *own.entry(e.target.clone()).or_insert(0) += e.value;
+    let mut sources: IndexMap<String, Vec<(String, i32)>> = IndexMap::new();
+    let mut note = |sources: &mut IndexMap<String, Vec<(String, i32)>>, name: &str, t: &str, v: i32| {
+        *own.entry(t.to_string()).or_insert(0) += v;
+        sources.entry(t.to_string()).or_default().push((name.to_string(), v));
+    };
+    if let Some(h) = d.heritage(cat) {
+        h.effects.iter().for_each(|e| note(&mut sources, &h.name, &e.target, e.value));
+    }
+    let features = class.features.iter().filter(|f| f.level <= level).map(|f| (&f.name, None, &f.wirkungen));
+    for (name, effects, wirkungen) in feats.iter().map(|f| (&f.name, Some(&f.effects), &f.wirkungen)).chain(features) {
+        effects.into_iter().flatten().for_each(|e| note(&mut sources, name, &e.target, e.value));
+        for w in wirkungen {
+            if let crate::talent::Wirkung::Bonus { z, w } = w {
+                note(&mut sources, name, z, *w);
+            }
+        }
     }
     let mut weapons: Vec<Weapon> = vec![cat.weapons.get("faust").cloned().unwrap_or_default()];
     let mut armor: Option<&Armor> = None;
     let mut shield: Option<&Armor> = None;
     for it in play.inventory.iter().filter(|i| i.equipped) {
         let mut effects: &[Effect] = &[];
+        // Katalogwaffen behalten ihre Merkmale, solange der Schaden nicht geändert ist
+        let custom = it.custom.as_ref().filter(|c| match cat.weapons.get(&it.id) {
+            Some(w) => c.kind == "waffe" && !c.damage.trim().is_empty() && c.damage != w.damage,
+            None => !cat.armors.contains_key(&it.id),
+        });
         if let Some(c) = &it.custom {
             effects = &c.effects;
+        }
+        if let Some(c) = custom {
             if c.kind == "waffe" {
                 weapons.push(Weapon {
                     name: c.name.clone(),
@@ -315,7 +343,9 @@ pub fn derive(d: &Draft, cat: &Catalog, play: &PlayState) -> Stats {
         } else if let Some(g) = cat.gear.get(&it.id) {
             effects = &g.effects;
         }
+        
         for e in effects {
+            sources.entry(e.target.clone()).or_default().push((it.name.clone(), e.value));
             let v = from_items.entry(e.target.clone()).or_insert(e.value);
             *v = (*v).max(e.value);
         }
@@ -359,6 +389,14 @@ pub fn derive(d: &Draft, cat: &Catalog, play: &PlayState) -> Stats {
         12..=18 => 3,
         _ => 4,
     };
+    let fist = own.get("faust").copied().unwrap_or(0);
+    if fist > 0 {
+        if let Some(w) = weapons.first_mut() {
+            w.damage = format!("1d{}", fist.clamp(4, 12));
+            w.traits.push("flink".into());
+        }
+    }
+    let (far, near) = (flat("reichweite_prozent").clamp(0, 300), flat("reichweite_nah").clamp(0, 3));
     let strikes = weapons
         .iter()
         .map(|w| {
@@ -378,7 +416,11 @@ pub fn derive(d: &Draft, cat: &Catalog, play: &PlayState) -> Stats {
                 attack: atk_attr + prof_bonus(rank, level) + attack.bonus,
                 damage,
                 damage_type: w.damage_type.clone(),
-                range: w.range,
+                range: match w.range {
+                    0 if near > 0 => 1 + near as u16,
+                    0 => 0,
+                    r => r.saturating_add((u32::from(r) * far as u32 / 100) as u16),
+                },
                 agile: has("flink"),
                 traits: w.traits.clone(),
             }
@@ -394,7 +436,7 @@ pub fn derive(d: &Draft, cat: &Catalog, play: &PlayState) -> Stats {
     Stats {
         hp_max: (anc.hp + (class.hp + attr(Attr::Zae)).max(1) * lv + flat("lp") + flat("lp_stufe") * lv).max(1),
         speed: (anc.speed + flat("tempo") - speed_penalty).max(1),
-        ac: 10 + attr(Attr::Ges).min(dex_cap) + ac_stat.total,
+        ac: 10 + attr(Attr::Ges).min(dex_cap) + ac_stat.total + if armor.is_none() { flat("rk_ohne_ruestung") } else { 0 },
         dex_cap,
         armor_ac,
         armor_rank: ac_stat,
@@ -412,6 +454,8 @@ pub fn derive(d: &Draft, cat: &Catalog, play: &PlayState) -> Stats {
         focus: casting.map_or(0, |c| c.focus),
         skills,
         resistances,
+        heal_bonus: flat("heilbonus"),
+        sources,
         strikes,
         attrs,
         senses: anc.senses,
@@ -493,6 +537,7 @@ impl Sheet {
         self.play.temp_hp = 0;
         self.play.slots_used = [0; 11];
         self.play.focus_used = 0;
+        self.play.talente = Default::default();
         self.play.conditions.retain(|k, _| matches!(k.as_str(), "gezeichnet" | "verzaubert"));
     }
 }

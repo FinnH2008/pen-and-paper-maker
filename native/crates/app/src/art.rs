@@ -51,6 +51,11 @@ pub const UI_ICONS: &[&str] = &[
     "return-arrow",
     "notebook",
     "knapsack",
+    "anvil",
+    "potion-ball",
+    "crystal-ball",
+    "old-wagon",
+    "beer-stein",
 ];
 
 fn initials(name: &str) -> String {

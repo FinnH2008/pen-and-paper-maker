@@ -74,6 +74,12 @@ impl Bogen {
             .collect()
     }
 
+    /// Wie [`Bogen::effective`], am Spieltisch: Sachen, die die Figur nicht benutzen darf, zählen nicht.
+    pub fn effective_in(&self, state: &Campaign, ch: Option<&Char>, grants: &[Proposal], cat: &Catalog) -> Sheet {
+        let worn = ch.map(|c| crate::usable::worn(state, c));
+        self.effective(worn.as_ref(), grants, cat)
+    }
+
     /// Der spielbare Bogen: Rezept + Inventar + genehmigte Extras, alle Werte berechnet.
     pub fn effective(&self, ch: Option<&Char>, grants: &[Proposal], cat: &Catalog) -> Sheet {
         let mut sheet = Sheet { build: self.build.clone(), play: self.play.clone(), ..Sheet::default() };

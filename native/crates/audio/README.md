@@ -25,6 +25,9 @@ audio.set_music(asset_id, clip, vol, looped, position_secs);  // music_id(), pau
 // NPC-Stimme (pnp-ai liefert f32 mono); nacheinander
 audio.play_speech(&samples, sample_rate, "ghost");     // stop_speech(), speech_playing()
 
+// Erzähler (Einführung): eine Aufnahme, Lautstärke „Stimmen“, dämpft Musik und Atmosphäre
+audio.narrate(clip); audio.stop_narration(); audio.narration(); // Some((gespielt, gesamt)) in Sekunden
+
 // Sprach-Chat
 audio.set_own_id(pid);                                 // Spielleitung z. B. "gm"
 audio.set_packet_sink(move |p| client.send_voice(&p)); // oder audio.poll_packets()

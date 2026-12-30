@@ -197,6 +197,47 @@ pub(crate) fn fix_props(v: &Value) -> ItemProps {
         slots: p.get("slots").as_f64().map(|n| n.clamp(0.0, 100.0) as u32),
         stack: p.n_in("stack", 0.0, 0.0, 1000.0) as u32,
         bag: p.n_in("bag", 0.0, 0.0, 20.0) as u32,
+        need: p.get("need").is_object().then(|| fix_need(p.get("need"))),
+        heal: p.b("heal", false),
+        cures: words(p.get("cures"), 6),
+        once: p.b("once", false),
+    }
+}
+
+fn words(v: &Value, max: usize) -> Vec<String> {
+    v.as_array().into_iter().flatten().filter_map(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 40).take(max).map(str::to_string).collect()
+}
+
+fn fix_need(v: &Value) -> Need {
+    let n = In::of(v);
+    Need {
+        classes: words(n.get("classes"), 40),
+        ancestries: words(n.get("ancestries"), 40),
+        level: n.n_in("level", 0.0, 0.0, 20.0) as u32,
+        attr: n.s("attr", 8),
+        min: n.n_in("min", 0.0, -10.0, 30.0) as i32,
+    }
+}
+
+fn fix_deal(id: &str, v: &Value) -> Deal {
+    let d = In::of(v);
+    let side = |v: &Value| {
+        let s = In::of(v);
+        DealSide {
+            char: s.s("char", 100),
+            items: s.get("items").as_array().into_iter().flatten().take(20).map(|i| fix_item(&i["id"].as_str().unwrap_or("").chars().take(100).collect::<String>(), i)).collect(),
+            silver: s.n_in("silver", 0.0, 0.0, 1e9) as u32,
+        }
+    };
+    Deal {
+        id: id.into(),
+        from: d.s("from", 100),
+        rev: d.n_in("rev", 0.0, 0.0, 1e9) as u32,
+        turn: d.s("turn", 100),
+        a: side(d.get("a")),
+        b: side(d.get("b")),
+        paid: d.s("paid", 100),
+        n: d.n("n", 0.0),
     }
 }
 
@@ -592,8 +633,9 @@ pub(crate) fn read_state(v: &Value) -> Campaign {
             BoardKey { id: id.into(), name: b.s("name", 80), icon: b.a("icon"), sfx: file_id(b.s("sfx", 101)), asset: file_id(b.s("asset", 101)), vol: b.n_in("vol", 1.0, 0.0, 1.0), n: b.n("n", 0.0) }
         }),
         library: coll(s.get("library"), fix_item).into_iter().take(MAX_LIBRARY).collect(),
+        deals: coll(s.get("deals"), fix_deal),
         proposals: coll(s.get("proposals"), fix_proposal),
-        extra: s.extra("v id name created updated view settings system players chars scenes scene story handouts notes tables combat audio log journal quests vc voiceFx board library proposals world"),
+        extra: s.extra("v id name created updated view settings system players chars scenes scene story handouts notes tables combat audio log journal quests vc voiceFx board library deals proposals world"),
     }
 }
 

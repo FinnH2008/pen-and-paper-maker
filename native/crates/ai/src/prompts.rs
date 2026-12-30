@@ -19,7 +19,7 @@ pub use memory::{remembering_messages, Line, NpcMemory, NpcProfile, Said, Thread
 pub use parse::{json_objects, parse_ensemble, parse_story, NpcDraft, StoryDraft};
 pub use scene::{
     parse_scene_beings, parse_scene_place, scene_being_messages, scene_place_messages, write_scene, ChestSpec, ItemSpec,
-    MonsterSpec, ObjectSpec, SceneSpec,
+    MerchantSpec, MonsterSpec, ObjectSpec, SceneSpec,
 };
 
 use crate::chat::{Message, Role};

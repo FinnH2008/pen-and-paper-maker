@@ -4,7 +4,9 @@ mod bild;
 mod chat;
 mod dialoge;
 mod gegenstand;
+pub mod handel;
 mod kiste;
+mod laden;
 mod npc;
 mod gespraech;
 mod erzaehlt;
@@ -12,6 +14,8 @@ mod schatz;
 mod zeichnen;
 mod einstellungen;
 mod fenster;
+mod fuehrung;
+mod tipps;
 pub mod figuren;
 pub mod gepaeck;
 mod generator;
@@ -24,6 +28,7 @@ mod regeln;
 mod tafeln;
 mod ki;
 mod notizen;
+pub mod proben;
 mod spielersicht;
 mod start;
 mod stimmen;
@@ -133,6 +138,10 @@ pub struct Shell {
     pub ki: crate::ki::Ki,
     /// Einstellungsmenü offen
     pub settings_open: bool,
+    /// die Einführung läuft (Tasten gehören dann ihr)
+    pub guided: bool,
+    /// Einführung noch einmal von vorn
+    pub replay_guide: bool,
     /// Sprechtaste in diesem Bild in irgendeinem Fenster gedrückt
     talk_held: bool,
     /// Sprach-Chat (je Bild nachgestellt in `App::sound`)
@@ -244,6 +253,9 @@ impl App {
     /// Einstellungsmenü; auf der Startseite gibt es dafür einen Knopf oben rechts.
     fn settings(&mut self, ctx: &Context) {
         if matches!(self.screen, Screen::Start(_)) {
+            if fuehrung::start_button(ctx, &mut self.shell) {
+                self.guide.start(true, None);
+            }
             egui::Area::new(egui::Id::unique("zahnrad")).anchor(egui::Align2::RIGHT_TOP, egui::vec2(-14.0, 14.0)).show(ctx, |ui| {
                 if design::btn("").icon("cog").tip("Einstellungen").show(ui, &mut self.shell.art).clicked() {
                     self.shell.settings_open = true;
@@ -255,9 +267,47 @@ impl App {
             Screen::Table(t) => Some(t.session()),
             Screen::Start(_) => None,
         };
+        if self.shell.guided {
+            self.shell.settings_open = false;
+        }
         self.menu.show(ctx, &mut self.shell, session, &mut out);
         if let Screen::Table(t) = &mut self.screen {
             t.dispatch(ctx, &mut self.shell, out);
+        }
+    }
+
+    /// Einführung (beim ersten Mal von selbst, sonst auf Wunsch) und danach die Hinweise im Spiel.
+    fn guidance(&mut self, ctx: &Context) {
+        use fuehrung::Who;
+        let (role, busy) = match &self.screen {
+            Screen::Table(t) if t.ready() => (Some(if t.session().is_gm() { Who::Leader } else { Who::Player }), t.sheet_open()),
+            Screen::Table(_) => (None, true),
+            Screen::Start(_) => (None, false),
+        };
+        if self.guide.role().is_some() && role.is_none() {
+            self.guide.cancel(&mut self.shell);
+        }
+        let seen = &self.shell.prefs.guide;
+        if std::mem::take(&mut self.shell.replay_guide) {
+            self.shell.settings_open = false;
+            self.guide.start(true, role);
+        } else if !self.guide.running() && !busy && self.next.is_none() && !self.shell.settings_open {
+            match role {
+                None if !seen.intro => self.guide.start(true, None),
+                Some(Who::Player) if !seen.player => self.guide.start(!seen.intro, role),
+                Some(Who::Leader) if !seen.leader => self.guide.start(!seen.intro, role),
+                _ => {}
+            }
+        }
+        self.guide.show(ctx, &mut self.shell);
+        if self.shell.guided != self.guide.running() {
+            self.shell.guided = self.guide.running();
+            ctx.request_repaint();
+        }
+        if let Screen::Table(t) = &self.screen {
+            if !self.guide.running() && !self.shell.settings_open {
+                self.tips.show(ctx, &mut self.shell, &t.tip_facts(), t.session().is_gm());
+            }
         }
     }
 
@@ -317,6 +367,8 @@ pub struct App {
     gate: Gate,
     times: Option<Times>,
     menu: einstellungen::Menu,
+    guide: fuehrung::Guide,
+    tips: tipps::Tips,
     /// geänderte Lage des Hauptfensters, noch nicht gespeichert
     moved: Option<Instant>,
     pacer: Instant,
@@ -354,6 +406,8 @@ impl App {
             toasts: Toasts::default(),
             audio,
             settings_open: false,
+            guided: false,
+            replay_guide: false,
             talk_held: false,
             voice: Default::default(),
             vsync_setting,
@@ -371,7 +425,7 @@ impl App {
         let mut gate = Gate::default();
         gate.open(ctx);
         let times = args.times.as_ref().and_then(|p| std::fs::File::create(p).ok()).map(|file| Times { file, last: Instant::now() });
-        let mut app = App { shell, screen: Screen::Start(Box::new(start)), next: None, gate, times, menu: Default::default(), moved: None, pacer: Instant::now() };
+        let mut app = App { shell, screen: Screen::Start(Box::new(start)), next: None, gate, times, menu: Default::default(), guide: Default::default(), tips: Default::default(), moved: None, pacer: Instant::now() };
         if args.demo {
             if let Some(s) = app.shell.host(demo_campaign(), &args.password) {
                 app.screen = Screen::Table(Box::new(table::Table::new(ctx, s)));
@@ -400,7 +454,11 @@ impl eframe::App for App {
         }
         let next = match &mut self.screen {
             Screen::Start(s) => s.ui(ui, &mut self.shell).map(|session| Screen::Table(Box::new(table::Table::new(&ctx, session)))),
-            Screen::Table(t) => t.ui(ui, &mut self.shell).map(|notice| {
+            Screen::Table(t) => {
+                t.guide_to(self.guide.running(), self.guide.target());
+                t.ui(ui, &mut self.shell)
+            }
+            .map(|notice| {
                 let mut s = start::Start::new(&self.shell);
                 s.notice = notice;
                 Screen::Start(Box::new(s))
@@ -411,6 +469,7 @@ impl eframe::App for App {
             self.gate.close(&ctx);
         }
         self.settings(&ctx);
+        self.guidance(&ctx);
         let kit = design::kit(&ctx);
         if self.gate.show(&ctx, &kit) {
             if let Some(n) = self.next.take() {

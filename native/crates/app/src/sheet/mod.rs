@@ -5,6 +5,7 @@ mod demo;
 mod model;
 mod paper;
 mod smith;
+mod talent;
 mod story;
 mod view;
 
@@ -63,6 +64,14 @@ pub struct Scroll {
 impl Scroll {
     pub fn is_open(&self) -> bool {
         self.open.is_some() || self.waiting.is_some()
+    }
+
+    /// Im Bogen wurde „weitergeben“ gewählt: die Rolle geht zu, dann öffnet der Handel.
+    pub fn trade(&mut self, ctx: &egui::Context) -> Option<crate::ui::handel::Trade> {
+        let Some(Open::Read(r)) = &mut self.open else { return None };
+        let t = r.trade.take()?;
+        self.unroll.close(ctx);
+        Some(t)
     }
 
     /// Neue Figur entwerfen. `name`: Vorschlag (leer lassen, wenn unbekannt).

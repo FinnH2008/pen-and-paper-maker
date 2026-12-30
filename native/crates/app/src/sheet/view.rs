@@ -3,7 +3,7 @@
 use super::avatar::{self, Preview};
 use super::create::{feat_field, feat_of, slot_name, unique_id};
 use super::model::{self, Bogen};
-use super::{paper, smith};
+use super::{paper, smith, talent};
 use crate::art::Art;
 use crate::design::{self, btn};
 use crate::session::Session;
@@ -56,6 +56,8 @@ pub struct Reading {
     bogen: Bogen,
     /// Spielleitung oder Spielregel „freier Bogen“; sonst gelten die Grenzen von `pnp_rules::guard`
     free: bool,
+    /// gewünschter Handel (holt sich die Tischansicht ab)
+    pub trade: Option<crate::ui::handel::Trade>,
     /// Gegenstand, bei dem „wegwerfen“ gerade nachfragt
     discard: Option<String>,
     /// Stand im Spiel, den `bogen` kennt, und was davon unterwegs ist
@@ -76,6 +78,7 @@ pub struct Reading {
     new_item: String,
     own_name: String,
     own_text: String,
+    blocks: talent::Blocks,
     comment: String,
     damage: i32,
     look: Appearance,
@@ -96,6 +99,7 @@ impl Reading {
             cid: ch.id.clone(),
             synced: ch.sheet.clone(),
             free: false,
+            trade: None,
             discard: None,
             sent: None,
             pushed_at: 0.0,
@@ -111,6 +115,7 @@ impl Reading {
             new_item: String::new(),
             own_name: String::new(),
             own_text: String::new(),
+            blocks: Default::default(),
             comment: String::new(),
             damage: 0,
             look: avatar::decode(&ch.art).unwrap_or_default(),
@@ -157,7 +162,7 @@ impl Reading {
         if !self.dirty || self.sent.is_some() || self.typed_at.is_some_and(|t| now - t < 1.2) {
             return;
         }
-        let sheet = self.bogen.effective(Some(ch), grants, &self.cat);
+        let sheet = self.bogen.effective_in(&s.state, Some(ch), grants, &self.cat);
         let hp = self.hp.unwrap_or_else(|| model::health(&s.state, &self.cid, &sheet)).min(sheet.stats.hp_max);
         self.bogen.play.hp = hp;
         let list = model::sync_actions(&s.state, ch, &self.bogen, &sheet, &self.cat, hp, self.free);
@@ -207,7 +212,7 @@ impl Reading {
         self.free = s.is_gm() || guard::free_sheets(&s.state);
         self.reload(&ch);
         let grants = grants_of(&ch);
-        let sheet = self.bogen.effective(Some(&ch), &grants, &self.cat);
+        let sheet = self.bogen.effective_in(&s.state, Some(&ch), &grants, &self.cat);
         let hp = self.hp.unwrap_or_else(|| model::health(&s.state, &self.cid, &sheet)).min(sheet.stats.hp_max);
         let mut close = false;
 
@@ -433,6 +438,13 @@ impl Reading {
                 }
             }
         });
+        if !st.sources.is_empty() {
+            paper::heading(ui, "Woher deine Boni kommen");
+            for (target, from) in &st.sources {
+                let list: Vec<String> = from.iter().map(|(name, v)| if *v == 0 { name.clone() } else { format!("{name} {v:+}") }).collect();
+                paper::hint(ui, format!("{}: {}", pnp_rules::talent::target_name(target, &self.cat), list.join(", ")));
+            }
+        }
         if !st.senses.is_empty() {
             paper::hint(ui, format!("Sinne: {}", st.senses));
         }
@@ -748,7 +760,14 @@ impl Reading {
                 paper::title(ui, &format!("Antrag: {}", content_name(&p.content, &self.cat)), 20.0);
                 match &p.content {
                     Content::Spell(s) => paper::text(ui, forge(s, &self.cat).description),
-                    Content::Feat(f) => paper::text(ui, f.text.clone()),
+                    Content::Feat(f) => {
+                        paper::text(ui, f.text.clone());
+                        // was es wirklich tut, egal was im Text steht
+                        let what = pnp_rules::talent::summary(&f.effects, &f.wirkungen, &self.cat);
+                        if !what.is_empty() {
+                            paper::title(ui, &format!("Wirkt: {what}"), 16.0);
+                        }
+                    }
                     Content::Item(i) => paper::text(ui, i.text.clone()),
                 }
                 let verdict = match a.verdict {
@@ -792,10 +811,13 @@ impl Reading {
 
     fn talente(&mut self, ui: &mut Ui, art: &mut Art, sheet: &Sheet, grants: &[Proposal], s: &Session, out: &mut Vec<Value>) {
         let d = &sheet.build;
+        let abilities = pnp_rules::talent::abilities(d, &self.cat, &sheet.play);
+        let scene = s.state.scene.clone();
         if let Some(class) = self.cat.classes.get(&d.class) {
             paper::heading(ui, &format!("Fähigkeiten: {}", class.name));
             for f in class.features.iter().filter(|f| f.level <= d.level) {
                 paper::text(ui, format!("{} (Stufe {}): {}", f.name, f.level, f.text));
+                talent::extras(ui, &self.cat, &self.cid, &scene, &pnp_rules::talent::feature_id(&class.id, &f.name), &[], &f.wirkungen, &abilities, out);
             }
         }
         if let Some(h) = d.heritage(&self.cat) {
@@ -815,14 +837,16 @@ impl Reading {
             };
             paper::title(ui, &format!("{}{cost}", f.name), 17.0);
             paper::hint(ui, &f.text);
+            talent::extras(ui, &self.cat, &self.cid, &scene, &f.id, &f.effects, &f.wirkungen, &abilities, out);
         }
         self.request_list(ui, grants, |c| matches!(c, Content::Feat(_)));
         let gm = s.is_gm();
         paper::heading(ui, if gm { "Eigenes Talent verleihen" } else { "Eigenes Talent vorschlagen" });
         paper::write(ui, &mut self.own_name, "Name des Talents", 40);
         paper::write_lines(ui, &mut self.own_text, "Was kann es?", 2, 400);
+        self.blocks.ui(ui, &self.cat);
         if btn(if gm { "Verleihen" } else { "Zur Genehmigung schicken" }).icon("check-mark").small().enabled(!self.own_name.trim().is_empty()).show(ui, art).clicked() {
-            let f = Feat { id: unique_id("talent"), name: self.own_name.trim().into(), text: self.own_text.trim().into(), kind: FeatKind::Allgemein, owner: "*".into(), level: 1, ..Feat::default() };
+            let f = Feat { id: unique_id("talent"), name: self.own_name.trim().into(), text: self.own_text.trim().into(), kind: FeatKind::Allgemein, owner: "*".into(), level: 1, wirkungen: std::mem::take(&mut self.blocks.list), ..Feat::default() };
             self.own_name.clear();
             self.own_text.clear();
             if gm {
@@ -861,6 +885,9 @@ impl Reading {
                 }
             }
         });
+        if paper::chip(ui, false, "weitergeben oder handeln …").clicked() {
+            self.trade = Some(crate::ui::handel::Trade { from: self.cid.clone(), ..Default::default() });
+        }
         paper::heading(ui, "Gegenstände");
         crate::ui::gepaeck::meter(ui, &s.state, &self.cid, paper::INK);
         let mode = pnp_core::carry::mode(&s.state);
@@ -875,7 +902,16 @@ impl Reading {
                 ui.horizontal_wrapped(|ui| {
                     paper::title(ui, &if i.qty == 1.0 { i.name.clone() } else { format!("{}× {}", crate::sheet::number(i.qty), i.name) }, 17.0);
                     paper::hint(ui, crate::ui::gepaeck::cost_label(mode, i));
-                    if worn {
+                    let why = pnp_rules::usable::blocked(&s.state, ch, i);
+                    if paper::chip(ui, false, "weitergeben").clicked() {
+                        self.trade = Some(crate::ui::handel::Trade { from: self.cid.clone(), to: String::new(), item: i.id.clone() });
+                    }
+                    if let Some(why) = &why {
+                        paper::warn(ui, why);
+                    } else if let Some(hint) = pnp_rules::usable::lacks(ch, i) {
+                        paper::hint(ui, hint);
+                    }
+                    if worn && why.is_none() {
                         let on = !self.bogen.off.contains(&i.name);
                         if paper::chip(ui, on, if on { "angelegt" } else { "abgelegt" }).clicked() {
                             if on {
@@ -887,7 +923,7 @@ impl Reading {
                         }
                     }
                     let usable = !i.roll.is_empty() || i.props.as_ref().is_some_and(|p| p.kind == "trank") || pnp_rules::consume::consumable(i).is_some();
-                    if usable && paper::chip(ui, false, "benutzen").clicked() {
+                    if usable && why.is_none() && paper::chip(ui, false, "benutzen").clicked() {
                         out.push(json!({ "type": "item.use", "char": self.cid, "item": i.id }));
                         self.last_roll = format!("{} benutzt {}", ch.name, i.name);
                     }

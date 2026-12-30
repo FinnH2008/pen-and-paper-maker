@@ -17,6 +17,7 @@ enum Page {
     Sound,
     Windows,
     Rules,
+    Help,
 }
 
 /// Ob es offen ist, steht in `Shell::settings_open`.
@@ -50,6 +51,7 @@ impl Menu {
             self.page = Page::Gfx;
         }
         let before = (shell.prefs.gfx.clone(), shell.prefs.sound.clone(), shell.prefs.calm);
+        let guide = shell.prefs.guide.clone();
         let height = (ctx.content_rect().height() - 240.0).clamp(200.0, 540.0);
         let capture = self.capture;
         let open = widgets::window(ctx, "einstellungen", 540.0, "Einstellungen", |ui| {
@@ -57,6 +59,7 @@ impl Menu {
             if gm {
                 pages.push((Page::Rules, "Spiel", "crown", 0));
             }
+            pages.push((Page::Help, "Hilfe", "open-book", 0));
             widgets::tabs(ui, &mut shell.art, &mut self.page, &pages);
             let page = self.page;
             egui::ScrollArea::vertical().id_salt("einstellungen").max_height(height).show(ui, |ui| {
@@ -66,6 +69,7 @@ impl Menu {
                     Page::Gfx => gfx(ui, shell),
                     Page::Sound => self.sound(ui, shell),
                     Page::Windows => windows(ui, shell),
+                    Page::Help => help(ui, shell),
                     Page::Rules => {
                         if let Some(s) = session {
                             rules(ui, s, out);
@@ -87,6 +91,9 @@ impl Menu {
                 shell.apply_sound();
             }
             shell.apply_gfx(ctx);
+            shell.save_prefs();
+        }
+        if guide != shell.prefs.guide {
             shell.save_prefs();
         }
         // Esc während der Tastenwahl bricht nur die Wahl ab
@@ -233,6 +240,31 @@ fn windows(ui: &mut Ui, shell: &mut Shell) {
     }
 }
 
+fn help(ui: &mut Ui, shell: &mut Shell) {
+    widgets::section(ui, "Einführung");
+    widgets::hint(ui, "Was Pen & Paper ist und wo was liegt, erzählt und gezeigt.");
+    if btn("Einführung wiederholen").icon("open-book").wide().primary().show(ui, &mut shell.art).clicked() {
+        shell.replay_guide = true;
+    }
+    let mut voice = !shell.prefs.guide.silent;
+    if widgets::toggle(ui, &mut voice, "Erzählerstimme (sonst nur Untertitel)") {
+        shell.prefs.guide.silent = !voice;
+    }
+    ui.add_space(8.0);
+    widgets::section(ui, "Hinweise während des Spiels");
+    let mut tips = !shell.prefs.guide.tips_off;
+    if widgets::toggle(ui, &mut tips, "Hinweise anzeigen") {
+        shell.prefs.guide.tips_off = !tips;
+    }
+    if btn("Alle Hinweise noch einmal zeigen").icon("return-arrow").wide().enabled(!shell.prefs.guide.tips.is_empty()).show(ui, &mut shell.art).clicked() {
+        shell.prefs.guide.tips.clear();
+    }
+    ui.add_space(8.0);
+    widgets::section(ui, "Mitwirkende");
+    widgets::hint(ui, "Erzähler: KI-Stimme, erzeugt mit Supertonic 3 (Supertone, OpenRAIL-M) und klanglich nachbearbeitet. Kein echter Mensch spricht.");
+    widgets::hint(ui, "Eigene Aufnahmen ersetzen sie: Dateien wie „willkommen.mp3“ in einen Ordner „stimme“ neben die exe legen.");
+}
+
 fn rules(ui: &mut Ui, s: &Session, out: &mut Vec<Value>) {
     widgets::section(ui, "Regeln und Rechte am Tisch");
     let rules = serde_json::to_value(&s.state.settings).unwrap_or_default();
@@ -251,6 +283,17 @@ fn rules(ui: &mut Ui, s: &Session, out: &mut Vec<Value>) {
             carry::Mode::Free => "none",
         };
         out.push(json!({ "type": "set", "path": ["settings", carry::MODE_KEY], "value": v }));
+    }
+    widgets::label(ui, "Wer darf was benutzen (Klasse, Volk, Stufe, Attribut)");
+    use pnp_rules::usable::{rule, Rule, RULE_KEY};
+    let mut r = rule(&s.state);
+    if widgets::segmented(ui, &mut r, &[(Rule::Strict, "streng"), (Rule::Hint, "nur Hinweis"), (Rule::Off, "aus")]) {
+        let v = match r {
+            Rule::Strict => "streng",
+            Rule::Hint => "hinweis",
+            Rule::Off => "aus",
+        };
+        out.push(json!({ "type": "set", "path": ["settings", RULE_KEY], "value": v }));
     }
     let mut level = u32::from(pnp_rules::guard::start_level(&s.state));
     if widgets::slider(ui, &mut level, 1..=20, "Neue Helden beginnen höchstens auf Stufe") {

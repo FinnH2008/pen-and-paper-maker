@@ -72,6 +72,13 @@ fn suggest(m: &mut Monster) {
 }
 
 /// Drei Rauten für Aktionen, ein Kreis für die Reaktion.
+fn buff_text(b: &pnp_rules::talent::Buff, cat: &pnp_rules::Catalog) -> String {
+    let what = pnp_rules::talent::target_name(&b.z, cat);
+    let value = if b.wuerfel.is_empty() { format!("{:+}", b.w) } else { format!("+{}", b.wuerfel) };
+    let plain = matches!(b.z.as_str(), "stand" | "zorn" | "zauberweite" | "zauberflaeche" | "markiert");
+    if plain || (b.w == 0 && b.wuerfel.is_empty()) { what } else { format!("{what} {value}") }
+}
+
 fn pips(ui: &mut Ui, e: &Combatant) {
     let n = e.actions.max(3);
     let (r, resp) = ui.allocate_exact_size(vec2(f32::from(n) * 17.0 + 22.0, 16.0), egui::Sense::hover());
@@ -361,6 +368,7 @@ impl Kampf {
                 self.spell_card(ui, shell, s, view, cid, f, i, p, allowed, left, out);
             }
         }
+        self.abilities(ui, shell, s, view, cid, f, allowed, left, out);
         widgets::section(ui, "Weitere Aktionen");
         let can = allowed && left != Some(0);
         ui.horizontal_wrapped(|ui| {
@@ -387,6 +395,44 @@ impl Kampf {
         if !s.is_gm() && cb.on && my_turn && btn("Zug beenden").icon("hourglass").primary().wide().show(ui, &mut shell.art).clicked() {
             out.push(json!({ "type": "turn.end" }));
         }
+    }
+
+    /// Fähigkeiten aus Talenten und Klasse, samt dem, was gerade läuft.
+    #[allow(clippy::too_many_arguments)]
+    fn abilities(&mut self, ui: &mut Ui, shell: &mut Shell, s: &Session, view: &str, cid: &str, f: &Fighter, allowed: bool, left: Option<u8>, out: &mut Vec<Value>) {
+        let Some((sheet, cat)) = s.state.chars.get(cid).and_then(|c| crate::fight::sheet_of(&s.state, c)) else { return };
+        let list = pnp_rules::talent::abilities(&sheet.build, &cat, &sheet.play);
+        if list.is_empty() {
+            return;
+        }
+        widgets::section(ui, "Fähigkeiten");
+        if !f.buffs.is_empty() {
+            let running: Vec<String> = f.buffs.iter().map(|b| format!("{}: {}", b.name, buff_text(b, &cat))).collect();
+            ui.label(RichText::new(running.join(" · ")).font(body(13.0)).color(theme::MOSS));
+        }
+        ui.horizontal_wrapped(|ui| {
+            for a in &list {
+                let price: u8 = a.cost.parse().unwrap_or(0);
+                let can = (s.is_gm() || a.left != Some(0)) && allowed && left.is_none_or(|n| n >= price);
+                let uses = a.left.map_or_else(String::new, |n| format!("  {n}/{}", a.max));
+                let cost = if a.cost.is_empty() { String::new() } else { format!("{}  ", cost_text(&a.cost)) };
+                let per = match a.per.as_str() {
+                    "kampf" => "je Kampf",
+                    "tag" => "je Tag",
+                    _ => "beliebig oft",
+                };
+                let tip = format!("{} ({per})", a.desc);
+                if btn(&format!("{cost}{}{uses}", a.name)).small().enabled(can).tip(&tip).show(ui, &mut shell.art).on_hover_text(&tip).clicked() {
+                    let act = json!({ "type": "talent.use", "who": cid, "scene": view, "talent": a.key });
+                    if a.target || a.point {
+                        let range = pnp_rules::reach(a, f);
+                        self.take_aim(shell, s, view, cid, a.name.clone(), range, Area::None, a.target, GOLD, act);
+                    } else {
+                        out.push(act);
+                    }
+                }
+            }
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
