@@ -136,6 +136,8 @@ type ChunkKey = (u32, i32, i32);
 
 pub struct MapView {
     pub opts: Options,
+    /// wer gerade im Sprach-Chat spricht: ihre Figuren bekommen einen Ring
+    pub talking: BTreeSet<String>,
     pub selection: BTreeSet<String>,
     cam: Camera,
     scene_id: String,
@@ -191,6 +193,7 @@ impl MapView {
     pub fn new(ctx: &egui::Context) -> MapView {
         MapView {
             opts: Options::default(),
+            talking: BTreeSet::new(),
             selection: BTreeSet::new(),
             cam: Camera { center: Vec2::ZERO, s: 48.0 },
             scene_id: String::new(),
@@ -258,6 +261,23 @@ impl MapView {
 
     fn to_world(&self, rect: Rect, p: Pos2) -> Vec2 {
         (p - rect.center()) / self.cam.s + self.cam.center
+    }
+
+    /// Pulsierender Ring um die Figuren derer, die gerade sprechen.
+    fn draw_talking(&self, ctx: &egui::Context, p: &egui::Painter, rect: Rect, v: &View) {
+        if self.talking.is_empty() {
+            return;
+        }
+        let beat = if crate::design::kit(ctx).reduced() { 0.5 } else { (ctx.input(|i| i.time) * 7.0).sin() as f32 * 0.5 + 0.5 };
+        for t in v.scene.tokens.values().filter(|t| t.layer != "prop") {
+            let speaks = v.state.chars.get(&t.char).is_some_and(|c| c.owners.iter().any(|(id, on)| *on && self.talking.contains(id)));
+            if speaks {
+                let c = self.to_screen(rect, vec2(t.x as f32, t.y as f32));
+                let r = t.size as f32 * self.cam.s * 0.5;
+                p.circle_stroke(c, r + 2.0 + beat * 3.0, egui::Stroke::new(3.0, crate::theme::MOSS.gamma_multiply(0.6 + 0.4 * beat)));
+            }
+        }
+        crate::design::keep_moving(ctx);
     }
 
     fn zoom_at(&mut self, factor: f32, at: Pos2) {
@@ -437,6 +457,7 @@ impl MapView {
         }
         self.input(ui, &resp, v, out);
         self.draw(ui, rect, art, v);
+        self.draw_talking(ui.ctx(), &ui.painter_at(rect), rect, v);
         self.draw_sketch(&ui.painter_at(rect), rect);
         self.context_menu(&resp, art, v, out);
         resp

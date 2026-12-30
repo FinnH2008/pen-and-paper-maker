@@ -29,6 +29,56 @@ pub fn head(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("head".into()))
 }
 
+/// Eine Zeile einfaches Markdown in Abschnitte (Text, fett, kursiv) zerlegen.
+fn marks(line: &str) -> Vec<(&str, bool, bool)> {
+    let (mut out, mut rest, mut done) = (Vec::new(), line, 0);
+    while let Some(at) = rest[done..].find('*').map(|i| i + done) {
+        let mark = if rest[at..].starts_with("**") { "**" } else { "*" };
+        let from = at + mark.len();
+        // „2*3“ oder ein einzelnes Sternchen bleiben stehen: zwischen den Zeichen darf am Rand kein Leerraum sein
+        let inner = |n: &usize| *n > 0 && !rest[from..from + n].starts_with(' ') && !rest[from..from + n].ends_with(' ');
+        match rest[from..].find(mark).filter(inner) {
+            Some(n) => {
+                out.push((&rest[..at], false, false));
+                out.push((&rest[from..from + n], mark == "**", mark == "*"));
+                (rest, done) = (&rest[from + n + mark.len()..], 0);
+            }
+            None => done = from,
+        }
+    }
+    out.push((rest, false, false));
+    out.retain(|p| !p.0.is_empty());
+    out
+}
+
+/// Vorlesetexte, Handouts und Logbuch dürfen einfaches Markdown enthalten (**fett**, *kursiv*, #, >, -).
+pub fn prose(text: &str, size: f32, color: Color32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    for (n, mut line) in text.lines().enumerate() {
+        if n > 0 {
+            job.append("\n", 0.0, egui::TextFormat::simple(body(size), color));
+        }
+        let title = line.starts_with('#');
+        let quote = line.starts_with('>');
+        if title {
+            line = line.trim_start_matches('#').trim_start();
+        } else if quote {
+            line = line[1..].trim_start();
+        } else if let Some(item) = line.strip_prefix("- ") {
+            job.append("•  ", 0.0, egui::TextFormat::simple(body(size), color));
+            line = item;
+        }
+        // schräge Buchstaben ragen ins nächste Wort: dahinter etwas Luft
+        let mut air = 0.0;
+        for (part, strong, slanted) in marks(line) {
+            let font = if title { head(size + 3.0) } else if strong { bold(size) } else { body(size) };
+            job.append(part, air, egui::TextFormat { italics: slanted || quote, ..egui::TextFormat::simple(font, color) });
+            air = if slanted && !quote { size * 0.16 } else { 0.0 };
+        }
+    }
+    job
+}
+
 /// `#rrggbb` → Farbe.
 pub fn hex(c: &str) -> Color32 {
     Color32::from_hex(c).unwrap_or(BRASS)
@@ -117,4 +167,13 @@ pub fn install(ctx: &egui::Context) {
             state.expansion = 0.0;
         }
     });
+}
+
+#[cfg(test)]
+mod prosa_tests {
+    #[test]
+    fn markdown_zeichen_verschwinden() {
+        let job = super::prose("# Titel\n> **Trude**, 2*3 und *leise*\n- eins", 14.0, super::INK);
+        assert_eq!(job.text, "Titel\nTrude, 2*3 und leise\n•  eins");
+    }
 }

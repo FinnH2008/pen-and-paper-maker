@@ -41,6 +41,23 @@ fn runtime() -> Result<&'static tokio::runtime::Runtime, NetError> {
     .ok_or_else(|| NetError("Netzwerk-Laufzeit konnte nicht starten.".into()))
 }
 
+/// Nimmt Sprach-Pakete sofort an (Absender, Daten) – auf dem Netz-Faden, ohne auf die Oberfläche zu warten.
+/// Beim Mitspieler ist ein leerer Absender die Spielleitung.
+pub type VoiceSink = std::sync::Arc<dyn Fn(&str, &[u8]) + Send + Sync>;
+
+#[derive(Default)]
+struct VoiceSlot(std::sync::Mutex<Option<VoiceSink>>);
+
+impl VoiceSlot {
+    fn set(&self, sink: Option<VoiceSink>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = sink;
+    }
+    /// Den Griff erst holen, dann ohne Sperre rufen.
+    fn get(&self) -> Option<VoiceSink> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
 struct Emitter<E> {
     tx: mpsc::Sender<E>,
     wake: Option<Wake>,

@@ -42,7 +42,7 @@ pub(super) fn area(ui: &mut Ui, text: &mut String, hint: &str, rows: usize) -> e
 }
 
 pub(super) fn para(ui: &mut Ui, text: &str, color: Color32) {
-    ui.add(egui::Label::new(RichText::new(text).font(body(14.0)).color(color)).wrap());
+    ui.add(egui::Label::new(theme::prose(text, 14.0, color)).wrap());
 }
 
 fn gb(bytes: u64) -> String {

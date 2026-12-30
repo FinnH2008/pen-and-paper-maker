@@ -57,6 +57,20 @@ pub const SIDE_EFFECTS: [(&str, &str, u32); 6] = [
     ("chaos", "Die Spielleitung darf etwas Unerwartetes hinzufügen.", 20),
 ];
 
+/// Stimmzauber der Wirkung „Verhexen“: (Stimmfilter aus pnp-audio, Name)
+pub const VOICES: [(&str, &str); 10] = [
+    ("hex", "Verhext"),
+    ("demon", "Dämon"),
+    ("fairy", "Fee"),
+    ("ghost", "Geist"),
+    ("robot", "Roboter"),
+    ("giant", "Riese"),
+    ("water", "Unter Wasser"),
+    ("radio", "Funkgerät"),
+    ("cave", "Höhle"),
+    ("silence", "Stille"),
+];
+
 pub const MAX_STRENGTH: u8 = 10;
 pub const MAX_AREA: u8 = 10;
 
@@ -87,6 +101,8 @@ pub struct SpellSpec {
     pub components: Vec<String>,
     pub side_effects: Vec<String>,
     pub flavor: String,
+    /// Stimmfilter der Wirkung „Verhexen“, sonst leer
+    pub voice: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -152,6 +168,11 @@ fn normalize(spec: &SpellSpec, cat: &Catalog, hints: &mut Vec<String>) -> SpellS
         hints.push("Ohne Wirkung: als freie Wirkung gewertet.".into());
     }
     s.effects.iter_mut().for_each(|e| e.strength = e.strength.min(MAX_STRENGTH));
+    if !s.effects.iter().any(|e| e.kind == "verhexen") {
+        s.voice.clear();
+    } else if !VOICES.iter().any(|v| v.0 == s.voice) {
+        s.voice = "hex".into();
+    }
     s.range = pick(&RANGES, |r| r.0, &s.range, 3).0.into();
     s.duration = pick(&DURATIONS, |r| r.0, &s.duration, 0).0.into();
     s.actions = pick(&ACTIONS, |r| r.0, &s.actions, 1).0.into();
@@ -252,7 +273,11 @@ pub fn forge(spec: &SpellSpec, cat: &Catalog) -> Spell {
         } else {
             pnp_core::dice::pretty(&formula)
         };
-        sentences.push(fill(&k.text, strength.max(1), &shown, &element.name));
+        let mut sentence = fill(&k.text, strength.max(1), &shown, &element.name);
+        if e.kind == "verhexen" {
+            sentence = format!("{sentence} ({})", pick(&VOICES, |v| v.0, &s.voice, 0).1);
+        }
+        sentences.push(sentence);
         if !formula.is_empty() {
             formulas.push((k.name.clone(), formula));
         }
@@ -386,6 +411,7 @@ pub fn random_spec(cat: &Catalog, seed: u64, max_rank: u8, tradition: Option<&st
         components: vec!["wort".into(), "geste".into()],
         side_effects: side,
         flavor: String::new(),
+        voice: VOICES[rng.below(VOICES.len())].0.into(),
     };
     let mut spec = limit_rank(&spec, cat, max_rank);
     spec.name = suggest_name(&spec, cat, seed);

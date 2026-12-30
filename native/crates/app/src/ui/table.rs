@@ -27,7 +27,7 @@ use super::Shell;
 use crate::map::{health, sketch::pen_options, MapView, MeasureShape, Shape, Tool, View};
 use crate::session::{Note, Session, Side};
 use crate::terrain::{swatch_job, Worker};
-use crate::theme::{self, body, bold, head};
+use crate::theme::{self, body, head};
 use crate::design::{self as widgets, btn, dice3d::Die, math, roll::{Caption, Cast, Mood, RollShow}};
 use egui::{vec2, Align, Align2, Color32, Key, Layout, Pos2, Rect, TextureHandle, Ui};
 use pnp_core::data::{terrain, TERRAIN_GROUPS};
@@ -180,10 +180,16 @@ impl Table {
         &self.session
     }
 
+    /// Die Runde, solange man noch am Tisch sitzt.
+    pub fn live_session(&mut self) -> Option<&mut Session> {
+        (!self.closed).then_some(&mut self.session)
+    }
+
     pub fn close(&mut self, shell: &mut Shell) {
         if self.closed {
             return;
         }
+        shell.voice.leave(&self.session, &shell.audio);
         self.notes.flush(shell);
         shell.audio.apply_ambiences([]);
         shell.ki.leave(&shell.audio);
@@ -221,6 +227,10 @@ impl Table {
             if shell.mode == pnp_net::Mode::Loopback && !self.ticket_saved && !h.ticket.is_empty() {
                 self.ticket_saved = std::fs::write(shell.store.dir.join("einladung.txt"), &h.ticket).is_ok();
             }
+        }
+        // ein Stimmzauber läuft aus
+        if let Some(wait) = self.session.voice_wait() {
+            ctx.request_repaint_after(wait);
         }
         if let Some(wait) = self.session.autosave(false, |c| shell.store.save(c)) {
             ctx.request_repaint_after(wait);
@@ -592,6 +602,8 @@ impl Table {
                 .map(|&p| (p, if prepare && p == Panel::Figures { "NPCs" } else { p.title() }, p.icon(), match p {
                     Panel::Chat => self.unread,
                     Panel::Items => Schatz::open_proposals(&self.session),
+                    // Anträge vom Bogen (eigene Zauber und Talente) sollen nicht übersehen werden
+                    Panel::Figures if self.session.is_gm() => self.session.state.chars.values().map(crate::sheet::open_requests).sum(),
                     _ => 0,
                 }))
                 .collect();
@@ -834,6 +846,7 @@ impl Table {
                 self.map.opts.tool = Tool::Select;
             }
             let view = View { state: &self.session.state, scene: sc, me: self.session.me(), gm };
+            self.map.talking.clone_from(&shell.voice.talking);
             let resp = self.map.show(ui, &mut shell.art, &view, out);
             self.area = resp.rect;
         });
@@ -1021,20 +1034,20 @@ impl Table {
         let elsewhere = gm && self.view != state.scene;
         let me = self.session.me();
         let no_hero = !gm && !state.chars.values().any(|c| c.owners.get(me) == Some(&true));
-        let online: Vec<(&str, &str)> = state.players.values().filter(|p| p.online).map(|p| (p.name.as_str(), p.color.as_str())).collect();
+        let online: Vec<&str> = state.players.values().filter(|p| p.online && p.id != "gm").map(|p| p.id.as_str()).collect();
         let top = egui::pos2(area.center().x, area.top() + 10.0);
-        let mut below = 0.0;
-        if !online.is_empty() && !matches!(self.map.opts.tool, Tool::Paint | Tool::Fog | Tool::Draw) {
+        // beim Zielen gehört der Platz oben dem Hinweis auf der Karte
+        let aiming = self.map.aim.is_some();
+        let mut below = if aiming { 46.0 } else { 0.0 };
+        if !aiming && !online.is_empty() && !matches!(self.map.opts.tool, Tool::Paint | Tool::Fog | Tool::Draw) {
             below = 46.0;
             Self::overlay(ctx, "am_tisch", Align2::CENTER_TOP, top, |ui| {
                 let under = ui.painter().add(egui::Shape::Noop);
                 let out = egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 7)).show(ui, |ui| {
                     ui.set_max_width((area.width() - 190.0).max(160.0));
                     ui.horizontal_wrapped(|ui| {
-                        for (name, color) in &online {
-                            let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
-                            widgets::gem(ui, r.center(), 5.0, theme::hex(color), 0.6);
-                            ui.label(egui::RichText::new(*name).font(bold(13.5)).color(theme::INK));
+                        for pid in std::iter::once("gm").chain(online.iter().copied()) {
+                            super::stimmen::chip(ui, &mut shell.art, &shell.voice, state, pid);
                         }
                     });
                 });

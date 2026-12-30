@@ -17,6 +17,6 @@ pub use approval::{assess, weaken, Assessment, Content, Proposal, Status, Verdic
 pub use catalog::{Catalog, Homebrew};
 pub use character::{Draft, InvItem, LevelChoice, PlayState, Sheet, Stats};
 pub use creation::{autobuild, validate, Problem, Slot, Step};
-pub use forge::{forge, random_spec, Spell, SpellEffect, SpellSpec};
+pub use forge::{forge, random_spec, Spell, SpellEffect, SpellSpec, VOICES};
 pub use model::*;
 pub use play::{degree, Degree, Turn};

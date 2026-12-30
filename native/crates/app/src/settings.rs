@@ -67,11 +67,32 @@ pub struct Sound {
     /// Name der Sprechtaste (`egui::Key::name`)
     pub key: String,
     pub denoise: bool,
+    /// beim Betreten des Tisches gleich in den Sprach-Chat
+    pub join: bool,
+    /// Schwelle fürs offene Mikrofon in Tausendsteln des Pegels
+    pub gate: u32,
+    /// Lautstärke und Stumm je Mitspieler (Spieler-id oder "gm")
+    pub peers: BTreeMap<String, Peer>,
 }
 
 impl Default for Sound {
     fn default() -> Self {
-        Sound { master: 80, voice: 100, effects: 80, ambience: 60, music: 60, output: String::new(), input: String::new(), talk: Talk::Key, key: "T".into(), denoise: true }
+        Sound { master: 80, voice: 100, effects: 80, ambience: 60, music: 60, output: String::new(), input: String::new(), talk: Talk::Key, key: "T".into(), denoise: true, join: true, gate: 8, peers: BTreeMap::new() }
+    }
+}
+
+/// Wie laut ich eine Person höre.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Peer {
+    /// Prozent, 0..=200
+    pub volume: u32,
+    pub muted: bool,
+}
+
+impl Default for Peer {
+    fn default() -> Self {
+        Peer { volume: 100, muted: false }
     }
 }
 

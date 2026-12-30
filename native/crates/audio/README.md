@@ -31,6 +31,7 @@ audio.set_packet_sink(move |p| client.send_voice(&p)); // oder audio.poll_packet
 audio.voice_join();                                    // öffnet das Mikrofon; voice_leave()
 audio.receive(&from, &data);                           // Voice-Ereignis von pnp-net (leer = "gm" einsetzen)
 audio.set_muted(b); audio.set_deafened(b);
+audio.set_gate(0.008);                                 // Schwelle fürs offene Mikrofon; clear_packet_sink()
 audio.set_peer_volume(&pid, 1.5);                      // 0..2
 audio.set_voice_effects([("p1", "hex")]);              // voiceFx aus der Sicht; Filter beim Empfänger
 audio.remove_peer(&pid);                               // wenn jemand aus vc verschwindet

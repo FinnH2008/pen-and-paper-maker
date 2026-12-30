@@ -19,5 +19,6 @@
 {"id":"fliegen","name":"Fliegen","cost":16,"formula":"","text":"lässt das Ziel fliegen (Tempo {s+3})","save":false,"lasting":true},
 {"id":"verbergen","name":"Verbergen","cost":10,"formula":"","text":"macht das Ziel unsichtbar","save":false,"lasting":true},
 {"id":"bannen","name":"Bannen","cost":9,"formula":"","text":"bannt Zauber bis Rang {s}","save":false,"lasting":false},
+{"id":"verhexen","name":"Verhexen","cost":7,"formula":"","text":"verzaubert die Stimme des Ziels","save":true,"lasting":true},
 {"id":"wunder","name":"Freie Wirkung","cost":12,"formula":"","text":"bewirkt, was du beschreibst (Umfang {v})","save":false,"lasting":true}
 ]

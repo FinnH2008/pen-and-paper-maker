@@ -126,6 +126,12 @@ pub fn ui(ui: &mut Ui, art: &mut Art, spec: &mut SpellSpec, cat: &Catalog, max_r
     if spec.effects.len() < 4 && paper::chip(ui, false, "+ Wirkung").clicked() {
         spec.effects.push(SpellEffect { kind: "schutz".into(), strength: 1 });
     }
+    if spec.effects.iter().any(|e| e.kind == "verhexen") {
+        if spec.voice.is_empty() {
+            spec.voice = "hex".into();
+        }
+        pick(ui, "So klingt das Ziel danach im Sprach-Chat", &mut spec.voice, &pnp_rules::VOICES);
+    }
     let ranges: Vec<(&str, &str)> = RANGES.iter().map(|r| (r.0, r.1)).collect();
     pick(ui, "Reichweite", &mut spec.range, &ranges);
     if cat.forms.get(&spec.form).is_some_and(|f| f.area) {

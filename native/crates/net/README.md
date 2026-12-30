@@ -32,6 +32,9 @@ let pending = client.send(json!({"type": "roll"}));   // pending.try_take()
 `AssetMissing`, `Blob`, `Voice` (`from` leer = Spielleitung). Außerdem `status()`, `request_asset(id)`,
 `send_blob(meta, bytes)`, `send_voice(&[u8])`, `stop()`.
 
+Sprache ohne Umweg über die Oberfläche: `voice_sender()` (senden, von jedem Faden) und `set_voice_sink(..)`
+(empfangen auf dem Netz-Faden statt als `Voice`-Ereignis), bei Host und Client.
+
 ## Regeln
 - Die `pid` bestimmt der Host aus der Verbindung; das Profil-Geheimnis dient nur dem Wiedererkennen.
 - Grenzen: 16 Spieler, Nachricht 256 KiB hoch / 32 MiB runter, Datei 32 MiB, Upload 1,5 MiB (2 gleichzeitig,

@@ -251,6 +251,19 @@ impl Audio {
         lock(&self.shared.mic).denoise = on;
     }
 
+    /// Schwelle fürs offene Mikrofon, gemessen wie [`Audio::mic_level`]; leiser wird nicht gesendet.
+    pub fn set_gate(&self, level: f32) {
+        let level = if level.is_finite() { level.clamp(0.0, 1.0) } else { 0.0 };
+        lock(&self.shared.mic).gate = level;
+    }
+
+    /// Entfernt den Empfänger aus [`Audio::set_packet_sink`].
+    pub fn clear_packet_sink(&self) {
+        let mut mic = lock(&self.shared.mic);
+        mic.sink = None;
+        mic.queue.clear();
+    }
+
     /// Empfänger für eigene Pakete, z. B. `move |p| client.send_voice(&p)`.
     /// Läuft im Audio-Thread: nicht blockieren und keine `Audio`-Methoden rufen.
     /// Ohne Empfänger sammeln sie sich für [`Audio::poll_packets`].

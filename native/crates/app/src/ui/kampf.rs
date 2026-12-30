@@ -332,6 +332,10 @@ impl Kampf {
         if !allowed {
             widgets::hint(ui, "Du bist gleich wieder dran.");
         }
+        if let Some(e) = entry.filter(|e| cb.on && my_turn && e.speed > 0 && !s.is_gm()) {
+            let left = (e.steps + f64::from(e.actions) * f64::from(e.speed)).floor();
+            widgets::hint(ui, format!("Bewegung: noch {left} Felder in diesem Zug – zieh deine Figur auf der Karte."));
+        }
         widgets::section(ui, "Angriffe");
         for (i, a) in f.attacks.iter().enumerate() {
             let can = allowed && left != Some(0);

@@ -156,6 +156,8 @@ fn wirksamer_stimmfilter_fuer_alle() {
 #[test]
 fn zug_ergibt_kleinen_patch() {
     let mut s = fixture();
+    // im Kampf dürfte p1 nur im eigenen Zug ziehen; hier geht es um die Größe des Patches
+    act(&mut s, json!({ "type": "combat.end" }), &Actor::Gm);
     let a = to_value(view_for(&s, "p1")).unwrap();
     act(&mut s, json!({ "type": "token.move", "scene": "s1", "id": "mine", "x": 0.75, "y": 2.5 }), &Actor::player("p1"));
     let b = to_value(view_for(&s, "p1")).unwrap();

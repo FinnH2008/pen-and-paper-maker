@@ -548,6 +548,8 @@ pub(crate) fn read_state(v: &Value) -> Campaign {
                     reaction: e.b("reaction", false),
                     attacks: e.n_in("attacks", 0.0, 0.0, 9.0) as u8,
                     shield: e.b("shield", false),
+                    speed: e.n_in("speed", 0.0, 0.0, 60.0) as u8,
+                    steps: e.n_in("steps", 0.0, 0.0, 600.0),
                 }
             }),
         },

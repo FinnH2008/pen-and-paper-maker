@@ -416,6 +416,7 @@ impl Menu<'_> {
         if tokens.iter().any(|t| !t.conds.is_empty()) && item(ui, false, "Alle Zustände entfernen") {
             out.push(merge(json!({ "conds": {} })));
         }
+        self.hex_voice(ui, tokens, out);
         if let Some(c) = c.filter(|_| !self.v.state.players.is_empty()) {
             sub(ui, "Gehört …", |ui| {
                 for p in self.v.state.players.values() {
@@ -428,6 +429,37 @@ impl Menu<'_> {
             });
         }
         self.arrange(ui, t, tokens, requests, out);
+    }
+
+    /// Stimmzauber auf alle, denen diese Figuren gehören (Sprach-Chat; wirkt bei den Zuhörern).
+    fn hex_voice(&self, ui: &mut Ui, tokens: &[&Token], out: &mut Vec<Value>) {
+        let state = self.v.state;
+        let mut owners: Vec<&str> = tokens
+            .iter()
+            .filter_map(|t| state.chars.get(&t.char))
+            .flat_map(|c| c.owners.iter().filter(|o| *o.1).map(|o| o.0.as_str()))
+            .filter(|id| *id == "gm" || state.players.contains_key(*id))
+            .collect();
+        owners.sort_unstable();
+        owners.dedup();
+        if owners.is_empty() {
+            return;
+        }
+        let cast = |effect: &str, secs: u32| batch(owners.iter().map(|id| json!({ "type": "voice.fx", "id": id, "effect": effect, "secs": secs })).collect());
+        sub(ui, "Stimme verhexen", |ui| {
+            for e in pnp_audio::VOICE_FX {
+                sub(ui, e.name, |ui| {
+                    for (secs, label) in crate::ui::VOICE_DURATIONS {
+                        if item(ui, false, label) {
+                            out.push(cast(e.id, secs));
+                        }
+                    }
+                });
+            }
+        });
+        if owners.iter().any(|id| state.voice_fx.get(*id).is_some()) && item(ui, false, "Stimme entzaubern") {
+            out.push(cast("", 0));
+        }
     }
 
     // ───────────── Gegenstände und Kisten ─────────────

@@ -36,7 +36,7 @@ impl Menu {
         self.devices = None;
         if self.mic_test {
             self.mic_test = false;
-            shell.audio.voice_leave();
+            shell.voice.mic_test = false;
         }
     }
 
@@ -117,7 +117,10 @@ impl Menu {
         }
         ui.add_space(6.0);
         widgets::section(ui, "Sprach-Chat");
-        widgets::segmented(ui, &mut sound.talk, &[(Talk::Key, "Sprechtaste"), (Talk::Voice, "Sprachaktivierung")]);
+        widgets::segmented(ui, &mut sound.talk, &[(Talk::Key, "Sprechtaste"), (Talk::Voice, "Offenes Mikro")]);
+        if sound.talk == Talk::Voice {
+            widgets::slider(ui, &mut sound.gate, 1..=60, "Schwelle");
+        }
         if sound.talk == Talk::Key {
             ui.horizontal(|ui| {
                 let name = if self.capture { "Taste drücken …".to_string() } else { key_name(&sound.key) };
@@ -142,24 +145,22 @@ impl Menu {
             }
         }
         widgets::toggle(ui, &mut sound.denoise, "Rauschunterdrückung");
+        widgets::toggle(ui, &mut sound.join, "Am Tisch gleich in den Sprach-Chat");
         ui.add_space(4.0);
         if btn(if self.mic_test { "Mikrofontest beenden" } else { "Mikrofon testen" }).icon("microphone").on(self.mic_test).wide().show(ui, &mut shell.art).clicked() {
             self.mic_test = !self.mic_test;
-            if self.mic_test {
-                shell.audio.voice_join();
-            } else {
-                shell.audio.voice_leave();
-            }
+            shell.voice.mic_test = self.mic_test;
         }
         if self.mic_test {
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), egui::Sense::hover());
-            let sending = !shell.audio.muted();
-            let text = if sending { "du wärst jetzt zu hören" } else { "stumm – Sprechtaste halten" };
+            let loud = shell.prefs.sound.talk == Talk::Voice && shell.audio.mic_level() > shell.prefs.sound.gate as f32 / 1000.0;
+            let sending = shell.talk_held || loud;
+            let text = if sending { "du wärst jetzt zu hören" } else { "noch nichts – Taste halten oder lauter sprechen" };
             widgets::bar(ui, egui::Id::unique("mikrofonpegel"), r, (shell.audio.mic_level() * 6.0).sqrt().min(1.0), text);
             widgets::keep_moving(ui.ctx());
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
         }
-        widgets::hint(ui, "Die Übertragung an die anderen am Tisch folgt in einer späteren Version.");
+        widgets::hint(ui, super::stimmen::HEADPHONES);
     }
 }
 

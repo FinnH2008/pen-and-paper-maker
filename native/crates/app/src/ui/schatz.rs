@@ -28,7 +28,7 @@ pub struct Schatz {
 }
 
 /// Figuren, die man wählen kann: Helden zuerst.
-pub fn chars<'a>(s: &'a Session, own_only: bool) -> Vec<&'a Char> {
+pub fn chars(s: &Session, own_only: bool) -> Vec<&Char> {
     let me = s.me();
     let mut list: Vec<&Char> = s.state.chars.values().filter(|c| !own_only || c.owners.get(me) == Some(&true)).collect();
     list.sort_by_key(|c| (c.kind != "pc", c.name.to_lowercase()));
@@ -243,10 +243,12 @@ impl Schatz {
         }
         let Some(c) = s.state.chars.get(&self.char) else { return };
         let on_map = s.state.scenes.get(view).is_some_and(|sc| sc.tokens.values().any(|t| t.char == c.id));
-        if c.items.is_empty() {
+        // Angriffe und Zauber legt der Bogen als „skill“ an: würfeln ja, weggeben nein
+        let skill = |it: &Item| it.cat == "skill";
+        if c.items.values().all(skill) {
             widgets::hint(ui, "Die Taschen sind leer.");
         }
-        for (id, it) in &c.items {
+        for (id, it) in c.items.iter().filter(|(_, i)| !skill(i)) {
             widgets::card(ui, id, it.props.as_ref().map_or(theme::LINE_2, |p| item::rarity_color(&p.rarity)), false, |ui| {
                 item::row(ui, shell, it);
                 ui.horizontal_wrapped(|ui| {
@@ -268,6 +270,17 @@ impl Schatz {
                         out.push(json!({ "type": "char.del", "id": c.id, "path": ["items", id] }));
                     }
                 });
+            });
+        }
+        if c.items.values().any(|i| skill(i) && !i.roll.is_empty()) {
+            widgets::section(ui, "Angriffe und Zauber");
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                for (id, it) in c.items.iter().filter(|(_, i)| skill(i) && !i.roll.is_empty()) {
+                    if btn(&it.name).small().tip(&it.roll).show(ui, &mut shell.art).clicked() {
+                        out.push(json!({ "type": "item.use", "char": c.id, "item": id }));
+                    }
+                }
             });
         }
     }

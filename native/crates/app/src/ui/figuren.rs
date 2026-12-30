@@ -55,6 +55,14 @@ impl Figuren {
         egui::ScrollArea::vertical().id_salt("figuren").auto_shrink(false).show(ui, |ui| {
             egui::Frame::new().inner_margin(8).show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                // Wer noch keine Figur hat, soll nicht erst an allen vorbeiscrollen müssen
+                if !s.is_gm() && s.state.settings.create_chars && !s.state.chars.values().any(|c| c.owners.get(s.me()) == Some(&true)) {
+                    widgets::hint(ui, "Übernimm eine freie Figur oder erschaffe deine eigene.");
+                    if btn("Neue Figur erschaffen").icon("open-book").wide().primary().show(ui, &mut shell.art).clicked() {
+                        self.wish = Some(Wish::New);
+                    }
+                    ui.add_space(6.0);
+                }
                 self.list(ui, shell, s, out);
                 ui.add_space(8.0);
                 if s.is_gm() && btn("Sprechende Figur erschaffen").icon("conversation").wide().tip("Charakter, Geschichte und Stimme – mit oder ohne KI-Hilfe").show(ui, &mut shell.art).clicked() {
@@ -132,6 +140,17 @@ impl Figuren {
                         }
                     });
                 });
+                // Ohne Bogen (z. B. fertige Helden aus dem Beispiel) stehen die Werte direkt hier
+                if mine && c.sheet.is_empty() {
+                    let values: Vec<String> = s.state.system.fields.iter().filter_map(|f| match pnp_core::field_value(&s.state, &c.id, &f.id)? {
+                        pnp_core::FieldValue::Num(n) => Some(format!("{} {n}", f.name)),
+                        pnp_core::FieldValue::Text(t) if !t.trim().is_empty() && t.len() <= 40 => Some(format!("{}: {t}", f.name)),
+                        _ => None,
+                    }).collect();
+                    if !values.is_empty() {
+                        widgets::hint(ui, values.join(" · "));
+                    }
+                }
                 ui.horizontal_wrapped(|ui| {
                     if (c.talk || (gm && crate::ki::talkable(&s.state, &c.id))) && btn("Ansprechen").icon("conversation").small().primary().show(ui, &mut shell.art).clicked() {
                         self.wish = Some(Wish::Talk(c.id.clone()));

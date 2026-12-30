@@ -30,6 +30,10 @@ fn zero(n: &u8) -> bool {
     *n == 0
 }
 
+fn zero_f(n: &f64) -> bool {
+    *n == 0.0
+}
+
 fn no(b: &bool) -> bool {
     !*b
 }
@@ -416,6 +420,9 @@ record!(Combatant {
     #[serde(skip_serializing_if = "no")] reaction: bool,
     #[serde(skip_serializing_if = "zero")] attacks: u8,
     #[serde(skip_serializing_if = "no")] shield: bool,
+    /// Felder je Aktion (0 = keine Grenze) und schon bezahlte, noch nicht gegangene Felder
+    #[serde(skip_serializing_if = "zero")] speed: u8,
+    #[serde(skip_serializing_if = "zero_f")] steps: f64,
 });
 record!(Audio { amb: IndexMap<String, f64>, music: Option<Music> });
 record!(Music { asset: String, name: String, vol: f64, #[serde(rename = "loop")] looped: bool, at: f64, on: bool });
@@ -592,6 +599,39 @@ pub(crate) fn trim_log(log: &mut Coll<LogEntry>) {
         let gone: std::collections::HashSet<String> = ns.into_iter().take(log.len() - LOG_MAX).map(|e| e.1).collect();
         log.retain(|k, _| !gone.contains(k));
     }
+}
+
+/// Ablaufzeiten befristeter Stimmfilter (ms) in `Campaign::extra`; Mitspieler bekommen sie nicht.
+const VOICE_UNTIL: &str = "voiceUntil";
+
+/// Legt einen Stimmfilter auf eine Person (`""` hebt ihn auf), `secs` > 0 befristet ihn.
+pub fn set_voice_fx(state: &mut Campaign, id: &str, effect: &str, secs: u32, now: i64) {
+    let mut until = state.extra.get(VOICE_UNTIL).and_then(|v| v.as_object().cloned()).unwrap_or_default();
+    until.remove(id);
+    if effect.is_empty() {
+        state.voice_fx.shift_remove(id);
+    } else {
+        state.voice_fx.insert(id.to_string(), effect.to_string());
+        if secs > 0 {
+            until.insert(id.to_string(), (now + i64::from(secs.min(86_400)) * 1000).into());
+        }
+    }
+    if until.is_empty() {
+        state.extra.remove(VOICE_UNTIL);
+    } else {
+        state.extra.insert(VOICE_UNTIL.to_string(), until.into());
+    }
+}
+
+/// Wann der Filter dieser Person ausläuft (ms); `None` = unbefristet oder keiner.
+pub fn voice_until(state: &Campaign, id: &str) -> Option<i64> {
+    state.extra.get(VOICE_UNTIL)?.get(id)?.as_i64()
+}
+
+/// Wessen befristeter Filter abgelaufen ist.
+pub fn expired_voices(state: &Campaign, now: i64) -> Vec<String> {
+    let until = state.extra.get(VOICE_UNTIL).and_then(|v| v.as_object());
+    until.into_iter().flatten().filter(|(_, t)| t.as_i64().is_none_or(|t| t <= now)).map(|(id, _)| id.clone()).collect()
 }
 
 /// Wirksamer Stimmfilter: von der GM gesetzt, sonst durch einen Zustand auf einer eigenen Figur der aktiven Szene.

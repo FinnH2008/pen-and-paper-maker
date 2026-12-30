@@ -17,6 +17,8 @@ pub struct Chat {
     whisper: String,
     formula: String,
     tray: bool,
+    /// niedriges Fenster: dann bleibt das Würfelbrett zu, damit man den Chat noch lesen kann
+    low: bool,
     count: i32,
     bonus: i32,
     advantage: i8,
@@ -429,6 +431,10 @@ impl Chat {
         let default = s.is_gm() && s.state.settings.gm_rolls_hidden;
         if default != std::mem::replace(&mut self.hidden_default, default) {
             self.hidden = None;
+        }
+        let low = ui.available_height() < 460.0;
+        if low != std::mem::replace(&mut self.low, low) {
+            self.tray = !low;
         }
         egui::Panel::bottom("eingabe").resizable(false).show_separator_line(false).frame(egui::Frame::new().inner_margin(egui::Margin { left: 2, right: 2, top: 0, bottom: 6 })).show(ui, |ui| {
             widgets::divider(ui);

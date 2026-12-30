@@ -26,6 +26,7 @@ mod notizen;
 mod spielersicht;
 mod start;
 mod stimmen;
+pub use stimmen::DURATIONS as VOICE_DURATIONS;
 mod story;
 mod table;
 mod tabletop;
@@ -33,7 +34,7 @@ mod wege;
 mod welt;
 
 use crate::art::Art;
-use crate::settings::{Geo, Talk};
+use crate::settings::Geo;
 use pnp_audio::{Audio, Bus};
 use crate::session::Session;
 use crate::store::{key_bytes, key_hex, Prefs, Store};
@@ -87,7 +88,7 @@ impl Toasts {
     pub fn info(&mut self, text: impl Into<String>) {
         self.push(text.into(), false);
     }
-    #[cfg(test)]
+    #[cfg(all(test, feature = "ki"))]
     pub fn texts(&self) -> Vec<&str> {
         self.0.iter().map(|t| t.0.as_str()).collect()
     }
@@ -133,6 +134,8 @@ pub struct Shell {
     pub settings_open: bool,
     /// Sprechtaste in diesem Bild in irgendeinem Fenster gedrückt
     talk_held: bool,
+    /// Sprach-Chat (je Bild nachgestellt in `App::sound`)
+    pub voice: crate::voice::Voice,
     /// VSync-Wunsch beim Start und ob er gerade greift
     vsync_setting: bool,
     vsync_active: bool,
@@ -256,15 +259,19 @@ impl App {
         }
     }
 
-    /// Sprechtaste anwenden und Tonfehler melden.
+    /// Sprach-Chat nachstellen und Tonfehler melden.
     fn sound(&mut self, ctx: &Context) {
-        let audio = &self.shell.audio;
-        if audio.voice_joined() {
-            let muted = self.shell.prefs.sound.talk == Talk::Key && !self.shell.talk_held;
-            if audio.muted() != muted {
-                audio.set_muted(muted);
-                ctx.request_repaint();
-            }
+        let wake = self.shell.wake();
+        let shell = &mut self.shell;
+        let input = crate::voice::Input { held: shell.talk_held, npc: shell.ki.recording.as_ref().map(|r| r.private) };
+        let session = match &mut self.screen {
+            Screen::Table(t) => t.live_session(),
+            Screen::Start(_) => None,
+        };
+        shell.voice.tick(session, &shell.audio, &shell.prefs.sound, input, &wake);
+        // damit die Sprech-Anzeige auch wieder verschwindet
+        if !shell.voice.talking.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         while let Some(e) = self.shell.audio.take_error() {
             self.shell.toasts.error(e);
@@ -346,6 +353,7 @@ impl App {
             audio,
             settings_open: false,
             talk_held: false,
+            voice: Default::default(),
             vsync_setting,
             vsync_active,
             ctx: ctx.clone(),

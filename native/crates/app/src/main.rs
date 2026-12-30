@@ -19,6 +19,7 @@ mod store;
 mod terrain;
 mod theme;
 mod ui;
+mod voice;
 
 fn app_icon() -> egui::IconData {
     design::picture("logo").map_or_else(egui::IconData::default, |i| egui::IconData {

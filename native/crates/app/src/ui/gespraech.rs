@@ -13,6 +13,8 @@ pub struct Gespraech {
     cid: Option<String>,
     text: String,
     private: bool,
+    /// die Sprechtaste gilt nur dem Sprach-Chat
+    key_off: bool,
 }
 
 /// Wer hinter einer Kennung am Tisch steckt.
@@ -142,7 +144,7 @@ impl Gespraech {
                 }
             }
         });
-        widgets::toggle(ui, &mut self.private, "Leise (nur ich höre die Antwort)");
+        widgets::toggle(ui, &mut self.private, "Leise (die anderen hören weder mich noch die Antwort)");
         ui.add_enabled_ui(free, |ui| {
             let resp = widgets::field(ui, widgets::input(&mut self.text, "Was sagst du?").char_limit(600));
             let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -158,7 +160,7 @@ impl Gespraech {
                 let talk = btn(label).icon("microphone").small().on(recording).enabled(ears && free).show(ui, &mut shell.art);
                 // auch die Sprechtaste aus den Einstellungen, solange niemand tippt
                 let key = shell.prefs.sound.talk_key();
-                let key = !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_down(key));
+                let key = !self.key_off && !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_down(key));
                 let held = ears && free && (talk.is_pointer_button_down_on() || key);
                 if held {
                     shell.ki.record(&shell.audio, cid, self.private);
@@ -171,6 +173,17 @@ impl Gespraech {
                 }
             });
         });
+        let mut with_key = !self.key_off;
+        if widgets::toggle(ui, &mut with_key, "Sprechtaste spricht auch die Figur an") {
+            self.key_off = !with_key;
+        }
+        if !self.private {
+            if !shell.audio.voice_joined() || shell.voice.muted {
+                widgets::hint(ui, "Die anderen hören dich dabei nicht (stumm oder nicht im Sprach-Chat).");
+            } else {
+                widgets::hint(ui, "Die anderen am Tisch hören dich dabei mit; an die Figur geht nur deine Stimme.");
+            }
+        }
         if !ears {
             widgets::hint(ui, "Zum Sprechen fehlt bei der Spielleitung die Spracherkennung.");
         }

@@ -395,6 +395,9 @@ struct Step {
     combat: pnp_core::Combat,
     chars: Vec<Vitals>,
     tokens: Vec<Mark>,
+    /// Stimmfilter davor: (Person, Filter, Ablauf in ms)
+    #[serde(default)]
+    voices: Vec<(String, String, Option<i64>)>,
 }
 
 fn vitals(state: &Campaign, cid: &str) -> Option<Vitals> {
@@ -417,7 +420,14 @@ fn remember(state: &mut Campaign, before: &Campaign, label: &str) {
             }
         }
     }
-    let step = Step { label: label.chars().take(120).collect(), combat: before.combat.clone(), chars, tokens };
+    let voices = before
+        .voice_fx
+        .keys()
+        .chain(state.voice_fx.keys().filter(|k| !before.voice_fx.contains_key(*k)))
+        .filter(|k| (before.voice_fx.get(*k), pnp_core::voice_until(before, k)) != (state.voice_fx.get(*k), pnp_core::voice_until(state, k)))
+        .map(|k| (k.clone(), before.voice_fx.get(k).cloned().unwrap_or_default(), pnp_core::voice_until(before, k)))
+        .collect();
+    let step = Step { label: label.chars().take(120).collect(), combat: before.combat.clone(), chars, tokens, voices };
     let list = state.extra.entry(UNDO_KEY).or_insert_with(|| json!([]));
     if let (Some(list), Ok(v)) = (list.as_array_mut(), serde_json::to_value(step)) {
         list.push(v);
@@ -449,6 +459,10 @@ fn undo(state: &mut Campaign) -> R<String> {
         if let Some(t) = state.scenes.get_mut(&m.scene).and_then(|s| s.tokens.get_mut(&m.id)) {
             (t.x, t.y, t.light) = (m.x, m.y, m.light);
         }
+    }
+    for (pid, fx, until) in step.voices {
+        // `jetzt + 1 s` ergibt genau den alten Ablauf
+        pnp_core::set_voice_fx(state, &pid, &fx, u32::from(until.is_some()), until.map_or(0, |t| t - 1000));
     }
     Ok(step.label)
 }
@@ -1036,6 +1050,7 @@ impl Run<'_, '_, '_> {
                         }
                     }
                     (_, None) => {}
+                    ("verhexen", _) => self.enchant(&s.cid, &spec.voice, &spec.duration, &mut done, &mut hit),
                     ("staerkung", _) => self.status(&s.cid, "gestaerkt", v, &mut done, &mut hit),
                     ("schwaechung", Some(c)) => self.status(&s.cid, if spec.element == "gift" { "kraenkelnd" } else { "veraengstigt" }, v + c, &mut done, &mut hit),
                     ("fesseln", Some(c)) => self.status(&s.cid, if c > 0 { "gefesselt" } else { "gepackt" }, 1, &mut done, &mut hit),
@@ -1094,6 +1109,25 @@ impl Run<'_, '_, '_> {
         hit(name, "cond");
     }
 
+    /// Stimmzauber: trifft die Stimme derer, denen die Figur gehört.
+    fn enchant(&mut self, cid: &str, voice: &str, duration: &str, done: &mut Vec<String>, hit: &mut impl FnMut(String, &str)) {
+        let secs = match duration {
+            "gehalten" => 300,
+            "minute" => 120,
+            "minuten" => 600,
+            "stunde" => 3600,
+            "tag" => 0,
+            _ => 60,
+        };
+        let owners: Vec<String> = self.state.chars.get(cid).map(|c| c.owners.iter().filter(|o| *o.1).map(|o| o.0.clone()).collect()).unwrap_or_default();
+        for pid in owners {
+            pnp_core::set_voice_fx(&mut self.state, &pid, voice, secs, self.env.now);
+        }
+        let name = crate::forge::VOICES.iter().find(|v| v.0 == voice).map_or("verhext", |v| v.1);
+        done.push(format!("Stimme: {name}"));
+        hit(name.to_string(), "cond");
+    }
+
     /// Ist das Feld auf der Karte und begehbar?
     fn free(&self, scene: &str, p: (f64, f64), me: &Spot) -> bool {
         let Some(sc) = self.state.scenes.get(scene) else { return false };
@@ -1138,9 +1172,16 @@ impl Run<'_, '_, '_> {
             self.sys(line, hidden);
         }
         let t = Turn::start(&conds, base_catalog());
+        let speed = self.walk_speed(&cid);
         if let Some(e) = self.state.combat.list.get_mut(&id) {
             (e.actions, e.reaction, e.attacks, e.shield) = (t.actions, t.reaction, 0, false);
+            (e.speed, e.steps) = (speed, 0.0);
         }
+    }
+
+    /// Felder, die die Figur mit einer Aktion weit kommt.
+    fn walk_speed(&self, cid: &str) -> u8 {
+        self.fighter(cid).map_or(0, |f| (f.speed + f.modifier("tempo")).clamp(1, 60) as u8)
     }
 
     /// Zugende: anhaltender Schaden und abklingende Zustände.
@@ -1237,7 +1278,7 @@ impl Run<'_, '_, '_> {
             }
             "combat.prev" => {
                 if let Some(e) = self.state.combat.list.get_mut(&self.state.combat.turn) {
-                    (e.actions, e.reaction, e.attacks) = (3, true, 0);
+                    (e.actions, e.reaction, e.attacks, e.steps) = (3, true, 0, 0.0);
                 }
             }
             _ => {
@@ -1453,7 +1494,13 @@ impl Run<'_, '_, '_> {
                 }
                 format!("hebt den Schild (RK +{})", f.shield)
             }
-            "schritt" => "schreitet".into(),
+            "schritt" => {
+                // die bezahlte Aktion wird als Bewegung gutgeschrieben
+                if let Some(e) = self.state.combat.list.values_mut().find(|e| e.char == who) {
+                    e.steps += f64::from(e.speed);
+                }
+                "schreitet".into()
+            }
             "aufstehen" => {
                 let mut c = f.conds.clone();
                 c.shift_remove("liegend");
@@ -1474,7 +1521,7 @@ impl Run<'_, '_, '_> {
 }
 
 /// Wirkungen, die automatisch verbucht werden; der Rest ist Sache des Tisches.
-const MECHANIC: [&str; 11] = ["schaden", "heilung", "schutz", "staerkung", "schwaechung", "fesseln", "nachbrennen", "licht", "bewegen", "teleport", "verbergen"];
+const MECHANIC: [&str; 12] = ["verhexen", "schaden", "heilung", "schutz", "staerkung", "schwaechung", "fesseln", "nachbrennen", "licht", "bewegen", "teleport", "verbergen"];
 
 fn d20_group(value: u8) -> Vec<dice::Group> {
     // Gruppe über einen erzwungenen Wurf erzeugen, damit die Würfelanzeige dieselbe Zahl zeigt

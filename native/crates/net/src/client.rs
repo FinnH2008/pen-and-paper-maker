@@ -15,7 +15,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{sleep, timeout};
 
 use crate::wire::*;
-use crate::{runtime, Emitter, NetError, Wake};
+use crate::{runtime, Emitter, NetError, VoiceSink, VoiceSlot, Wake};
 
 const BACKOFF: [u64; 6] = [1, 2, 3, 5, 8, 10];
 const CONNECT: Duration = Duration::from_secs(20);
@@ -128,6 +128,7 @@ struct Shared {
     seq: AtomicU64,
     status: Mutex<Status>,
     events: Emitter<ClientEvent>,
+    voice: VoiceSlot,
 }
 
 impl Shared {
@@ -220,6 +221,7 @@ impl Client {
                 tx,
                 wake: cfg.wake.clone(),
             },
+            voice: VoiceSlot::default(),
         });
         let (stop, stop_rx) = watch::channel(false);
         let task = rt.spawn(run(shared.clone(), endpoint, ticket.into(), cfg, stop_rx));
@@ -348,6 +350,24 @@ impl Client {
         if let Some(live) = &self.shared.lock().live {
             let _ = live.conn.send_datagram(Bytes::copy_from_slice(data));
         }
+    }
+
+    /// Wie [`Client::send_voice`], aber von jedem Faden aus (etwa aus dem Mikrofon-Rückruf).
+    pub fn voice_sender(&self) -> impl Fn(&[u8]) + Send + 'static {
+        let shared = self.shared.clone();
+        move |data| {
+            if data.len() > MAX_VOICE {
+                return;
+            }
+            if let Some(live) = &shared.lock().live {
+                let _ = live.conn.send_datagram(Bytes::copy_from_slice(data));
+            }
+        }
+    }
+
+    /// Empfangene Sprache direkt abgeben statt als [`ClientEvent::Voice`]; `None` stellt das zurück.
+    pub fn set_voice_sink(&self, sink: Option<VoiceSink>) {
+        self.shared.voice.set(sink);
     }
 
     pub fn stop(&self) {
@@ -579,8 +599,11 @@ async fn voice(shared: Arc<Shared>, conn: Connection) {
         let Ok(from) = String::from_utf8(packet.split_to(len).to_vec()) else {
             continue;
         };
-        shared
-            .events
-            .emit(ClientEvent::Voice { from, data: packet });
+        match shared.voice.get() {
+            Some(sink) => sink(&from, &packet),
+            None => shared
+                .events
+                .emit(ClientEvent::Voice { from, data: packet }),
+        }
     }
 }

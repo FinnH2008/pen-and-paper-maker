@@ -36,6 +36,42 @@ mod tests {
     use pnp_rules::{autobuild, core_map::core_system, Draft};
     use serde_json::json;
 
+    #[test]
+    fn verhexen_zauber_legt_sich_auf_die_stimme_und_laesst_sich_zuruecknehmen() {
+        let cat = Catalog::builtin();
+        let mut c = pnp_core::new_campaign("t", Some(core_system(&cat)));
+        c.players.insert("p1".into(), Player { id: "p1".into(), name: "A".into(), ..Player::default() });
+        let mut s = Scene::new(20, 12, 'g');
+        s.id = "s1".into();
+        c.scenes.clear();
+        c.scenes.insert("s1".into(), s);
+        c.scene = "s1".into();
+        let mut build = autobuild(Draft { level: 5, class: "magier".into(), ..Draft::default() }, &cat, 7);
+        let spec = pnp_rules::SpellSpec {
+            element: "schatten".into(),
+            form: "selbst".into(),
+            effects: vec![pnp_rules::SpellEffect { kind: "verhexen".into(), strength: 1 }],
+            duration: "minute".into(),
+            voice: "demon".into(),
+            ..Default::default()
+        };
+        build.spells = vec![spec];
+        let bogen = Bogen { build, ..Bogen::default() };
+        let art = crate::sheet::avatar::encode(&pnp_avatar::Appearance::random(1));
+        let create = crate::sheet::create_action(&c, "chero", &bogen, &art, "#5b9bd5", false);
+        apply(&mut c, &create, &Actor::player("p1"), &mut Env::new()).unwrap();
+        c.scenes["s1"].tokens.insert("th".into(), Token { id: "th".into(), char: "chero".into(), x: 5.5, y: 5.5, ..Token::default() });
+        let f = fighter(&c, "chero").unwrap();
+        let i = f.powers.iter().position(|p| p.spell.spec.voice == "demon").expect("Zauber im Bogen");
+        // vom Rettungswurf unabhängig: Würfel ganz unten = misslungen
+        let cast = json!({ "type": "fight.cast", "who": "chero", "scene": "s1", "spell": i });
+        apply(&mut c, &cast, &Actor::Gm, &mut Env::with(1_000, || 0.0)).unwrap();
+        assert_eq!(c.voice_fx.get("p1").map(String::as_str), Some("demon"));
+        assert_eq!(pnp_core::voice_until(&c, "p1"), Some(121_000));
+        apply(&mut c, &json!({ "type": "fight.undo" }), &Actor::Gm, &mut Env::new()).unwrap();
+        assert!(c.voice_fx.is_empty() && pnp_core::voice_until(&c, "p1").is_none());
+    }
+
     /// Spielerfigur aus dem Bogen gegen einen Gegner: Angriff, Zauber, Zug, Rückgängig.
     #[test]
     fn kampf_mit_bogen() {

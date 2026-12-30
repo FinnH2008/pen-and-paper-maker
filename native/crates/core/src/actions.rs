@@ -183,7 +183,13 @@ pub enum Action {
     #[serde(rename = "npc.memory")]
     NpcMemory { char: String, memory: String },
     #[serde(rename = "voice.fx")]
-    VoiceFx { id: String, effect: String },
+    VoiceFx {
+        id: String,
+        effect: String,
+        /// Dauer in Sekunden, 0 = bis aufgehoben
+        #[serde(default)]
+        secs: u32,
+    },
     /// verdict: "ok" | "changed" (dann mit `item`) | "no"
     #[serde(rename = "prop.decide")]
     PropDecide { id: String, verdict: String, #[serde(default)] item: Option<Value>, #[serde(default)] comment: String },
@@ -764,6 +770,29 @@ fn move_token(scene: &mut Scene, tid: &str, x: f64, y: f64) {
     }
 }
 
+/// Bewegung eines Mitspielers im Kampf: nur im eigenen Zug und nur so weit, wie die Aktionen reichen.
+/// Liefert den Kampfeintrag samt neuem Stand (Aktionen, bezahlte Felder), falls es etwas zu verbuchen gibt.
+fn walk_cost(cb: &Combat, t: &Token, to: (f64, f64)) -> R<Option<(String, u8, f64)>> {
+    let mine = |e: &&Combatant| e.token == t.id || (e.token.is_empty() && e.char == t.char);
+    let Some(e) = cb.list.values().find(mine) else { return Ok(None) };
+    if cb.turn != e.id {
+        return fail("Im Kampf bewegst du dich, wenn du am Zug bist.");
+    }
+    if e.speed == 0 {
+        return Ok(None);
+    }
+    // Diagonalen zählen anderthalb; das halbe Feld Spielraum fängt das Einrasten ab
+    let (dx, dy) = ((to.0 - t.x).abs(), (to.1 - t.y).abs());
+    let way = dx.max(dy) + dx.min(dy) / 2.0;
+    let speed = f64::from(e.speed);
+    let need = ((way - e.steps - 0.5) / speed).ceil().max(0.0);
+    if need > f64::from(e.actions) {
+        let left = (e.steps + f64::from(e.actions) * speed).floor();
+        return fail(&format!("Zu weit – in diesem Zug kommst du noch {left} Felder."));
+    }
+    Ok(Some((e.id.clone(), e.actions - need as u8, (e.steps + need * speed - way).max(0.0))))
+}
+
 /// Setzt für eine Liste [x,y,x,y,…] das Zeichen ch.
 fn paint_rows(rows: &[String], cells: &[f64], ch: char) -> R<Vec<String>> {
     if cells.len() > MAX_MAP * MAX_MAP * 2 {
@@ -1150,7 +1179,7 @@ fn run(s: &mut Campaign, a: &Action, c: &mut Ctx) -> R {
             }
             s.story.votes.shift_remove(id);
             s.vc.shift_remove(id);
-            s.voice_fx.shift_remove(id);
+            crate::state::set_voice_fx(s, id, "", 0, 0);
             for ch in s.chars.values_mut() {
                 ch.owners.shift_remove(id);
             }
@@ -1235,17 +1264,14 @@ fn run(s: &mut Campaign, a: &Action, c: &mut Ctx) -> R {
             let Some(ai) = s.chars.get_mut(char).and_then(|c| c.ai.as_mut()) else { return fail("Diese Figur hat kein Gedächtnis.") };
             ai.memory = cut(memory, TEXT_MAX);
         }
-        A::VoiceFx { id, effect } => {
+        A::VoiceFx { id, effect, secs } => {
             if id != "gm" && !s.players.contains_key(id) {
                 return fail("Diese Person sitzt nicht am Tisch.");
             }
-            if effect.is_empty() {
-                s.voice_fx.shift_remove(id);
-            } else if effect.len() <= 24 && effect.bytes().all(|b| b.is_ascii_lowercase()) {
-                s.voice_fx.insert(id.clone(), effect.clone());
-            } else {
+            if effect.len() > 24 || !effect.bytes().all(|b| b.is_ascii_lowercase()) {
                 return fail("Diesen Stimmfilter gibt es nicht.");
             }
+            crate::state::set_voice_fx(s, id, effect, *secs, c.env.now);
         }
 
         A::Chat { text, to, as_char, emote } => {
@@ -1295,6 +1321,12 @@ fn run(s: &mut Campaign, a: &Action, c: &mut Ctx) -> R {
                 }
                 if !can_walk(sc, (t.x, t.y), (x, y)) {
                     return fail("Da kommst du nicht durch.");
+                }
+                let paid = if s.combat.on { walk_cost(&s.combat, t, (x, y))? } else { None };
+                if let Some((entry, actions, steps)) = paid {
+                    if let Some(e) = s.combat.list.get_mut(&entry) {
+                        (e.actions, e.steps) = (actions, steps);
+                    }
                 }
             }
             move_token(scene_mut(s, scene)?, id, x, y);

@@ -22,7 +22,7 @@ wer einen baut, ändert nur diese Datei.
 | `chat.rs` | Chat und Würfel | fertig |
 | `figuren.rs` | Figuren | Übernehmen, Anlegen, Aufstellen; sprechende Figuren (`npc.rs`) |
 | `story.rs`, `ki.rs` | Story, KI | fertig (nur Spielleitung) |
-| `kampf.rs`, `stimmen.rs` | Kampf (Zielwahl und Effekte: `map/effects.rs`), Stimmen | siehe Datei |
+| `kampf.rs`, `stimmen.rs` | Kampf (Zielwahl und Effekte: `map/effects.rs`), Stimmen | fertig |
 | `tabletop.rs` | Tisch | Einladung, Regeln, Szene, Darstellung |
 
 Signatur: `ui(&mut self, ui, shell, session, view, out)`. `session.state` lesen (beim Mitspieler ist es schon die
@@ -34,6 +34,13 @@ gefilterte Sicht), `view` ist die angeschaute Szene, Aktionen als `json!({"type"
 `ui/handouts.rs` (Blätter mit Bild, je Person aufdecken, Entroll-Animation), `ui/logbuch.rs` (Aufgaben und
 gemeinsames Logbuch), `ui/tafeln.rs` (Zufallstabellen, nur Spielleitung), `ui/regeln.rs` (Nachschlagewerk zu
 `pnp-rules`; Gegner nur für die Spielleitung).
+
+## Sprach-Chat (`src/voice.rs`, `ui/stimmen.rs`)
+
+`Session::link_voice` verbindet Mikrofon → Netz und Netz → Lautsprecher an der Oberfläche vorbei; `Voice::tick` stellt
+einmal je Bild Beitritt, Sprechtaste, Schwelle, Lautstärken und Stimmfilter nach. Der Host verteilt, den Absender
+setzt er aus der Verbindung ein. Stimmzauber (`voice.fx` mit `secs`, Zauberwirkung „Verhexen“) wirken beim Empfänger
+und laufen beim Host ab. Beim Reden mit einer Figur hören die anderen mit (außer bei „Leise“).
 
 ## Ansichten und Fenster
 

@@ -247,6 +247,32 @@ fn figuren_bewegen() {
 }
 
 #[test]
+fn bewegungsweite_im_kampf() {
+    let mut s = fixture();
+    let m = |x: f64, y: f64| mv("t1", json!(x), json!(y), "s1");
+    let entry = |id: &str, token: &str, ch: &str| Combatant { id: id.into(), token: token.into(), char: ch.into(), ..Combatant::default() };
+    s.combat.on = true;
+    for e in [Combatant { speed: 1, actions: 2, ..entry("a", "t1", "h1") }, entry("b", "tm", "ork")] {
+        s.combat.list.insert(e.id.clone(), e);
+    }
+    s.combat.turn = "b".into();
+    assert!(no(&s, m(1.5, 3.5), &p1()).contains("am Zug"));
+    assert_eq!(run(&s, m(1.5, 3.5), &gm()).scenes["s1"].tokens["t1"].x, 1.5);
+    s.combat.turn = "a".into();
+    // drei Felder gehen nicht: zwei Aktionen zu je einem Feld
+    assert!(no(&s, m(2.5, 0.5), &p1()).contains("noch 2 Felder"));
+    let s = run(&s, m(1.5, 3.5), &p1());
+    assert_eq!((s.combat.list["a"].actions, s.combat.list["a"].steps), (1, 0.0));
+    let s = run(&s, m(0.5, 3.5), &p1());
+    assert_eq!(s.combat.list["a"].actions, 0);
+    no(&s, m(1.5, 3.5), &p1());
+    // ohne Kampf wieder frei
+    let mut s = s;
+    s.combat = Combat::default();
+    run(&s, m(2.5, 3.5), &p1());
+}
+
+#[test]
 fn figuren_anlegen() {
     let mut s = fixture();
     let (st, r) = ok(

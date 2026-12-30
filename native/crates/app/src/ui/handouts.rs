@@ -119,12 +119,12 @@ impl Handouts {
                     thumb(ui, shell, h);
                     ui.vertical(|ui| {
                         ui.label(RichText::new(&h.title).font(bold(15.5)).color(theme::INK));
-                        ui.add(egui::Label::new(RichText::new(h.text.lines().next().unwrap_or("")).font(body(13.0)).color(theme::INK_2)).truncate());
+                        ui.add(egui::Label::new(theme::prose(h.text.lines().next().unwrap_or(""), 13.0, theme::INK_2)).truncate());
                         ui.label(RichText::new(audience(s, h)).font(body(12.5)).color(if given { theme::TEAL } else { theme::INK_2 }));
                     });
                 });
                 ui.horizontal_wrapped(|ui| {
-                    if btn("Allen aufdecken").small().primary().show(ui, &mut shell.art).clicked() {
+                    if !matches!(h.to, Some(Audience::All)) && btn("Allen aufdecken").small().primary().show(ui, &mut shell.art).clicked() {
                         out.push(json!({ "type": "handout.show", "id": h.id, "to": "all" }));
                     }
                     let picking = self.pick.as_ref().is_some_and(|p| p.0 == h.id);
@@ -261,7 +261,7 @@ impl Handouts {
                             shell.art.show(ui, &h.art, 76.0, PARCH_INK);
                         }
                     });
-                    ui.add(egui::Label::new(RichText::new(&h.text).font(body(18.0)).color(PARCH_INK)).wrap());
+                    ui.add(egui::Label::new(theme::prose(&h.text, 18.0, PARCH_INK)).wrap());
                 });
                 ui.add_space(8.0);
                 close = btn("Weglegen").icon("check-mark").show(ui, &mut shell.art).clicked();

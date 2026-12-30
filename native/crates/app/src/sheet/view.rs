@@ -301,7 +301,7 @@ impl Reading {
                 }
             }
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             paper::stepper(ui, "", &mut self.damage, 0..=999);
             if paper::chip(ui, false, "Schaden").clicked() && self.damage > 0 {
                 self.change_hp(-self.damage, hp, st.hp_max);
@@ -643,10 +643,12 @@ impl Reading {
             }
         });
         if !self.forging {
-            paper::heading(ui, "Aus dem Zauberbuch lernen");
             let tradition = casting.as_ref().map(|c| c.tradition.clone()).unwrap_or_default();
             let have: Vec<String> = sheet.build.spells.iter().map(|x| forge(x, &self.cat).name).collect();
             let book: Vec<SpellSpec> = self.cat.spells.values().filter(|x| x.tradition == tradition).cloned().collect();
+            if !book.is_empty() {
+                paper::heading(ui, "Aus dem Zauberbuch lernen");
+            }
             ui.horizontal_wrapped(|ui| {
                 for spec in book {
                     let spell = forge(&spec, &self.cat);
@@ -683,7 +685,7 @@ impl Reading {
         }
         self.bogen.requests.push(Proposal::new(&unique_id("antrag"), s.me(), &self.cid, self.bogen.build.level, content, ""));
         out.push(json!({ "type": "chat", "as": self.cid, "emote": true, "text": format!("bittet die Spielleitung um Genehmigung: {name}") }));
-        self.message = Some(format!("{name} liegt bei der Spielleitung."));
+        self.message = Some(format!("{name} wurde eingereicht."));
         self.touch();
     }
 

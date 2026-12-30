@@ -127,7 +127,7 @@ impl Panel {
     }
 
     pub fn gm_only(self) -> bool {
-        matches!(self, Panel::Story | Panel::Maps | Panel::Ai | Panel::Voices | Panel::Sight | Panel::Sound | Panel::Tables)
+        matches!(self, Panel::Story | Panel::Maps | Panel::Ai | Panel::Sight | Panel::Sound | Panel::Tables)
     }
 
     fn size(self) -> [f32; 2] {
@@ -156,8 +156,8 @@ impl Stage {
         use Panel::*;
         match (self, gm) {
             (Stage::Prepare, true) => &[Story, Maps, Items, Draw, Figures, Ai, Voices, Handouts, Journal, Tables, Rules],
-            (_, true) => &[Chat, Figures, Fight, Items, Draw, Notes, Table, Handouts, Journal, Tables, Rules],
-            _ => &[Chat, Figures, Fight, Items, Draw, Notes, Table, Handouts, Journal, Rules],
+            (_, true) => &[Chat, Figures, Fight, Items, Draw, Notes, Table, Handouts, Journal, Tables, Rules, Voices],
+            _ => &[Chat, Figures, Fight, Items, Draw, Notes, Table, Handouts, Journal, Rules, Voices],
         }
     }
 }

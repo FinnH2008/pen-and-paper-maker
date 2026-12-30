@@ -22,6 +22,8 @@ pub(crate) struct Mic {
     pub joined: bool,
     pub muted: bool,
     pub denoise: bool,
+    /// leiser als das gilt als Sprechpause (Effektivwert 0..1)
+    pub gate: f32,
     denoiser: Box<DenoiseState<'static>>,
     pending: Vec<f32>,
     frame: Vec<f32>,
@@ -42,6 +44,7 @@ impl Mic {
             joined: false,
             muted: false,
             denoise: true,
+            gate: GATE,
             denoiser: DenoiseState::new(),
             pending: Vec::new(),
             frame: Vec::new(),
@@ -115,7 +118,7 @@ impl Mic {
         let raw = rms(&frame);
         self.level = raw;
         let was_open = self.open > 0;
-        if raw > GATE {
+        if raw > self.gate {
             self.open = HANGOVER;
             // Langsam auf angenehme Lautstärke ziehen, ohne zu übersteuern.
             let peak = frame.iter().fold(0.0f32, |m, v| m.max(v.abs()));

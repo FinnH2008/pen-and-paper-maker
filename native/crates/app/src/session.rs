@@ -1,9 +1,10 @@
 //! Die laufende Runde: als Spielleitung (Server) oder als Mitspieler. Ohne Oberfläche, damit testbar.
 use crate::ki::{Floor, Incoming, Lage};
 use crate::assets::Assets;
+use pnp_audio::Audio;
 use pnp_core::util::{now_ms, uid};
 use pnp_core::{add_log, patch, view_for, Actor, Campaign, Env, Event, EventKind, LogEntry, Player};
-use pnp_net::{Asset, Client, ClientConfig, ClientEvent, Host, HostConfig, HostEvent, Mode, Pending, Profile, Status, To, Wake};
+use pnp_net::{Asset, Client, ClientConfig, ClientEvent, Host, HostConfig, HostEvent, Mode, Pending, Profile, Status, To, VoiceSink, Wake};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -34,6 +35,9 @@ pub struct HostSide {
     pub save_failed: bool,
 }
 
+/// (Bildkennung, Upload)
+type Uploads = Vec<(String, Pending<()>)>;
+
 pub struct ClientSide {
     client: Client,
     json: Value,
@@ -41,7 +45,7 @@ pub struct ClientSide {
     pub status: Status,
     pending: Vec<Pending<Value>>,
     /// Aktionen, deren Bilder noch zum Tisch unterwegs sind
-    held: Vec<(Vec<(String, Pending<()>)>, Value)>,
+    held: Vec<(Uploads, Value)>,
     /// Aufnahmen und Wortmeldungen unterwegs
     sent: Vec<Pending<()>>,
 }
@@ -91,6 +95,14 @@ impl Session {
 
     pub fn is_gm(&self) -> bool {
         matches!(self.side, Side::Host(_))
+    }
+
+    /// Als Mitspieler gerade verbunden; die Spielleitung immer.
+    pub fn online(&self) -> bool {
+        match &self.side {
+            Side::Host(_) => true,
+            Side::Client(c) => matches!(c.status, Status::Online { .. }),
+        }
     }
 
     /// "gm" oder die eigene Spieler-id
@@ -210,6 +222,62 @@ impl Session {
         h.host.send_blob(to, &json!({ "kind": "npcvoice", "rate": rate, "fx": fx }), pcm(samples));
     }
 
+    /// Sprache an der Oberfläche vorbei: Mikrofon ins Netz, Netz in den Lautsprecher. `wake` weckt für die Anzeige.
+    pub fn link_voice(&self, audio: &Audio, wake: Wake) {
+        let (ears, last) = (audio.clone(), std::sync::Mutex::new(Instant::now()));
+        // Der Host setzt den Absender aus der Verbindung ein; leer heißt Spielleitung.
+        let sink: VoiceSink = std::sync::Arc::new(move |from: &str, data: &[u8]| {
+            let from = if from.is_empty() { "gm" } else { from };
+            if from.len() > 32 || !pnp_core::util::valid_id(from) {
+                return;
+            }
+            ears.receive(from, data);
+            let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+            if last.elapsed() >= Duration::from_millis(100) {
+                *last = Instant::now();
+                wake();
+            }
+        });
+        match &self.side {
+            Side::Host(h) => {
+                h.host.set_voice_sink(Some(sink));
+                let send = h.host.voice_sender();
+                audio.set_packet_sink(move |p| send(&p));
+            }
+            Side::Client(c) => {
+                c.client.set_voice_sink(Some(sink));
+                let send = c.client.voice_sender();
+                audio.set_packet_sink(move |p| send(&p));
+            }
+        }
+    }
+
+    pub fn unlink_voice(&self, audio: &Audio) {
+        audio.clear_packet_sink();
+        match &self.side {
+            Side::Host(h) => h.host.set_voice_sink(None),
+            Side::Client(c) => c.client.set_voice_sink(None),
+        }
+    }
+
+    /// Host: die Einladung, sobald sie da ist.
+    #[cfg(test)]
+    pub fn ticket(&self) -> Option<&str> {
+        match &self.side {
+            Side::Host(h) => Some(h.ticket.as_str()).filter(|t| !t.is_empty()),
+            Side::Client(_) => None,
+        }
+    }
+
+    /// Host: wann der nächste befristete Stimmzauber ausläuft.
+    pub fn voice_wait(&self) -> Option<Duration> {
+        if !self.is_gm() {
+            return None;
+        }
+        let next = self.state.voice_fx.keys().filter_map(|id| pnp_core::voice_until(&self.state, id)).min()?;
+        Some(Duration::from_millis((next - now_ms()).max(0) as u64 + 20))
+    }
+
     /// Netz abarbeiten.
     pub fn poll(&mut self) -> Vec<Note> {
         match &mut self.side {
@@ -221,6 +289,15 @@ impl Session {
 
     fn poll_host(&mut self) {
         let Side::Host(h) = &mut self.side else { return };
+        let expired = pnp_core::expired_voices(&self.state, now_ms());
+        if !expired.is_empty() {
+            for id in expired {
+                pnp_core::set_voice_fx(&mut self.state, &id, "", 0, 0);
+            }
+            self.rev += 1;
+            h.touch();
+            h.sync(&self.state);
+        }
         while let Some(ev) = h.host.try_event() {
             match ev {
                 HostEvent::Ready { ticket, relay } => {
@@ -329,6 +406,7 @@ impl Session {
                         Err("Damit kann diese Runde nichts anfangen.".into())
                     });
                 }
+                // läuft über `link_voice` direkt zum Ton
                 HostEvent::Voice { .. } => {}
             }
         }
