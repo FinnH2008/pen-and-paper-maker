@@ -20,3 +20,9 @@
 - KI baut Szenen nur aus vorhandenen Bausteinen (keine Bildgenerierung).
 - Regeln an Pathfinder (2. Edition) angelehnt, mit eigenen Inhalten statt abgeschriebener Texte: Volk + Erbe, Hintergrund, Klasse, Talente je Stufe, Attribute, Fertigkeiten mit Übungsgraden, drei Aktionen pro Zug, kritisch bei ±10, Stufenaufstieg. So gut wie unendlich viele Kombinationen; alles auch selbst anlegbar.
 - Die bisherige Grafik und der Stil gefallen („genau die Richtung“) – beibehalten.
+- Bestätigt: drei Ansichten (Spielen, Vorbereiten, Welt) und die Reihenfolge der Blöcke.
+- Alle Fenster/Bereiche ablösbar, damit die Spielleitung auf mehreren Bildschirmen arbeiten kann.
+- Rechtsklick-Menü auf der Karte deutlich erweitern (je nach Ziel: Figur, Objekt, Kiste, Tür, leeres Feld).
+- Host-PC des Nutzers: Ryzen 7 5800X3D, RTX 3080 Ti (12 GB), 64 GB RAM → Empfehlung Gemma 4 12B, KI und Sprache auf der GPU (Vulkan-Build).
+- KI/NPCs: immer nur eine Stimme zur Zeit; Anfragen reihen sich ein.
+- Ziel: so frei wie möglich.
