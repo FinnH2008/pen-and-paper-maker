@@ -41,3 +41,4 @@
 - Immer drei Aufgaben gleichzeitig, damit das Nutzungskontingent reicht.
 - Getestet wird erst, wenn alles für kreatives, gutes Spielen drin ist; Fehler werden danach behoben.
 - Begrenztes Inventar für Spieler (Plätze oder Gewicht, von der Spielleitung wählbar).
+- Spieler behalten Freiheit: Items/Silber untereinander geben, Trank einem anderen geben. Je Item einstellbar, wer es benutzen darf (alle, Klassen …). Pool mit ca. 60–80 Items zum Start, weitere selbst anlegen.
